@@ -7,26 +7,26 @@ import type {
 
 export interface ProviderCredentials {
   accessToken: string;
-  /** Plaid item_id / Teller enrollment_id. */
+  /** Plaid item_id. */
   externalId: string;
 }
 
+/**
+ * Kept as an interface even with one provider: the sync engine and tests depend on this,
+ * not on Plaid, so adding a second aggregator later doesn't touch them.
+ */
 export interface DataProvider {
   readonly name: ProviderName;
   fetchAccounts(creds: ProviderCredentials): Promise<NormalizedAccount[]>;
-  syncTransactions(
-    creds: ProviderCredentials,
-    cursor: string | null,
-    accounts: NormalizedAccount[],
-  ): Promise<TransactionSyncResult>;
-  /** Empty array when the provider/institution has no structured debt data. */
+  syncTransactions(creds: ProviderCredentials, cursor: string | null): Promise<TransactionSyncResult>;
+  /** Empty array when the institution has no structured debt data. */
   fetchDebtProfiles(creds: ProviderCredentials): Promise<NormalizedDebtProfile[]>;
-  /** Revoke our access at the provider (stops billing). */
-  revoke(creds: ProviderCredentials, accountExternalIds: string[]): Promise<void>;
+  /** Revoke our access at the provider (frees the connection slot). */
+  revoke(creds: ProviderCredentials): Promise<void>;
 }
 
 export type ProviderErrorKind =
-  /** User must re-authenticate (Plaid update mode / Teller Connect with enrollmentId). */
+  /** User must re-authenticate (Plaid Link update mode). */
   | 'reauth_required'
   /** Access is gone for good (revoked, item removed). Re-link from scratch. */
   | 'disconnected'

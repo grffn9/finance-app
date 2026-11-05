@@ -1,9 +1,9 @@
 /**
  * Provider-agnostic shapes. Everything above the providers/ directory speaks only these;
- * nothing outside providers/ should ever import a Plaid or Teller type.
+ * nothing outside providers/ should ever import a Plaid type.
  */
 
-export type ProviderName = 'plaid' | 'teller';
+export type ProviderName = 'plaid';
 
 export type AccountType = 'depository' | 'credit' | 'loan' | 'investment' | 'other';
 
@@ -59,25 +59,9 @@ export interface NormalizedDebtProfile {
   isOverdue: boolean | null;
 }
 
-/**
- * Two sync models, made explicit instead of papered over:
- *  - delta:  provider gives a cursor and exact add/modify/remove sets (Plaid).
- *  - window: provider returns the full truth for [windowStart, today] and we reconcile
- *            locally — anything we have in that window that it didn't return is gone
- *            (e.g. a pending charge that posted under a new id). (Teller)
- */
-export type TransactionSyncResult =
-  | {
-      kind: 'delta';
-      upserted: NormalizedTransaction[];
-      removedExternalIds: string[];
-      nextCursor: string;
-    }
-  | {
-      kind: 'window';
-      upserted: NormalizedTransaction[];
-      windowStart: string;
-      /** Accounts whose window is authoritative; others are left untouched. */
-      accountExternalIds: string[];
-      nextCursor: string;
-    };
+/** A cursor-based change set: exact adds/modifies/removes since the previous cursor. */
+export interface TransactionSyncResult {
+  upserted: NormalizedTransaction[];
+  removedExternalIds: string[];
+  nextCursor: string;
+}

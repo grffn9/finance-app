@@ -25,20 +25,20 @@ model User {
   connections Connection[]
 }
 
-/// One login at one institution: a Plaid Item or a Teller Enrollment.
+/// One login at one institution (a Plaid Item). Each one counts against the Plaid plan's connection limit.
 model Connection {
   id                    String    @id @default(cuid())
   userId                String
   user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  provider              String // "plaid" | "teller"
-  externalId            String // Plaid item_id | Teller enrollment_id
+  provider              String // "plaid" (kept as a column so another aggregator can be added later)
+  externalId            String // Plaid item_id
   institutionId         String?
   institutionName       String
   /// AES-256-GCM, AAD-bound to provider+externalId. See src/lib/crypto.ts.
   accessTokenCiphertext String
   status                String    @default("active") // active | reauth_required | disconnected | error
   statusReason          String?
-  /// Plaid /transactions/sync cursor, or Teller "last successful sync date".
+  /// Plaid /transactions/sync cursor.
   transactionsCursor    String?
   lastSyncedAt          DateTime?
   lastSyncError         String?
@@ -128,7 +128,7 @@ model DebtProfile {
 }
 
 /// Debt terms typed in by the user. Never touched by sync; wins over DebtProfile field-by-field.
-/// Required for Teller (Capital One), which does not expose APR / minimum payment / due date.
+/// Fills gaps where Plaid Liabilities has no data for an account (unsupported institution or loan type).
 model ManualDebtTerms {
   accountId           String   @id
   account             Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)

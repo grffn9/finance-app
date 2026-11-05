@@ -105,7 +105,6 @@ export class PlaidProvider implements DataProvider {
           hasMore = data.has_more;
         }
         return {
-          kind: 'delta',
           upserted: [...added, ...modified].map(mapPlaidTransaction),
           removedExternalIds: removed.map((r) => r.transaction_id).filter((id): id is string => Boolean(id)),
           nextCursor: next ?? '',

@@ -41,9 +41,8 @@
   </div>
 
   <div class="card row">
-    <button class="primary" id="linkSchwab" disabled>Connect Charles Schwab (Plaid)</button>
-    <button class="primary" id="linkCapOne" disabled>Connect Capital One (Teller)</button>
-    <button id="linkOtherPlaid" disabled>Other bank (Plaid)</button>
+    <button class="primary" id="linkPlaid" disabled>Connect a bank</button>
+    <span class="muted">Search for Charles Schwab or Capital One in Plaid Link. Each bank login uses one Plaid connection.</span>
   </div>
 
   <h2>Connections</h2>
@@ -57,7 +56,6 @@
 </main>
 
 <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
-<script src="https://cdn.teller.io/connect/connect.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const fmt = (c) => c == null ? '—' : (c / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
@@ -110,29 +108,6 @@ async function resumePlaidOAuth() {
   launchPlaid(saved.linkToken, saved.connectionId, location.href);
 }
 
-// ─── Teller ─────────────────────────────────────────────────────────────────
-async function openTeller({ connectionId, capitalOne }) {
-  const s = await api('POST', '/api/link/teller/session', { userId: userId(), connectionId });
-  TellerConnect.setup({
-    applicationId: s.applicationId,
-    environment: s.environment,
-    products: ['transactions', 'balance'],
-    nonce: s.nonce,
-    ...(s.enrollmentId ? { enrollmentId: s.enrollmentId } : {}),
-    ...(capitalOne && s.capitalOneInstitutionId && !s.enrollmentId ? { institution: s.capitalOneInstitutionId } : {}),
-    onSuccess: async (e) => {
-      log('Teller success', e.enrollment?.institution?.name ?? '');
-      if (connectionId) await api('POST', `/api/connections/${connectionId}/reauth-complete`, { userId: userId() });
-      else log('enroll →', await api('POST', '/api/link/teller/enroll', {
-        userId: userId(), nonce: s.nonce, accessToken: e.accessToken, tellerUserId: e.user.id,
-        enrollmentId: e.enrollment.id, institutionName: e.enrollment.institution.name, signatures: e.signatures,
-      }));
-      refresh();
-    },
-    onExit: () => log('Teller closed'),
-  }).open();
-}
-
 // ─── Render ─────────────────────────────────────────────────────────────────
 async function refresh() {
   const [conns, debts] = await Promise.all([
@@ -148,7 +123,7 @@ function renderConnections(conns) {
   for (const c of conns) {
     const actions = el('div', { className: 'row' },
       el('button', { onclick: async () => { log('sync →', await api('POST', `/api/connections/${c.id}/sync`, { userId: userId() })); refresh(); } }, 'Sync now'),
-      el('button', { onclick: () => c.provider === 'plaid' ? openPlaid(c.id) : openTeller({ connectionId: c.id }) }, 'Reconnect'),
+      el('button', { onclick: () => openPlaid(c.id) }, 'Reconnect'),
       el('button', { onclick: async () => { if (confirm(`Remove ${c.institutionName}? This revokes access at ${c.provider}.`)) { await api('DELETE', `/api/connections/${c.id}?userId=${userId()}`); refresh(); } } }, 'Remove'),
     );
     const table = el('table', {}, el('tr', {}, ...['Account', 'Type', 'Balance', 'Available', 'Limit'].map(h => el('th', {}, h))));
@@ -210,18 +185,15 @@ async function loadUsers(preferId) {
   $('user').replaceChildren(...users.map(u => el('option', { value: u.id }, u.displayName)));
   if (!users.length) { log('No users. Run: npm run user:create -- "Alex"'); return; }
   if (preferId) $('user').value = preferId;
-  $('env').textContent = `plaid: ${cfg.plaid?.environment ?? 'off'} · teller: ${cfg.teller?.environment ?? 'off'}`;
-  $('linkSchwab').disabled = $('linkOtherPlaid').disabled = !cfg.plaid;
-  $('linkCapOne').disabled = !cfg.teller;
+  $('env').textContent = `plaid: ${cfg.plaid?.environment ?? 'off'}`;
+  $('linkPlaid').disabled = !cfg.plaid;
   await refresh();
 }
 
 $('apiKey').value = store.get('apiKey') ?? '';
 $('load').onclick = () => { userReady = loadUsers(); };
 $('user').onchange = refresh;
-$('linkSchwab').onclick = () => openPlaid();
-$('linkOtherPlaid').onclick = () => openPlaid();
-$('linkCapOne').onclick = () => openTeller({ capitalOne: true });
+$('linkPlaid').onclick = () => openPlaid();
 if ($('apiKey').value) resumePlaidOAuth().catch(e => log(String(e)));
 </script>
 </body>

@@ -1,9 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Env } from '../../config/env.js';
-import { plaidEnabled, tellerEnabled } from '../../config/env.js';
+import { plaidEnabled } from '../../config/env.js';
 import type { AppServices } from '../../container.js';
-import { providerForInstitution } from '../../providers/registry.js';
 import { HttpError } from '../../services/connectionService.js';
 
 const id = z.string().min(1).max(64);
@@ -12,15 +11,9 @@ const userBody = z.object({ userId: id });
 export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices) {
   app.get('/api/config', async () => ({
     plaid: plaidEnabled(env) ? { environment: env.PLAID_ENV } : null,
-    teller: tellerEnabled(env) ? { environment: env.TELLER_ENV } : null,
   }));
 
   app.get('/api/users', async () => s.db.user.findMany({ orderBy: { createdAt: 'asc' } }));
-
-  app.get('/api/institutions/route', async (req) => {
-    const { name } = z.object({ name: z.string().min(1) }).parse(req.query);
-    return { provider: providerForInstitution(name) };
-  });
 
   // ─── Linking ────────────────────────────────────────────────────────────────
 
@@ -32,25 +25,6 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
   app.post('/api/link/plaid/exchange', async (req) => {
     const body = userBody.extend({ publicToken: z.string().min(1) }).parse(req.body);
     return s.connections.plaidExchange(body.userId, body.publicToken);
-  });
-
-  app.post('/api/link/teller/session', async (req) => {
-    const body = userBody.extend({ connectionId: id.optional() }).parse(req.body);
-    return s.connections.tellerSession(body.userId, body.connectionId);
-  });
-
-  app.post('/api/link/teller/enroll', async (req) => {
-    const body = userBody
-      .extend({
-        nonce: z.string().min(1),
-        accessToken: z.string().min(1),
-        tellerUserId: z.string().min(1),
-        enrollmentId: z.string().min(1),
-        institutionName: z.string().min(1).max(200),
-        signatures: z.array(z.string()).optional(),
-      })
-      .parse(req.body);
-    return s.connections.tellerEnroll(body);
   });
 
   // ─── Connections ────────────────────────────────────────────────────────────

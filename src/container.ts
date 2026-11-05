@@ -24,7 +24,7 @@ export function createServices(env: Env, log: Logger, overrides: Partial<Pick<Ap
     db,
     providers,
     sync,
-    connections: new ConnectionService(db, env, providers, cipher, sync),
+    connections: new ConnectionService(db, providers, cipher, sync),
     debts: new DebtService(db),
   };
 }

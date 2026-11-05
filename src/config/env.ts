@@ -30,24 +30,10 @@ const schema = z
     PLAID_PRODUCTS: csv,
     PLAID_REQUIRED_IF_SUPPORTED_PRODUCTS: csv,
     PLAID_REDIRECT_URI: optionalString,
-
-    TELLER_APPLICATION_ID: optionalString,
-    TELLER_ENV: z.enum(['sandbox', 'development', 'production']).default('sandbox'),
-    TELLER_CERT_PATH: optionalString,
-    TELLER_KEY_PATH: optionalString,
-    TELLER_WEBHOOK_SECRETS: csv,
-    TELLER_TOKEN_SIGNING_KEY: optionalString,
-    TELLER_CAPITAL_ONE_INSTITUTION_ID: optionalString,
   })
   .superRefine((env, ctx) => {
     if (Boolean(env.PLAID_CLIENT_ID) !== Boolean(env.PLAID_SECRET)) {
       ctx.addIssue({ code: 'custom', message: 'Set both PLAID_CLIENT_ID and PLAID_SECRET, or neither' });
-    }
-    if (env.TELLER_APPLICATION_ID && env.TELLER_ENV !== 'sandbox' && !(env.TELLER_CERT_PATH && env.TELLER_KEY_PATH)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `TELLER_ENV=${env.TELLER_ENV} requires mTLS: set TELLER_CERT_PATH and TELLER_KEY_PATH`,
-      });
     }
   });
 
@@ -65,4 +51,3 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 }
 
 export const plaidEnabled = (env: Env) => Boolean(env.PLAID_CLIENT_ID && env.PLAID_SECRET);
-export const tellerEnabled = (env: Env) => Boolean(env.TELLER_APPLICATION_ID);

@@ -1,7 +1,7 @@
 /**
  * Convert a provider amount to integer cents.
  *
- * Teller sends decimal strings ("-12.34"); Plaid sends JSON numbers (12.34). Strings are
+ * Plaid sends JSON numbers (12.34). Decimal strings ("-12.34", e.g. from user input) are
  * parsed digit-by-digit so we never round-trip through binary floating point.
  */
 export function toCents(value: string | number): number {

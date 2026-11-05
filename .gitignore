@@ -5,6 +5,6 @@ dist/
 !.env.example
 *.db
 *.db-journal
-# Teller mTLS material — never commit
+# Key material — never commit
 secrets/
 *.pem

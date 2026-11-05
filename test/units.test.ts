@@ -1,13 +1,14 @@
-import { generateKeyPairSync, createHmac, sign } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { TokenCipher } from '../src/lib/crypto.js';
 import { KeyedSerializer } from '../src/lib/keyedSerializer.js';
 import { percentToBps, toCents } from '../src/lib/money.js';
-import { headlineAprBps, mapPlaidCreditLiability, mapPlaidTransaction, toPlaidProviderError } from '../src/providers/plaid/mappers.js';
-import { providerForInstitution } from '../src/providers/registry.js';
-import { toTellerProviderError } from '../src/providers/teller/client.js';
-import { mapTellerAccount, mapTellerTransaction } from '../src/providers/teller/mappers.js';
-import { parseEd25519PublicKey, verifyTellerEnrollment, verifyTellerWebhook } from '../src/providers/teller/signatures.js';
+import {
+  headlineAprBps,
+  mapPlaidAccount,
+  mapPlaidCreditLiability,
+  mapPlaidTransaction,
+  toPlaidProviderError,
+} from '../src/providers/plaid/mappers.js';
 import { nextDueDateFromDay } from '../src/services/debtService.js';
 
 describe('toCents', () => {
@@ -63,54 +64,33 @@ describe('TokenCipher', () => {
   });
 });
 
-describe('Teller webhook signature', () => {
-  const secret = 'whsec_test';
-  const body = '{"id":"wh_1","type":"webhook.test","payload":{}}';
-  const now = 1_700_000_000;
-  const sig = (s: string, t = now) => createHmac('sha256', s).update(`${t}.${body}`).digest('hex');
-
-  it('accepts a valid signature', () => {
-    expect(verifyTellerWebhook(body, `t=${now},v1=${sig(secret)}`, [secret], now)).toBe(true);
-  });
-
-  it('accepts during rotation when only one v1 matches our secret', () => {
-    expect(verifyTellerWebhook(body, `t=${now},v1=${sig('old')},v1=${sig(secret)}`, [secret], now)).toBe(true);
-  });
-
-  it('rejects a modified body', () => {
-    expect(verifyTellerWebhook(body + ' ', `t=${now},v1=${sig(secret)}`, [secret], now)).toBe(false);
-  });
-
-  it('rejects replays older than 3 minutes', () => {
-    expect(verifyTellerWebhook(body, `t=${now - 181},v1=${sig(secret, now - 181)}`, [secret], now)).toBe(false);
-  });
-
-  it('rejects when no secret is configured', () => {
-    expect(verifyTellerWebhook(body, `t=${now},v1=${sig(secret)}`, [], now)).toBe(false);
-  });
-});
-
-describe('Teller enrollment signature', () => {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64');
-  const proof = { nonce: 'n1', accessToken: 'token_abc', userId: 'usr_1', enrollmentId: 'enr_1', environment: 'sandbox' };
-  const good = sign(null, Buffer.from('n1.token_abc.usr_1.enr_1.sandbox'), privateKey).toString('base64');
-
-  it('verifies with a raw base64 public key', () => {
-    expect(verifyTellerEnrollment({ ...proof, signatures: [good] }, parseEd25519PublicKey(raw))).toBe(true);
-  });
-
-  it('verifies with a PEM public key', () => {
-    const pem = publicKey.export({ format: 'pem', type: 'spki' }).toString();
-    expect(verifyTellerEnrollment({ ...proof, signatures: [good] }, parseEd25519PublicKey(pem))).toBe(true);
-  });
-
-  it('rejects a swapped access token', () => {
-    expect(verifyTellerEnrollment({ ...proof, accessToken: 'token_evil', signatures: [good] }, parseEd25519PublicKey(raw))).toBe(false);
-  });
-});
-
 describe('Plaid mappers', () => {
+  it('maps a Schwab brokerage account (legacy type) to investment, without transactions', () => {
+    const a = mapPlaidAccount({
+      account_id: 'a1',
+      name: 'Individual Brokerage',
+      official_name: null,
+      mask: '0001',
+      type: 'brokerage',
+      subtype: 'brokerage',
+      balances: { current: 10500.5, available: 2000, limit: null, iso_currency_code: 'USD', unofficial_currency_code: null },
+    } as never);
+    expect(a).toMatchObject({ type: 'investment', currentBalanceCents: 1050050, availableBalanceCents: 200000, supportsTransactions: false });
+  });
+
+  it('maps a credit card with balance owed and limit', () => {
+    const a = mapPlaidAccount({
+      account_id: 'a2',
+      name: 'Quicksilver',
+      official_name: 'Capital One Quicksilver',
+      mask: '1234',
+      type: 'credit',
+      subtype: 'credit card',
+      balances: { current: 1520.11, available: 3479.89, limit: 5000, iso_currency_code: 'USD', unofficial_currency_code: null },
+    } as never);
+    expect(a).toMatchObject({ type: 'credit', currentBalanceCents: 152011, creditLimitCents: 500000, supportsTransactions: true });
+  });
+
   it('keeps Plaid sign convention (positive = outflow)', () => {
     const t = mapPlaidTransaction({
       transaction_id: 't1',
@@ -152,51 +132,6 @@ describe('Plaid mappers', () => {
     expect(toPlaidProviderError(err('RATE_LIMIT_EXCEEDED', 'TRANSACTIONS_LIMIT')).kind).toBe('rate_limited');
     expect(toPlaidProviderError(err('INSTITUTION_ERROR', 'INSTITUTION_DOWN')).kind).toBe('transient');
     expect(toPlaidProviderError(new Error('ECONNRESET')).kind).toBe('transient');
-  });
-});
-
-describe('Teller mappers', () => {
-  const account = {
-    id: 'acc_1',
-    enrollment_id: 'enr_1',
-    institution: { id: 'capital_one', name: 'Capital One' },
-    name: 'Quicksilver',
-    type: 'credit' as const,
-    subtype: 'credit_card',
-    currency: 'USD',
-    last_four: '1234',
-    status: 'open' as const,
-    links: { self: '', balances: '', transactions: '' },
-  };
-
-  it('maps a credit card with ledger as amount owed', () => {
-    const a = mapTellerAccount(account, { account_id: 'acc_1', ledger: '1520.11', available: '3479.89' });
-    expect(a).toMatchObject({ type: 'credit', mask: '1234', currentBalanceCents: 152011, availableBalanceCents: 347989, supportsTransactions: true });
-  });
-
-  // Pins the ASSUMED convention (see TELLER_AMOUNT_SIGN). Update both if dev data disagrees.
-  it('normalizes a purchase (Teller negative) to a positive outflow', () => {
-    const t = mapTellerTransaction(
-      { id: 'txn_1', account_id: 'acc_1', amount: '-25.00', date: '2026-10-02', description: 'GROCERY', status: 'posted', type: 'card_payment', running_balance: null },
-      'credit',
-    );
-    expect(t.amountCents).toBe(2500);
-  });
-
-  it('classifies errors', () => {
-    expect(toTellerProviderError(404, '{"error":{"code":"enrollment.disconnected.credentials_invalid","message":"x"}}').kind).toBe('reauth_required');
-    expect(toTellerProviderError(403, '{"error":{"code":"forbidden","message":"x"}}').kind).toBe('disconnected');
-    expect(toTellerProviderError(429, '').kind).toBe('rate_limited');
-    expect(toTellerProviderError(502, '<html>').kind).toBe('transient');
-    expect(toTellerProviderError(400, '{"error":{"code":"bad_request","message":"missing certificate"}}').kind).toBe('fatal');
-  });
-});
-
-describe('routing', () => {
-  it('routes per product decision', () => {
-    expect(providerForInstitution('Charles Schwab')).toBe('plaid');
-    expect(providerForInstitution('Capital One')).toBe('teller');
-    expect(providerForInstitution('Chase')).toBe('plaid');
   });
 });
 

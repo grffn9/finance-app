@@ -86,7 +86,7 @@ export class SyncService {
       // Network first, then one DB transaction. The cursor only advances if every row it
       // covers was written — a crash mid-sync just replays the same delta next time.
       const accounts = await provider.fetchAccounts(creds);
-      const txns = await provider.syncTransactions(creds, conn.transactionsCursor, accounts);
+      const txns = await provider.syncTransactions(creds, conn.transactionsCursor);
       const debts = await provider.fetchDebtProfiles(creds);
 
       const stats = await this.db.$transaction((tx) => this.persist(tx, conn, accounts, txns, debts), {
@@ -169,25 +169,11 @@ export class SyncService {
       upserted++;
     }
 
-    let removed = 0;
     const scopeAccountIds = [...accountIds.values()];
-    if (txns.kind === 'delta') {
-      removed += await deleteInChunks(tx, txns.removedExternalIds, (ids) => ({
-        accountId: { in: scopeAccountIds },
-        externalId: { in: ids },
-      }));
-    } else {
-      // Window reconciliation: the provider's response is the whole truth for the window.
-      const windowAccounts = txns.accountExternalIds.map((e) => accountIds.get(e)).filter((x): x is string => !!x);
-      const seen = new Set(txns.upserted.map((t) => `${t.accountExternalId}|${t.externalId}`));
-      const extByAccountId = new Map([...accountIds].map(([ext, id]) => [id, ext]));
-      const existing = await tx.transaction.findMany({
-        where: { accountId: { in: windowAccounts }, date: { gte: txns.windowStart } },
-        select: { id: true, accountId: true, externalId: true },
-      });
-      const stale = existing.filter((e) => !seen.has(`${extByAccountId.get(e.accountId)}|${e.externalId}`)).map((e) => e.id);
-      removed += await deleteInChunks(tx, stale, (ids) => ({ id: { in: ids } }));
-    }
+    const removed = await deleteInChunks(tx, txns.removedExternalIds, (ids) => ({
+      accountId: { in: scopeAccountIds },
+      externalId: { in: ids },
+    }));
 
     for (const d of debts) {
       const accountId = accountIds.get(d.accountExternalId);

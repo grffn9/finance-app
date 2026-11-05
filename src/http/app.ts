@@ -29,8 +29,8 @@ export async function buildApp(env: Env, services: AppServices): Promise<Fastify
     bodyLimit: 2 * 1024 * 1024,
   });
 
-  // Keep the exact bytes: both Plaid and Teller sign the raw body, and re-serializing parsed
-  // JSON would break signature verification.
+  // Keep the exact bytes: Plaid signs a hash of the raw body, and re-serializing parsed
+  // JSON would break webhook verification.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req: FastifyRequest, body: string, done) => {
     req.rawBody = body;
     try {
@@ -71,7 +71,7 @@ export async function buildApp(env: Env, services: AppServices): Promise<Fastify
   });
 
   registerApiRoutes(app, env, services);
-  registerWebhookRoutes(app, env, services);
+  registerWebhookRoutes(app, services);
 
   return app;
 }
