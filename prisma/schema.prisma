@@ -1,0 +1,141 @@
+// Data model for the aggregation layer.
+//
+// Conventions (enforced in code, see src/domain/types.ts):
+//   * Money is integer minor units (cents). Never floats.
+//   * Transaction.amountCents: positive = money OUT of the account (purchase, withdrawal,
+//     new debt); negative = money IN (deposit, card payment, refund). Same as Plaid.
+//   * Account.currentBalanceCents for credit/loan accounts: positive = amount owed.
+//   * Calendar dates (transaction date, due dates) are "YYYY-MM-DD" strings, not DateTimes,
+//     so they never shift across time zones.
+//   * Enum-like columns are strings so the schema runs unchanged on SQLite and Postgres.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          String       @id @default(cuid())
+  displayName String
+  createdAt   DateTime     @default(now())
+  connections Connection[]
+}
+
+/// One login at one institution: a Plaid Item or a Teller Enrollment.
+model Connection {
+  id                    String    @id @default(cuid())
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider              String // "plaid" | "teller"
+  externalId            String // Plaid item_id | Teller enrollment_id
+  institutionId         String?
+  institutionName       String
+  /// AES-256-GCM, AAD-bound to provider+externalId. See src/lib/crypto.ts.
+  accessTokenCiphertext String
+  status                String    @default("active") // active | reauth_required | disconnected | error
+  statusReason          String?
+  /// Plaid /transactions/sync cursor, or Teller "last successful sync date".
+  transactionsCursor    String?
+  lastSyncedAt          DateTime?
+  lastSyncError         String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  accounts              Account[]
+
+  @@unique([provider, externalId])
+  @@index([userId])
+}
+
+model Account {
+  id                    String            @id @default(cuid())
+  connectionId          String
+  connection            Connection        @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  externalId            String
+  name                  String
+  officialName          String?
+  mask                  String?
+  type                  String // depository | credit | loan | investment | other
+  subtype               String?
+  currency              String            @default("USD")
+  isClosed              Boolean           @default(false)
+  // Latest balance, denormalized for cheap reads. History lives in BalanceSnapshot.
+  currentBalanceCents   Int?
+  availableBalanceCents Int?
+  creditLimitCents      Int?
+  balanceAsOf           DateTime?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+  balances              BalanceSnapshot[]
+  transactions          Transaction[]
+  debtProfile           DebtProfile?
+  manualDebtTerms       ManualDebtTerms?
+
+  @@unique([connectionId, externalId])
+}
+
+/// Append-only balance history — this is what powers "your debt went down $X this month".
+model BalanceSnapshot {
+  id             String   @id @default(cuid())
+  accountId      String
+  account        Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  currentCents   Int?
+  availableCents Int?
+  limitCents     Int?
+  capturedAt     DateTime @default(now())
+
+  @@index([accountId, capturedAt])
+}
+
+model Transaction {
+  id           String   @id @default(cuid())
+  accountId    String
+  account      Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  externalId   String
+  amountCents  Int
+  currency     String   @default("USD")
+  date         String // YYYY-MM-DD
+  description  String
+  merchantName String?
+  category     String?
+  pending      Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([accountId, externalId])
+  @@index([accountId, date])
+}
+
+/// Debt terms as reported by the provider (Plaid Liabilities). Overwritten on every sync.
+model DebtProfile {
+  accountId                 String   @id
+  account                   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Headline APR in basis points (24.99% = 2499).
+  aprBps                    Int?
+  /// Full APR breakdown from the provider, JSON-encoded NormalizedApr[].
+  aprsJson                  String?
+  minimumPaymentCents       Int?
+  nextPaymentDueDate        String?
+  lastStatementBalanceCents Int?
+  lastStatementDate         String?
+  lastPaymentCents          Int?
+  lastPaymentDate           String?
+  isOverdue                 Boolean?
+  updatedAt                 DateTime @updatedAt
+}
+
+/// Debt terms typed in by the user. Never touched by sync; wins over DebtProfile field-by-field.
+/// Required for Teller (Capital One), which does not expose APR / minimum payment / due date.
+model ManualDebtTerms {
+  accountId           String   @id
+  account             Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  aprBps              Int?
+  minimumPaymentCents Int?
+  /// Day of month the payment is due (1-31); recurring, unlike a provider's concrete date.
+  paymentDueDay       Int?
+  notes               String?
+  updatedAt           DateTime @updatedAt
+}

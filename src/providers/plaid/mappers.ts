@@ -1,0 +1,170 @@
+import type { AccountBase, CreditCardLiability, MortgageLiability, StudentLoan, Transaction } from 'plaid';
+import type {
+  AccountType,
+  NormalizedAccount,
+  NormalizedApr,
+  NormalizedDebtProfile,
+  NormalizedTransaction,
+} from '../../domain/types.js';
+import { percentToBps, toCents, toCentsOrNull } from '../../lib/money.js';
+import { ProviderError, type ProviderErrorKind } from '../types.js';
+
+export function mapPlaidAccountType(type: string): AccountType {
+  switch (type) {
+    case 'depository':
+    case 'credit':
+    case 'loan':
+    case 'investment':
+      return type;
+    case 'brokerage': // legacy alias
+      return 'investment';
+    default:
+      return 'other';
+  }
+}
+
+export function mapPlaidAccount(a: AccountBase): NormalizedAccount {
+  const type = mapPlaidAccountType(a.type);
+  return {
+    externalId: a.account_id,
+    name: a.name,
+    officialName: a.official_name ?? null,
+    mask: a.mask ?? null,
+    type,
+    subtype: a.subtype ?? null,
+    currency: a.balances.iso_currency_code ?? a.balances.unofficial_currency_code ?? 'USD',
+    isClosed: false,
+    // Plaid already uses "positive = owed" for credit/loan current balances.
+    currentBalanceCents: toCentsOrNull(a.balances.current),
+    availableBalanceCents: toCentsOrNull(a.balances.available),
+    creditLimitCents: toCentsOrNull(a.balances.limit),
+    supportsTransactions: type === 'depository' || type === 'credit' || type === 'loan',
+  };
+}
+
+export function mapPlaidTransaction(t: Transaction): NormalizedTransaction {
+  return {
+    externalId: t.transaction_id,
+    accountExternalId: t.account_id,
+    amountCents: toCents(t.amount), // Plaid: positive = outflow — matches our convention.
+    currency: t.iso_currency_code ?? t.unofficial_currency_code ?? 'USD',
+    date: t.date,
+    description: t.name,
+    merchantName: t.merchant_name ?? null,
+    category: t.personal_finance_category?.primary ?? null,
+    pending: t.pending,
+  };
+}
+
+/** The APR that matters for payoff math: purchase APR if present, else the highest. */
+export function headlineAprBps(aprs: NormalizedApr[]): number | null {
+  if (aprs.length === 0) return null;
+  const purchase = aprs.find((a) => a.type === 'purchase_apr');
+  return purchase ? purchase.bps : Math.max(...aprs.map((a) => a.bps));
+}
+
+export function mapPlaidCreditLiability(c: CreditCardLiability): NormalizedDebtProfile | null {
+  if (!c.account_id) return null;
+  const aprs: NormalizedApr[] = (c.aprs ?? []).map((apr) => ({
+    type: apr.apr_type,
+    bps: percentToBps(apr.apr_percentage) ?? 0,
+    balanceSubjectCents: toCentsOrNull(apr.balance_subject_to_apr),
+  }));
+  return {
+    accountExternalId: c.account_id,
+    aprBps: headlineAprBps(aprs),
+    aprs,
+    minimumPaymentCents: toCentsOrNull(c.minimum_payment_amount),
+    nextPaymentDueDate: c.next_payment_due_date ?? null,
+    lastStatementBalanceCents: toCentsOrNull(c.last_statement_balance),
+    lastStatementDate: c.last_statement_issue_date ?? null,
+    lastPaymentCents: toCentsOrNull(c.last_payment_amount),
+    lastPaymentDate: c.last_payment_date ?? null,
+    isOverdue: c.is_overdue ?? null,
+  };
+}
+
+export function mapPlaidMortgage(m: MortgageLiability): NormalizedDebtProfile {
+  const bps = percentToBps(m.interest_rate?.percentage);
+  return {
+    accountExternalId: m.account_id,
+    aprBps: bps,
+    aprs: bps === null ? [] : [{ type: `interest_rate_${m.interest_rate?.type ?? 'unknown'}`, bps, balanceSubjectCents: null }],
+    minimumPaymentCents: toCentsOrNull(m.next_monthly_payment),
+    nextPaymentDueDate: m.next_payment_due_date ?? null,
+    lastStatementBalanceCents: null,
+    lastStatementDate: null,
+    lastPaymentCents: toCentsOrNull(m.last_payment_amount),
+    lastPaymentDate: m.last_payment_date ?? null,
+    isOverdue: m.past_due_amount ? m.past_due_amount > 0 : null,
+  };
+}
+
+export function mapPlaidStudentLoan(s: StudentLoan): NormalizedDebtProfile | null {
+  if (!s.account_id) return null;
+  const bps = percentToBps(s.interest_rate_percentage);
+  return {
+    accountExternalId: s.account_id,
+    aprBps: bps,
+    aprs: bps === null ? [] : [{ type: 'interest_rate', bps, balanceSubjectCents: null }],
+    minimumPaymentCents: toCentsOrNull(s.minimum_payment_amount),
+    nextPaymentDueDate: s.next_payment_due_date ?? null,
+    lastStatementBalanceCents: toCentsOrNull(s.last_statement_balance),
+    lastStatementDate: s.last_statement_issue_date ?? null,
+    lastPaymentCents: toCentsOrNull(s.last_payment_amount),
+    lastPaymentDate: s.last_payment_date ?? null,
+    isOverdue: s.is_overdue ?? null,
+  };
+}
+
+interface PlaidErrorBody {
+  error_type?: string;
+  error_code?: string;
+  error_message?: string;
+}
+
+// Fixable by the user through Link update mode.
+const REAUTH_CODES = new Set([
+  'ITEM_LOGIN_REQUIRED',
+  'PENDING_EXPIRATION',
+  'INSUFFICIENT_CREDENTIALS',
+  'INVALID_CREDENTIALS',
+  'INVALID_MFA',
+  'ITEM_LOCKED',
+  'USER_SETUP_REQUIRED',
+  'ACCESS_NOT_GRANTED',
+  'NO_ACCOUNTS',
+]);
+// Access is gone; the user has to link again from scratch.
+const DISCONNECTED_CODES = new Set([
+  'ITEM_NOT_FOUND',
+  'INVALID_ACCESS_TOKEN',
+  'USER_PERMISSION_REVOKED',
+  'INSTITUTION_NO_LONGER_SUPPORTED',
+]);
+const TRANSIENT_CODES = new Set([
+  'INSTITUTION_DOWN',
+  'INSTITUTION_NOT_RESPONDING',
+  'INTERNAL_SERVER_ERROR',
+  'PRODUCT_NOT_READY',
+  'PLANNED_MAINTENANCE',
+]);
+
+export function plaidErrorBody(err: unknown): PlaidErrorBody | undefined {
+  return (err as { response?: { data?: PlaidErrorBody } })?.response?.data;
+}
+
+/** Translate an axios/Plaid error into our provider-neutral error. */
+export function toPlaidProviderError(err: unknown): ProviderError {
+  const body = plaidErrorBody(err);
+  if (!body?.error_code) {
+    return new ProviderError('plaid', 'transient', 'NETWORK', (err as Error)?.message ?? 'Unknown Plaid error');
+  }
+  const code = body.error_code;
+  let kind: ProviderErrorKind = 'fatal';
+  if (REAUTH_CODES.has(code)) kind = 'reauth_required';
+  else if (DISCONNECTED_CODES.has(code)) kind = 'disconnected';
+  else if (body.error_type === 'RATE_LIMIT_EXCEEDED') kind = 'rate_limited';
+  else if (TRANSIENT_CODES.has(code) || body.error_type === 'API_ERROR' || body.error_type === 'INSTITUTION_ERROR') kind = 'transient';
+  return new ProviderError('plaid', kind, code, body.error_message ?? code);
+}

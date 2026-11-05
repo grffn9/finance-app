@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Data Layer Console</title>
+  <style>
+    :root { --bg:#fafafa; --fg:#1d1d1f; --muted:#6b6b70; --line:#e2e2e6; --card:#fff; --accent:#1a5fd6; --bad:#b3261e; --warn:#8a5a00; --ok:#1e7a3c; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#141416; --fg:#ececf0; --muted:#9a9aa2; --line:#2c2c31; --card:#1c1c20; --accent:#7aa7ff; --bad:#ff8a80; --warn:#f2c46d; --ok:#7bd88f; } }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
+    main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+    h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 28px 0 8px; }
+    p.sub { color: var(--muted); margin: 0 0 20px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:10px; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    input, select, button { font:inherit; padding:7px 10px; border-radius:7px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
+    input[type=password] { min-width: 280px; }
+    button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+    button:disabled { opacity:.5; cursor:default; }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { color:var(--muted); font-weight:500; } td.num { text-align:right; font-variant-numeric: tabular-nums; }
+    .tag { font-size:12px; padding:1px 7px; border-radius:99px; border:1px solid currentColor; }
+    .s-active { color:var(--ok); } .s-reauth_required, .s-error { color:var(--warn); } .s-disconnected { color:var(--bad); }
+    .muted { color:var(--muted); } .missing { color:var(--warn); font-size:13px; }
+    #log { white-space:pre-wrap; font:12px/1.4 ui-monospace, Consolas, monospace; color:var(--muted); max-height:220px; overflow:auto; }
+    .scroll { overflow-x:auto; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Data layer console</h1>
+  <p class="sub">Local harness for linking accounts and checking what the sync pulled. Not the main UI.</p>
+
+  <div class="card row">
+    <input id="apiKey" type="password" placeholder="APP_API_KEY" autocomplete="off" />
+    <select id="user"></select>
+    <button id="load">Load</button>
+    <span id="env" class="muted"></span>
+  </div>
+
+  <div class="card row">
+    <button class="primary" id="linkSchwab" disabled>Connect Charles Schwab (Plaid)</button>
+    <button class="primary" id="linkCapOne" disabled>Connect Capital One (Teller)</button>
+    <button id="linkOtherPlaid" disabled>Other bank (Plaid)</button>
+  </div>
+
+  <h2>Connections</h2>
+  <div id="connections" class="muted">Load a user to see connections.</div>
+
+  <h2>Debts</h2>
+  <div id="debts" class="muted">—</div>
+
+  <h2>Log</h2>
+  <div class="card"><div id="log"></div></div>
+</main>
+
+<script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+<script src="https://cdn.teller.io/connect/connect.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (c) => c == null ? '—' : (c / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const log = (...a) => { $('log').textContent = `${new Date().toLocaleTimeString()}  ${a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')}\n` + $('log').textContent; };
+const store = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} } };
+
+function el(tag, props = {}, ...children) {
+  const n = Object.assign(document.createElement(tag), props);
+  for (const c of children) n.append(c instanceof Node ? c : document.createTextNode(c ?? ''));
+  return n;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Authorization': `Bearer ${$('apiKey').value}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) { log(`✗ ${method} ${path}`, data); throw new Error(data?.error ?? res.statusText); }
+  return data;
+}
+const userId = () => $('user').value;
+
+// ─── Plaid ──────────────────────────────────────────────────────────────────
+async function openPlaid(connectionId) {
+  const { linkToken } = await api('POST', '/api/link/plaid/token', { userId: userId(), connectionId });
+  store.set('plaid', JSON.stringify({ linkToken, connectionId, userId: userId() }));
+  launchPlaid(linkToken, connectionId);
+}
+function launchPlaid(token, connectionId, receivedRedirectUri) {
+  Plaid.create({
+    token, receivedRedirectUri,
+    onSuccess: async (publicToken, meta) => {
+      log('Plaid success', meta.institution?.name ?? '');
+      if (connectionId) await api('POST', `/api/connections/${connectionId}/reauth-complete`, { userId: userId() });
+      else log('exchange →', await api('POST', '/api/link/plaid/exchange', { userId: userId(), publicToken }));
+      refresh();
+    },
+    onExit: (err) => err && log('Plaid exit', err),
+  }).open();
+}
+// Returning from an OAuth bank (Schwab) lands back here with ?oauth_state_id=…
+async function resumePlaidOAuth() {
+  if (!new URLSearchParams(location.search).has('oauth_state_id')) return;
+  const saved = JSON.parse(store.get('plaid') ?? 'null');
+  if (!saved) return log('OAuth redirect but no saved link token — start again');
+  await waitForUser(saved.userId);
+  launchPlaid(saved.linkToken, saved.connectionId, location.href);
+}
+
+// ─── Teller ─────────────────────────────────────────────────────────────────
+async function openTeller({ connectionId, capitalOne }) {
+  const s = await api('POST', '/api/link/teller/session', { userId: userId(), connectionId });
+  TellerConnect.setup({
+    applicationId: s.applicationId,
+    environment: s.environment,
+    products: ['transactions', 'balance'],
+    nonce: s.nonce,
+    ...(s.enrollmentId ? { enrollmentId: s.enrollmentId } : {}),
+    ...(capitalOne && s.capitalOneInstitutionId && !s.enrollmentId ? { institution: s.capitalOneInstitutionId } : {}),
+    onSuccess: async (e) => {
+      log('Teller success', e.enrollment?.institution?.name ?? '');
+      if (connectionId) await api('POST', `/api/connections/${connectionId}/reauth-complete`, { userId: userId() });
+      else log('enroll →', await api('POST', '/api/link/teller/enroll', {
+        userId: userId(), nonce: s.nonce, accessToken: e.accessToken, tellerUserId: e.user.id,
+        enrollmentId: e.enrollment.id, institutionName: e.enrollment.institution.name, signatures: e.signatures,
+      }));
+      refresh();
+    },
+    onExit: () => log('Teller closed'),
+  }).open();
+}
+
+// ─── Render ─────────────────────────────────────────────────────────────────
+async function refresh() {
+  const [conns, debts] = await Promise.all([
+    api('GET', `/api/users/${userId()}/connections`),
+    api('GET', `/api/users/${userId()}/debts`),
+  ]);
+  renderConnections(conns); renderDebts(debts);
+}
+
+function renderConnections(conns) {
+  const root = $('connections'); root.replaceChildren(); root.classList.remove('muted');
+  if (!conns.length) return root.append(el('p', { className: 'muted' }, 'No connections yet.'));
+  for (const c of conns) {
+    const actions = el('div', { className: 'row' },
+      el('button', { onclick: async () => { log('sync →', await api('POST', `/api/connections/${c.id}/sync`, { userId: userId() })); refresh(); } }, 'Sync now'),
+      el('button', { onclick: () => c.provider === 'plaid' ? openPlaid(c.id) : openTeller({ connectionId: c.id }) }, 'Reconnect'),
+      el('button', { onclick: async () => { if (confirm(`Remove ${c.institutionName}? This revokes access at ${c.provider}.`)) { await api('DELETE', `/api/connections/${c.id}?userId=${userId()}`); refresh(); } } }, 'Remove'),
+    );
+    const table = el('table', {}, el('tr', {}, ...['Account', 'Type', 'Balance', 'Available', 'Limit'].map(h => el('th', {}, h))));
+    for (const a of c.accounts) table.append(el('tr', {},
+      el('td', {}, `${a.name}${a.mask ? ' ••' + a.mask : ''}${a.isClosed ? ' (closed)' : ''}`),
+      el('td', {}, `${a.type}${a.subtype ? ' / ' + a.subtype : ''}`),
+      el('td', { className: 'num' }, fmt(a.currentBalanceCents)),
+      el('td', { className: 'num' }, fmt(a.availableBalanceCents)),
+      el('td', { className: 'num' }, fmt(a.creditLimitCents)),
+    ));
+    root.append(el('div', { className: 'card' },
+      el('div', { className: 'row' }, el('strong', {}, c.institutionName), el('span', { className: 'muted' }, `via ${c.provider}`),
+        el('span', { className: `tag s-${c.status}` }, c.status), el('span', { className: 'muted' }, c.lastSyncedAt ? `synced ${new Date(c.lastSyncedAt).toLocaleString()}` : 'never synced')),
+      c.lastSyncError ? el('p', { className: 'missing' }, c.lastSyncError) : '',
+      el('div', { className: 'scroll' }, table), actions));
+  }
+}
+
+function renderDebts({ totalOwedCents, debts }) {
+  const root = $('debts'); root.replaceChildren(); root.classList.remove('muted');
+  if (!debts.length) return root.append(el('p', { className: 'muted' }, 'No credit or loan accounts yet.'));
+  root.append(el('p', {}, 'Total owed: ', el('strong', {}, fmt(totalOwedCents))));
+  const table = el('table', {}, el('tr', {}, ...['Account', 'Owed', 'APR', 'Min payment', 'Due', ''].map(h => el('th', {}, h))));
+  for (const d of debts) {
+    const src = (s) => s ? el('span', { className: 'muted' }, ` (${s})`) : '';
+    table.append(el('tr', {},
+      el('td', {}, `${d.institutionName} · ${d.name}${d.mask ? ' ••' + d.mask : ''}`,
+        d.missing.length ? el('div', { className: 'missing' }, `missing: ${d.missing.join(', ')}`) : ''),
+      el('td', { className: 'num' }, fmt(d.balanceOwedCents)),
+      el('td', { className: 'num' }, d.aprBps == null ? '—' : `${(d.aprBps / 100).toFixed(2)}%`, src(d.aprSource)),
+      el('td', { className: 'num' }, fmt(d.minimumPaymentCents), src(d.minimumPaymentSource)),
+      el('td', {}, d.nextPaymentDueDate ?? '—', src(d.dueDateSource)),
+      el('td', {}, el('button', { onclick: () => editTerms(d) }, 'Edit terms')),
+    ));
+  }
+  root.append(el('div', { className: 'card scroll' }, table));
+}
+
+async function editTerms(d) {
+  const apr = prompt(`APR % for ${d.name} (blank = keep provider value)`, d.aprSource === 'manual' ? (d.aprBps / 100).toString() : '');
+  if (apr === null) return;
+  const min = prompt('Minimum payment $ (blank = keep provider value)', d.minimumPaymentSource === 'manual' ? (d.minimumPaymentCents / 100).toString() : '');
+  if (min === null) return;
+  const day = prompt('Payment due day of month 1–31 (blank = keep provider value)', '');
+  if (day === null) return;
+  const num = (v, scale) => v.trim() === '' ? null : Math.round(Number(v) * scale);
+  await api('PUT', `/api/accounts/${d.accountId}/debt-terms`, {
+    userId: userId(), aprBps: num(apr, 100), minimumPaymentCents: num(min, 100), paymentDueDay: day.trim() ? Number(day) : null,
+  });
+  refresh();
+}
+
+// ─── Boot ───────────────────────────────────────────────────────────────────
+let userReady;
+const waitForUser = (id) => (userReady ??= loadUsers(id));
+async function loadUsers(preferId) {
+  store.set('apiKey', $('apiKey').value);
+  const [users, cfg] = await Promise.all([api('GET', '/api/users'), api('GET', '/api/config')]);
+  $('user').replaceChildren(...users.map(u => el('option', { value: u.id }, u.displayName)));
+  if (!users.length) { log('No users. Run: npm run user:create -- "Alex"'); return; }
+  if (preferId) $('user').value = preferId;
+  $('env').textContent = `plaid: ${cfg.plaid?.environment ?? 'off'} · teller: ${cfg.teller?.environment ?? 'off'}`;
+  $('linkSchwab').disabled = $('linkOtherPlaid').disabled = !cfg.plaid;
+  $('linkCapOne').disabled = !cfg.teller;
+  await refresh();
+}
+
+$('apiKey').value = store.get('apiKey') ?? '';
+$('load').onclick = () => { userReady = loadUsers(); };
+$('user').onchange = refresh;
+$('linkSchwab').onclick = () => openPlaid();
+$('linkOtherPlaid').onclick = () => openPlaid();
+$('linkCapOne').onclick = () => openTeller({ capitalOne: true });
+if ($('apiKey').value) resumePlaidOAuth().catch(e => log(String(e)));
+</script>
+</body>
+</html>

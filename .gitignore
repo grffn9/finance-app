@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+# Teller mTLS material — never commit
+secrets/
+*.pem
