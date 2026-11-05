@@ -92,7 +92,9 @@ All `/api/*` routes need `Authorization: Bearer $APP_API_KEY`.
 
 ### 3. Budget your connections
 - **One connection = one bank login** (a Plaid "Item"), not one account. Alex's Schwab plus Alex's Capital One is 2. People who share a login share its connection.
-- **Removing a connection in the app also revokes it at Plaid** (`/item/remove`). Removing and re-adding the same bank can still count twice, depending on how Plaid bills, so check your plan's terms.
+- **Removing a connection does not free a slot.** The app revokes it at Plaid (`/item/remove`), but on the Trial plan every Production access token ever created counts toward the Item limit. Removing and re-adding the same bank uses two slots.
+- **To fix a broken bank login, reconnect instead.** Call `POST /api/link/plaid/token` with the `connectionId`. Plaid's update mode re-authenticates the existing Item and uses no new slot.
+- Check how many Items you've used on the Plaid Dashboard homepage.
 - Each new link asks Plaid for `transactions`, plus `liabilities` where the bank supports it. Liabilities is where APR, minimum payment and due date come from.
 
 ### 4. Webhooks (optional; scheduled sync works without them)

@@ -67,7 +67,10 @@ export class ConnectionService {
 
   async remove(userId: string, connectionId: string) {
     const conn = await this.requireConnection(connectionId, userId);
-    // Revoke upstream first so the free-tier connection slot is released; only then forget the token.
+    // Revoke upstream first (stops Plaid access and billing for this Item); only then forget the token.
+    // On Plaid's Trial plan this does NOT free an Item slot: every Production access token ever
+    // created counts toward the cap. To fix a broken login, use update mode (plaidLinkToken with
+    // connectionId) instead of remove + re-add.
     await this.requirePlaid().revoke({ accessToken: this.decrypt(conn), externalId: conn.externalId });
     await this.db.connection.delete({ where: { id: connectionId } });
   }
