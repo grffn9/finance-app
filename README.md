@@ -1,6 +1,6 @@
 # Finance App — Data Layer
 
-This service collects account, balance, transaction and debt-terms data through **Plaid** for Charles Schwab, Capital One and any other bank Plaid supports. It converts everything into one schema and keeps it in sync. The debt-management UI will be built on top of it.
+This service collects account, balance, transaction and debt-terms data through **Plaid** for Charles Schwab, Capital One and any other bank Plaid supports. It converts everything into one schema and keeps it in sync. A React dashboard in `web/` shows the results.
 
 ```
  Browser (Plaid Link)
@@ -55,7 +55,24 @@ npm run user:create -- "Alex"
 ```bash
 npm run dev
 ```
-Open http://127.0.0.1:3000 and paste your `APP_API_KEY`. Click **Load**, then **Connect a bank** and search for Schwab or Capital One. This page is a developer console, not the main UI.
+```bash
+npm run web:build
+```
+Open http://127.0.0.1:3000 and paste your `APP_API_KEY` once; the browser remembers it. Click **Connect a bank** and search for Schwab or Capital One.
+
+The developer console (raw tables, logs) is still at http://127.0.0.1:3000/console.html.
+
+### Working on the dashboard
+Run `npm run dev` and `npm run web:dev` side by side, then open http://localhost:5173. Vite reloads on every save and forwards `/api` to the server on :3000. Rebuild with `npm run web:build` when you want `:3000` to serve the latest version.
+
+The dashboard shows:
+- **Summary:** total owed, minimum payments (noting any that are unknown), cash in checking and savings, and the next payment due.
+- **Debts:** balance, APR, minimum payment and due date for each card and loan, with overdue and missing-details flags. **Add details / Edit** saves manual terms. Leave a field blank to fall back to the bank's value.
+- **Accounts:** every account grouped by bank login, with **Sync now**, **Reconnect** (update mode; no new Plaid slot) and **Remove**.
+
+If you set `PLAID_REDIRECT_URI`, point it at the dashboard (`http://127.0.0.1:3000/` locally). The dashboard resumes OAuth flows started from itself. Flows started from the console won't resume.
+
+Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts` (pure helpers), `plaid.ts` (Link wrapper), `components/`. Tests sit next to the code and run with `npm test`, in a simulated browser with a fake API and a fake Plaid.
 
 Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of every connection, suitable for Task Scheduler), `npm run db:studio` (browse the database).
 

@@ -1,5 +1,7 @@
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
 import type { Env } from '../config/env.js';
@@ -16,7 +18,32 @@ declare module 'fastify' {
   }
 }
 
-export async function buildApp(env: Env, services: AppServices): Promise<FastifyInstance> {
+export interface StaticOptions {
+  /** Built dashboard (`npm run web:build` output). Served at `/` when it contains index.html. */
+  webRoot?: string;
+  /** Developer console and other hand-written pages. */
+  publicRoot?: string;
+}
+
+const defaultWebRoot = fileURLToPath(new URL('../../dist/web', import.meta.url));
+const defaultPublicRoot = fileURLToPath(new URL('../../public', import.meta.url));
+
+const notBuiltPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard not built</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 16px}code{background:#8882;padding:2px 5px;border-radius:4px}</style>
+</head><body>
+<h1>The dashboard hasn't been built yet</h1>
+<p>Run <code>npm run web:build</code> and reload this page, or run <code>npm run web:dev</code> and open
+<a href="http://localhost:5173">localhost:5173</a> while developing.</p>
+<p>The developer console is at <a href="/console.html">/console.html</a>.</p>
+</body></html>`;
+
+export async function buildApp(env: Env, services: AppServices, staticOptions: StaticOptions = {}): Promise<FastifyInstance> {
+  const webRoot = staticOptions.webRoot ?? defaultWebRoot;
+  const publicRoot = staticOptions.publicRoot ?? defaultPublicRoot;
+  const dashboardBuilt = existsSync(join(webRoot, 'index.html'));
+
   const app = Fastify({
     logger: {
       level: env.NODE_ENV === 'test' ? 'silent' : 'info',
@@ -65,10 +92,13 @@ export async function buildApp(env: Env, services: AppServices): Promise<Fastify
 
   app.get('/health', async () => ({ ok: true }));
 
+  // The built dashboard wins over public/ for any path both contain.
   await app.register(fastifyStatic, {
-    root: fileURLToPath(new URL('../../public', import.meta.url)),
+    root: dashboardBuilt ? [webRoot, publicRoot] : publicRoot,
     prefix: '/',
+    index: dashboardBuilt ? 'index.html' : false,
   });
+  if (!dashboardBuilt) app.get('/', async (_req, reply) => reply.type('text/html; charset=utf-8').send(notBuiltPage));
 
   registerApiRoutes(app, env, services);
   registerWebhookRoutes(app, services);
