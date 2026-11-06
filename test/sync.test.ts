@@ -179,9 +179,14 @@ describe('DebtService', () => {
 
     const view = await debts.listDebts(user.id, new Date('2026-11-05T12:00:00Z'));
     expect(view.map((d) => d.name)).toEqual(['Venture', 'Quicksilver']); // largest balance first
-    expect(view[0]).toMatchObject({ aprBps: 2499, aprSource: 'provider', missing: [] });
+    expect(view[0]).toMatchObject({ aprBps: 2499, aprSource: 'provider', manualPaymentDueDay: null, missing: [] });
+
+    // The recurring rule is returned as entered, even when this month clamps it (31 → Nov 30).
+    await debts.setManualTerms(user.id, bare.id, { paymentDueDay: 31 });
+    const clamped = (await debts.listDebts(user.id, new Date('2026-11-05T12:00:00Z')))[1];
+    expect(clamped).toMatchObject({ nextPaymentDueDate: '2026-11-30', manualPaymentDueDay: 31 });
     expect(view[1]).toMatchObject({
-      aprBps: 2799, aprSource: 'manual', nextPaymentDueDate: '2026-11-15', dueDateSource: 'manual', missing: ['minimumPayment'],
+      aprBps: 2799, aprSource: 'manual', nextPaymentDueDate: '2026-11-15', dueDateSource: 'manual', manualPaymentDueDay: 15, missing: ['minimumPayment'],
     });
     expect(await debts.setManualTerms('someone-else', bare.id, { aprBps: 1 })).toBeNull();
   });

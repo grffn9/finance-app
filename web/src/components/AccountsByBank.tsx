@@ -1,0 +1,135 @@
+import { useState } from 'react';
+import { formatCents } from '../format';
+import type { Account, Connection, ConnectionStatus } from '../types';
+
+const STATUS: Record<ConnectionStatus, { label: string; tone: 'ok' | 'warn' | 'bad' }> = {
+  active: { label: 'Connected', tone: 'ok' },
+  reauth_required: { label: 'Needs sign-in', tone: 'warn' },
+  error: { label: 'Sync error', tone: 'warn' },
+  disconnected: { label: 'Disconnected', tone: 'bad' },
+};
+
+const TYPE_LABEL: Record<Account['type'], string> = {
+  depository: 'Bank',
+  credit: 'Credit card',
+  loan: 'Loan',
+  investment: 'Investment',
+  other: 'Other',
+};
+
+export function AccountsByBank({
+  connections,
+  onSync,
+  onReconnect,
+  onRemove,
+}: {
+  connections: Connection[];
+  onSync: (c: Connection) => Promise<unknown>;
+  onReconnect: (c: Connection) => Promise<unknown>;
+  onRemove: (c: Connection) => Promise<unknown>;
+}) {
+  // One entry per bank with an action in flight, so finishing one never re-enables another.
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+
+  async function act(c: Connection, fn: (c: Connection) => Promise<unknown>) {
+    setPending((p) => new Set(p).add(c.id));
+    try {
+      await fn(c);
+    } finally {
+      setPending((p) => {
+        const next = new Set(p);
+        next.delete(c.id);
+        return next;
+      });
+    }
+  }
+
+  function remove(c: Connection) {
+    const ok = window.confirm(
+      `Remove ${c.institutionName}? The app will lose access to these accounts. ` +
+        'This does not free a Plaid connection slot. To fix a broken login, use Reconnect instead.',
+    );
+    if (ok) void act(c, onRemove);
+  }
+
+  return (
+    <section aria-labelledby="accounts-heading" className="section">
+      <h2 id="accounts-heading">Accounts</h2>
+      {connections.length === 0 && <p className="card empty muted">No banks connected yet. Use “Connect a bank” to add one.</p>}
+      {connections.map((c) => {
+        const status = STATUS[c.status] ?? { label: c.status, tone: 'warn' as const };
+        const needsSignIn = c.status === 'reauth_required';
+        const nameId = `bank-${c.id}`;
+        return (
+          <article key={c.id} aria-labelledby={nameId} className="card bank">
+            <div className="bank-head">
+              <div>
+                <h3 id={nameId}>{c.institutionName}</h3>
+                <div className="muted small">
+                  <span className={`pill pill-${status.tone}`}>{status.label}</span>{' '}
+                  {c.lastSyncedAt ? `Synced ${new Date(c.lastSyncedAt).toLocaleString()}` : 'Never synced'}
+                </div>
+              </div>
+              <div className="row">
+                <button type="button" disabled={pending.has(c.id)} onClick={() => act(c, onSync)}>
+                  {pending.has(c.id) ? 'Working…' : 'Sync now'}
+                </button>
+                <button type="button" className={needsSignIn ? 'primary' : undefined} disabled={pending.has(c.id)} onClick={() => act(c, onReconnect)}>
+                  Reconnect
+                </button>
+                <button type="button" className="danger" disabled={pending.has(c.id)} onClick={() => remove(c)}>
+                  Remove
+                </button>
+              </div>
+            </div>
+
+            {needsSignIn && (
+              <p className="notice notice-warn small">
+                Your bank needs you to sign in to {c.institutionName} again. Click Reconnect; it won't use a new connection slot.
+              </p>
+            )}
+            {!needsSignIn && c.lastSyncError && <p className="notice notice-warn small">Last sync failed: {c.lastSyncError}</p>}
+
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Account</th>
+                    <th scope="col">Type</th>
+                    <th scope="col" className="num">
+                      Balance
+                    </th>
+                    <th scope="col" className="num">
+                      Available / limit
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {c.accounts.map((a) => (
+                    <tr key={a.id} className={a.isClosed ? 'closed' : undefined}>
+                      <td>
+                        {a.name}
+                        {a.mask ? <span className="muted"> ••{a.mask}</span> : null}
+                        {a.isClosed ? <span className="muted"> (closed)</span> : null}
+                      </td>
+                      <td>
+                        {TYPE_LABEL[a.type] ?? a.type}
+                        {a.subtype ? <span className="muted small"> · {a.subtype}</span> : null}
+                      </td>
+                      <td className="num">{formatCents(a.currentBalanceCents)}</td>
+                      <td className="num">
+                        {a.type === 'credit' || a.type === 'loan'
+                          ? formatCents(a.creditLimitCents)
+                          : formatCents(a.availableBalanceCents)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </article>
+        );
+      })}
+    </section>
+  );
+}

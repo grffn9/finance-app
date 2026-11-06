@@ -9,7 +9,7 @@ const app = await buildApp(env, services);
 await app.listen({ host: env.HOST, port: env.PORT });
 app.log.info(
   { plaid: plaidEnabled(env) ? env.PLAID_ENV : 'off' },
-  `open http://${env.HOST}:${env.PORT}/ to link accounts`,
+  `open http://${env.HOST}:${env.PORT}/ for the dashboard (developer console: /console.html)`,
 );
 
 let timer: NodeJS.Timeout | undefined;
