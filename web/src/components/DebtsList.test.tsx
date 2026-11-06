@@ -84,7 +84,8 @@ describe('editing debt terms', () => {
     const server = await renderApp({
       'PUT /api/accounts/acc_venture/debt-terms': {},
       'GET /api/users/u_alex/debts': debtsResponse([
-        debt({ aprBps: 2799, aprSource: 'manual', minimumPaymentCents: 4000, minimumPaymentSource: 'provider', nextPaymentDueDate: '2026-11-15', dueDateSource: 'manual' }),
+        // Due on the 31st: November clamps the date to the 30th, but the rule stays 31.
+        debt({ aprBps: 2799, aprSource: 'manual', minimumPaymentCents: 4000, minimumPaymentSource: 'provider', nextPaymentDueDate: '2026-11-30', dueDateSource: 'manual', manualPaymentDueDay: 31 }),
       ]),
     });
 
@@ -92,13 +93,13 @@ describe('editing debt terms', () => {
     const form = screen.getByRole('form', { name: /venture/i });
     expect(within(form).getByLabelText(/apr/i)).toHaveValue('27.99');
     expect(within(form).getByLabelText(/minimum payment/i)).toHaveValue(''); // bank-provided: not a manual value
-    expect(within(form).getByLabelText(/due day/i)).toHaveValue('15');
+    expect(within(form).getByLabelText(/due day/i)).toHaveValue('31');
 
     await userEvent.clear(within(form).getByLabelText(/apr/i));
     await userEvent.click(within(form).getByRole('button', { name: /save/i }));
 
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
-    expect(server.mutations()[0]!.body).toEqual({ userId: 'u_alex', aprBps: null, minimumPaymentCents: null, paymentDueDay: 15 });
+    expect(server.mutations()[0]!.body).toEqual({ userId: 'u_alex', aprBps: null, minimumPaymentCents: null, paymentDueDay: 31 });
   });
 
   it('rejects invalid values without sending anything', async () => {

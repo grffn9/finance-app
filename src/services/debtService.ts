@@ -20,6 +20,8 @@ export interface DebtView {
   minimumPaymentSource: TermSource;
   nextPaymentDueDate: string | null;
   dueDateSource: TermSource;
+  /** The user's recurring "due on the Nth" rule, as entered. `nextPaymentDueDate` may clamp it (31 → 30). */
+  manualPaymentDueDay: number | null;
   lastStatementBalanceCents: number | null;
   isOverdue: boolean | null;
   /** Fields the payoff planner needs but nobody has filled in yet — prompt the user. */
@@ -95,6 +97,7 @@ export class DebtService {
         minimumPaymentSource,
         nextPaymentDueDate,
         dueDateSource,
+        manualPaymentDueDay: m?.paymentDueDay ?? null,
         lastStatementBalanceCents: p?.lastStatementBalanceCents ?? null,
         isOverdue: p?.isOverdue ?? null,
         missing,

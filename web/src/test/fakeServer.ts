@@ -65,3 +65,10 @@ function json(status: number, body: unknown) {
     headers: { 'Content-Type': 'application/json' },
   });
 }
+
+/** A promise you resolve by hand, to hold a fake API response open. */
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import { KEYS, local } from '../storage';
@@ -20,31 +20,52 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  /**
-   * Runs an API action and reports whether it succeeded. A rejected key returns to the key
-   * screen; any other failure shows the banner.
-   */
+  /** The user whose data should be on screen, readable from async callbacks without going stale. */
+  const activeUser = useRef<string | null>(null);
+  /** Bumped on every reload so only the newest response is applied. */
+  const reloadGeneration = useRef(0);
+
+  /** A rejected key returns to the key screen; any other failure shows the banner. */
+  const handleError = useCallback(
+    (err: unknown) => {
+      if (err instanceof UnauthorizedError) onUnauthorized();
+      else setError(err instanceof Error ? err.message : String(err));
+    },
+    [onUnauthorized],
+  );
+
+  /** Runs an API action and reports whether it succeeded. */
   const run = useCallback(
     async (action: () => Promise<void>): Promise<boolean> => {
       try {
         await action();
         return true;
       } catch (err) {
-        if (err instanceof UnauthorizedError) onUnauthorized();
-        else setError(err instanceof Error ? err.message : String(err));
+        handleError(err);
         return false;
       }
     },
-    [onUnauthorized],
+    [handleError],
   );
 
+  /**
+   * Loads a user's data. A response is dropped if another reload started after it or a different
+   * user is now selected, so a slow request can never replace newer data.
+   */
   const reload = useCallback(
     async (id: string) => {
+      const generation = ++reloadGeneration.current;
       const [connections, debts] = await Promise.all([api.getConnections(id), api.getDebts(id)]);
+      if (generation !== reloadGeneration.current || id !== activeUser.current) return;
       setData({ connections, debts });
     },
     [api],
   );
+
+  const selectUser = useCallback((id: string | null) => {
+    activeUser.current = id;
+    setUserId(id);
+  }, []);
 
   /** Opens Plaid Link for a session; on success saves the new bank (or finishes re-auth) and refreshes. */
   const launchLink = useCallback(
@@ -76,28 +97,39 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
     });
 
   useEffect(() => {
-    void run(async () => {
-      const [cfg, list] = await Promise.all([api.getConfig(), api.getUsers()]);
-      setConfig(cfg);
-      setUsers(list);
+    // StrictMode (and a changed key) discards this run via the cleanup below. A discarded run
+    // must not touch state or launch Link, or an OAuth return would open Plaid twice.
+    let discarded = false;
+    void (async () => {
+      try {
+        const [cfg, list] = await Promise.all([api.getConfig(), api.getUsers()]);
+        if (discarded) return;
+        setConfig(cfg);
+        setUsers(list);
 
-      // Back from an OAuth bank (Schwab, Capital One): resume the Link flow we started.
-      if (isOAuthReturn()) {
-        const saved = linkSession.load();
-        if (saved && list.some((u) => u.id === saved.userId)) {
-          setUserId(saved.userId);
-          launchLink(saved, window.location.href);
-          return;
+        // Back from an OAuth bank (Schwab, Capital One): resume the Link flow we started.
+        if (isOAuthReturn()) {
+          const saved = linkSession.load();
+          if (saved && list.some((u) => u.id === saved.userId)) {
+            selectUser(saved.userId);
+            launchLink(saved, window.location.href);
+            return;
+          }
+          window.history.replaceState(null, '', window.location.pathname);
+          setError('The bank sign-in could not be finished. Please start again with “Connect a bank”.');
         }
-        window.history.replaceState(null, '', window.location.pathname);
-        setError('The bank sign-in could not be finished. Please start again with “Connect a bank”.');
-      }
 
-      const remembered = local.get(KEYS.userId);
-      setUserId(list.find((u) => u.id === remembered)?.id ?? list[0]?.id ?? null);
-    });
+        const remembered = local.get(KEYS.userId);
+        selectUser(list.find((u) => u.id === remembered)?.id ?? list[0]?.id ?? null);
+      } catch (err) {
+        if (!discarded) handleError(err);
+      }
+    })();
+    return () => {
+      discarded = true;
+    };
     // Runs once per API key. launchLink only changes when api does, so it's left out on purpose.
-  }, [api, run]);
+  }, [api, handleError, selectUser]);
 
   useEffect(() => {
     if (!userId) return;
@@ -110,7 +142,7 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
   function pickUser(id: string) {
     local.set(KEYS.userId, id);
     setError(null);
-    setUserId(id);
+    selectUser(id);
   }
 
   return (
@@ -182,12 +214,21 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
               connections={data.connections}
               onSync={(c) =>
                 run(async () => {
+                  let syncError: unknown = null;
                   try {
                     await api.syncConnection(c.id, userId!);
-                  } finally {
-                    // A failed sync still updates status/lastSyncError, so always refresh.
-                    await reload(userId!).catch(() => undefined);
+                  } catch (err) {
+                    if (err instanceof UnauthorizedError) throw err;
+                    syncError = err;
                   }
+                  // Refresh either way: a failed sync still updates status and lastSyncError.
+                  try {
+                    await reload(userId!);
+                  } catch (err) {
+                    // Report the refresh failure unless there's a sync error to report instead.
+                    if (err instanceof UnauthorizedError || syncError === null) throw err;
+                  }
+                  if (syncError !== null) throw syncError;
                 })
               }
               onReconnect={(c) => startLink(c.id)}

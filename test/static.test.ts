@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -54,6 +54,24 @@ describe('static pages', () => {
     expect(home.headers['content-type']).toMatch(/text\/html/);
     expect(home.body).toContain('npm run web:build');
     expect(home.body).toContain('/console.html');
+    expect((await app.inject({ method: 'GET', url: '/console.html' })).statusCode).toBe(200);
+  });
+
+  it('picks up a dashboard built after the server started', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'finance-web-'));
+    dirs.push(dir);
+    const webRoot = join(dir, 'web'); // does not exist yet, like dist/web before the first build
+    app = await buildApp(env, services, { webRoot });
+    expect((await app.inject({ method: 'GET', url: '/' })).body).toContain('npm run web:build');
+
+    mkdirSync(join(webRoot, 'assets'), { recursive: true });
+    writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>Late build</title>');
+    writeFileSync(join(webRoot, 'assets', 'app.js'), 'console.log("hi")');
+
+    expect((await app.inject({ method: 'GET', url: '/' })).body).toContain('Late build');
+    const asset = await app.inject({ method: 'GET', url: '/assets/app.js' });
+    expect(asset.statusCode).toBe(200);
+    expect(asset.body).toContain('console.log');
     expect((await app.inject({ method: 'GET', url: '/console.html' })).statusCode).toBe(200);
   });
 

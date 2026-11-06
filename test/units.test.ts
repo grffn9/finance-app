@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { tmpdir } from 'node:os';
+import { assertDisposableTestDb } from './globalSetup.js';
 import { TokenCipher } from '../src/lib/crypto.js';
 import { KeyedSerializer } from '../src/lib/keyedSerializer.js';
 import { percentToBps, toCents } from '../src/lib/money.js';
@@ -168,5 +170,20 @@ describe('KeyedSerializer', () => {
     const s = new KeyedSerializer();
     await expect(s.run('k', async () => { throw new Error('boom'); })).rejects.toThrow('boom');
     await expect(s.run('k', async () => undefined)).resolves.toBeUndefined();
+  });
+});
+
+describe('assertDisposableTestDb', () => {
+  const tmp = tmpdir().replaceAll('\\', '/');
+  it('accepts the per-run temp file', () => {
+    expect(() => assertDisposableTestDb(`file:${tmp}/finance-app-test-1793914388500-6568.db`)).not.toThrow();
+  });
+  it.each([
+    [undefined],
+    ['file:./dev.db'],
+    [`file:${tmp}/real.db`],
+    [`file:${tmp}/nested/finance-app-test-1-2.db`],
+  ])('refuses %s', (url) => {
+    expect(() => assertDisposableTestDb(url)).toThrow();
   });
 });

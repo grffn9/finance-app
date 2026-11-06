@@ -43,6 +43,7 @@ export const debt = (over: Partial<Debt> = {}): Debt => ({
   minimumPaymentSource: 'provider',
   nextPaymentDueDate: '2026-11-20',
   dueDateSource: 'provider',
+  manualPaymentDueDay: null,
   lastStatementBalanceCents: 110000,
   isOverdue: false,
   missing: [],

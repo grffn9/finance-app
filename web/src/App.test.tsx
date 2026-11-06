@@ -1,8 +1,8 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import { reply, fakeServer } from './test/fakeServer';
+import { deferred, fakeServer, reply } from './test/fakeServer';
 import { account, connection, debt, debtsResponse } from './test/fixtures';
 
 beforeEach(() => {
@@ -52,6 +52,25 @@ describe('user selection', () => {
     expect(await screen.findByText('Venture')).toBeInTheDocument();
     expect(localStorage.getItem('financeApp.userId')).toBe('u_alex');
     expect(server.requests.some((r) => r.path === '/api/users/u_alex/debts')).toBe(true);
+  });
+
+  it('ignores a slow response for the previously selected user', async () => {
+    signedIn();
+    const alexDebts = deferred<unknown>();
+    fakeServer({
+      'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }, { id: 'u_sam', displayName: 'Sam' }],
+      'GET /api/users/u_alex/debts': () => alexDebts.promise,
+      'GET /api/users/u_sam/connections': [],
+      'GET /api/users/u_sam/debts': debtsResponse([debt({ name: 'Sam card' })]),
+    });
+    render(<App />);
+
+    await userEvent.selectOptions(await screen.findByLabelText(/viewing/i), 'Sam');
+    expect(await screen.findByText('Sam card')).toBeInTheDocument();
+
+    await act(async () => alexDebts.resolve(debtsResponse([debt({ name: 'Alex card' })])));
+    expect(screen.getByText('Sam card')).toBeInTheDocument();
+    expect(screen.queryByText('Alex card')).not.toBeInTheDocument();
   });
 
   it('explains how to create a user when there are none', async () => {

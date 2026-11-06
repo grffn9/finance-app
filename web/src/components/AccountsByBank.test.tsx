@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { reply } from '../test/fakeServer';
+import { deferred, reply } from '../test/fakeServer';
 import { account, connection } from '../test/fixtures';
 import { renderApp } from '../test/renderApp';
 
@@ -102,5 +102,68 @@ describe('bank actions', () => {
     await userEvent.click(within(bank(/charles schwab/i)).getByRole('button', { name: /remove/i }));
     expect(server.mutations()).toEqual([]);
     expect(bank(/charles schwab/i)).toBeInTheDocument();
+  });
+});
+
+describe('pending bank actions', () => {
+  it('keeps each bank busy until its own action finishes', async () => {
+    const slow = deferred<{ ok: boolean }>();
+    await renderApp({
+      'GET /api/users/u_alex/connections': twoBanks(),
+      'POST /api/connections/conn_schwab/sync': () => slow.promise,
+      'POST /api/connections/conn_capone/sync': { ok: true },
+    });
+    const syncButton = (name: RegExp) => within(bank(name)).getAllByRole('button')[0]!;
+
+    await userEvent.click(syncButton(/charles schwab/i));
+    expect(syncButton(/charles schwab/i)).toBeDisabled();
+
+    await userEvent.click(syncButton(/capital one/i));
+    await waitFor(() => expect(syncButton(/capital one/i)).toBeEnabled());
+    expect(syncButton(/charles schwab/i)).toBeDisabled(); // still waiting on its own sync
+
+    await act(async () => slow.resolve({ ok: true }));
+    await waitFor(() => expect(syncButton(/charles schwab/i)).toBeEnabled());
+  });
+});
+
+describe('refresh after sync', () => {
+  it('shows an error when the refresh fails after a successful sync', async () => {
+    let synced = false;
+    await renderApp({
+      'POST /api/connections/conn_schwab/sync': () => {
+        synced = true;
+        return { ok: true };
+      },
+      'GET /api/users/u_alex/connections': () => (synced ? reply(500, { error: 'Database is locked' }) : [connection()]),
+    });
+    await userEvent.click(within(bank(/charles schwab/i)).getByRole('button', { name: /sync now/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked');
+  });
+
+  it('returns to the key screen when the refresh is unauthorized', async () => {
+    let synced = false;
+    await renderApp({
+      'POST /api/connections/conn_schwab/sync': () => {
+        synced = true;
+        return { ok: true };
+      },
+      'GET /api/users/u_alex/connections': () => (synced ? reply(401, { error: 'Unauthorized' }) : [connection()]),
+    });
+    await userEvent.click(within(bank(/charles schwab/i)).getByRole('button', { name: /sync now/i }));
+    expect(await screen.findByLabelText(/api key/i)).toBeInTheDocument();
+  });
+
+  it('keeps the sync error when both the sync and the refresh fail', async () => {
+    let synced = false;
+    await renderApp({
+      'POST /api/connections/conn_schwab/sync': () => {
+        synced = true;
+        return reply(502, { error: 'Institution is down' });
+      },
+      'GET /api/users/u_alex/connections': () => (synced ? reply(500, { error: 'Database is locked' }) : [connection()]),
+    });
+    await userEvent.click(within(bank(/charles schwab/i)).getByRole('button', { name: /sync now/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Institution is down');
   });
 });

@@ -36,6 +36,8 @@ This service collects account, balance, transaction and debt-terms data through 
 
 ## Running it locally
 
+Requires Node 22.22.2+, 24.15.0+ or 26+. jsdom, which the dashboard tests use, requires these versions.
+
 ```bash
 npm install
 ```
@@ -63,14 +65,21 @@ Open http://127.0.0.1:3000 and paste your `APP_API_KEY` once; the browser rememb
 The developer console (raw tables, logs) is still at http://127.0.0.1:3000/console.html.
 
 ### Working on the dashboard
-Run `npm run dev` and `npm run web:dev` side by side, then open http://localhost:5173. Vite reloads on every save and forwards `/api` to the server on :3000. Rebuild with `npm run web:build` when you want `:3000` to serve the latest version.
+Run `npm run dev` and `npm run web:dev` side by side, then open http://localhost:5173. Vite reloads on every save and forwards `/api` to the server on :3000. Rebuild with `npm run web:build` when you want `:3000` to serve the latest version. No server restart is needed.
 
 The dashboard shows:
 - **Summary:** total owed, minimum payments (noting any that are unknown), cash in checking and savings, and the next payment due.
 - **Debts:** balance, APR, minimum payment and due date for each card and loan, with overdue and missing-details flags. **Add details / Edit** saves manual terms. Leave a field blank to fall back to the bank's value.
 - **Accounts:** every account grouped by bank login, with **Sync now**, **Reconnect** (update mode; no new Plaid slot) and **Remove**.
 
-If you set `PLAID_REDIRECT_URI`, point it at the dashboard (`http://127.0.0.1:3000/` locally). The dashboard resumes OAuth flows started from itself. Flows started from the console won't resume.
+If you set `PLAID_REDIRECT_URI`, it must be the exact origin where you clicked **Connect a bank**. The saved Link session lives in that origin's browser storage, so `localhost` and `127.0.0.1` count as different sites:
+
+| You're using | Open | `PLAID_REDIRECT_URI` |
+|---|---|---|
+| Built dashboard (`npm run dev` after `npm run web:build`) | `http://127.0.0.1:3000/` | `http://127.0.0.1:3000/` |
+| Vite dev server (`npm run web:dev`) | `http://localhost:5173/` | `http://localhost:5173/` |
+
+Restart the server after changing it, and register the same URI in the Plaid dashboard. Flows started from the developer console won't resume.
 
 Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts` (pure helpers), `plaid.ts` (Link wrapper), `components/`. Tests sit next to the code and run with `npm test`, in a simulated browser with a fake API and a fake Plaid.
 

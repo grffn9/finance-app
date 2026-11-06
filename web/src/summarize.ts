@@ -1,5 +1,8 @@
 import type { Connection, DebtsResponse } from './types';
 
+/** Plaid depository subtypes that match the "checking and savings" label. */
+const CASH_SUBTYPES: ReadonlySet<string> = new Set(['checking', 'savings']);
+
 export interface NextDue {
   date: string;
   accountName: string;
@@ -14,7 +17,7 @@ export interface Summary {
   minimumDueCents: number;
   /** Debts whose minimum payment is unknown, so `minimumDueCents` is a lower bound. */
   minimumMissingCount: number;
-  /** Money in open checking/savings accounts. Investments are not counted as cash. */
+  /** Money in open checking and savings accounts only (not CDs, money market or investments). */
   cashCents: number;
   /** The debt with the earliest due date, past or upcoming. */
   nextDue: NextDue | null;
@@ -23,7 +26,7 @@ export interface Summary {
 export function summarize(connections: Connection[], { totalOwedCents, debts }: DebtsResponse): Summary {
   const cashCents = connections
     .flatMap((c) => c.accounts)
-    .filter((a) => a.type === 'depository' && !a.isClosed)
+    .filter((a) => a.type === 'depository' && CASH_SUBTYPES.has(a.subtype ?? '') && !a.isClosed)
     .reduce((sum, a) => sum + (a.currentBalanceCents ?? 0), 0);
 
   let minimumDueCents = 0;

@@ -42,7 +42,8 @@ function initialValues(d: Debt): Record<Field, string> {
   return {
     apr: d.aprSource === 'manual' && d.aprBps !== null ? String(d.aprBps / 100) : '',
     minimum: d.minimumPaymentSource === 'manual' && d.minimumPaymentCents !== null ? String(d.minimumPaymentCents / 100) : '',
-    dueDay: d.dueDateSource === 'manual' && d.nextPaymentDueDate ? String(Number(d.nextPaymentDueDate.slice(8, 10))) : '',
+    // The stored rule, not the day of the next date: a rule of 31 shows as Nov 30.
+    dueDay: d.manualPaymentDueDay !== null ? String(d.manualPaymentDueDay) : '',
   };
 }
 

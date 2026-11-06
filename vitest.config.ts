@@ -4,9 +4,12 @@ import { join } from 'node:path';
 import { defineConfig } from 'vitest/config';
 
 // A brand-new SQLite file per run: no reset step, and no way to point tests at a real DB.
-// With test projects this file can be evaluated more than once per run, so reuse the first URL;
-// otherwise globalSetup would create the schema in a different file than the tests open.
-const testDbUrl = (process.env.TEST_DATABASE_URL ??= `file:${join(tmpdir(), `finance-app-test-${Date.now()}-${process.pid}.db`).replace(/\\/g, '/')}`);
+// With test projects this file can be evaluated more than once per run, so the URL is
+// generated once and kept on globalThis (never read back from the environment, where an
+// inherited value could point at a real database that the tests and teardown would wipe).
+const runState = globalThis as { __financeAppTestDbUrl?: string };
+const testDbUrl = (runState.__financeAppTestDbUrl ??= `file:${join(tmpdir(), `finance-app-test-${Date.now()}-${process.pid}.db`).replace(/\\/g, '/')}`);
+process.env.TEST_DATABASE_URL = testDbUrl;
 
 export default defineConfig({
   test: {

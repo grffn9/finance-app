@@ -55,6 +55,8 @@ export interface Debt {
   minimumPaymentSource: TermSource;
   nextPaymentDueDate: string | null;
   dueDateSource: TermSource;
+  /** The user's recurring due day as entered; `nextPaymentDueDate` may clamp it (31 → 30). */
+  manualPaymentDueDay: number | null;
   lastStatementBalanceCents: number | null;
   isOverdue: boolean | null;
   missing: MissingTerm[];

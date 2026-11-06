@@ -3,7 +3,7 @@ import { summarize } from './summarize';
 import { account, connection, debt, debtsResponse } from './test/fixtures';
 
 describe('summarize', () => {
-  it('counts cash only from open bank (depository) accounts', () => {
+  it('counts cash only from open checking and savings accounts', () => {
     const conns = [
       connection({
         accounts: [
@@ -13,6 +13,9 @@ describe('summarize', () => {
           account({ id: 'd', type: 'credit', currentBalanceCents: 70000 }),
           account({ id: 'e', type: 'investment', currentBalanceCents: 1000000 }),
           account({ id: 'f', currentBalanceCents: null }),
+          account({ id: 'cd', subtype: 'cd', currentBalanceCents: 500000 }),
+          account({ id: 'mm', subtype: 'money market', currentBalanceCents: 300000 }),
+          account({ id: 'unknown', subtype: null, currentBalanceCents: 100000 }),
         ],
       }),
       connection({ id: 'other', accounts: [account({ id: 'g', currentBalanceCents: 2500 })] }),

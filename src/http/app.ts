@@ -42,7 +42,6 @@ const notBuiltPage = `<!doctype html>
 export async function buildApp(env: Env, services: AppServices, staticOptions: StaticOptions = {}): Promise<FastifyInstance> {
   const webRoot = staticOptions.webRoot ?? defaultWebRoot;
   const publicRoot = staticOptions.publicRoot ?? defaultPublicRoot;
-  const dashboardBuilt = existsSync(join(webRoot, 'index.html'));
 
   const app = Fastify({
     logger: {
@@ -92,13 +91,20 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
 
   app.get('/health', async () => ({ ok: true }));
 
-  // The built dashboard wins over public/ for any path both contain.
+  // Files are looked up per request, so a dashboard built after startup is served without a
+  // restart. The built dashboard wins over public/ for any path both contain. webRoot may not
+  // exist until the first build, hence suppressWarning.
   await app.register(fastifyStatic, {
-    root: dashboardBuilt ? [webRoot, publicRoot] : publicRoot,
+    root: [webRoot, publicRoot],
     prefix: '/',
-    index: dashboardBuilt ? 'index.html' : false,
+    index: false,
+    suppressWarning: true,
   });
-  if (!dashboardBuilt) app.get('/', async (_req, reply) => reply.type('text/html; charset=utf-8').send(notBuiltPage));
+  app.get('/', async (_req, reply) =>
+    existsSync(join(webRoot, 'index.html'))
+      ? reply.sendFile('index.html', webRoot)
+      : reply.type('text/html; charset=utf-8').send(notBuiltPage),
+  );
 
   registerApiRoutes(app, env, services);
   registerWebhookRoutes(app, services);

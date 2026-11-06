@@ -5,7 +5,7 @@
   "description": "Aggregation data layer (Plaid) for a household debt-management app.",
   "type": "module",
   "engines": {
-    "node": ">=20.11"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",

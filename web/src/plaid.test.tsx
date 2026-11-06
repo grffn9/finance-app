@@ -1,6 +1,9 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from './App';
+import { fakeServer } from './test/fakeServer';
 import { connection } from './test/fixtures';
 import { renderApp } from './test/renderApp';
 
@@ -140,6 +143,24 @@ describe('returning from an OAuth bank', () => {
     expect(server.mutations()[0]).toMatchObject({ path: '/api/link/plaid/exchange', body: { userId: 'u_alex', publicToken: 'public-oauth' } });
     await waitFor(() => expect(window.location.search).toBe(''));
     expect(sessionStorage.getItem('financeApp.plaidLink')).toBeNull();
+  });
+
+  it('opens Plaid only once under StrictMode', async () => {
+    const plaid = fakePlaid();
+    sessionStorage.setItem('financeApp.plaidLink', JSON.stringify({ linkToken: 'link-oauth-1', connectionId: null, userId: 'u_alex' }));
+    window.history.replaceState(null, '', '/?oauth_state_id=state-123');
+    localStorage.setItem('financeApp.apiKey', 'good-key');
+    fakeServer();
+
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+
+    await screen.findByRole('region', { name: /summary/i });
+    await waitFor(() => expect(plaid.open).toHaveBeenCalled());
+    expect(plaid.configs).toHaveLength(1);
   });
 
   it('asks the user to start again when the saved link session is gone', async () => {

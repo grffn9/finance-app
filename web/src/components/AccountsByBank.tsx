@@ -28,14 +28,19 @@ export function AccountsByBank({
   onReconnect: (c: Connection) => Promise<unknown>;
   onRemove: (c: Connection) => Promise<unknown>;
 }) {
-  const [busy, setBusy] = useState<string | null>(null);
+  // One entry per bank with an action in flight, so finishing one never re-enables another.
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
 
   async function act(c: Connection, fn: (c: Connection) => Promise<unknown>) {
-    setBusy(c.id);
+    setPending((p) => new Set(p).add(c.id));
     try {
       await fn(c);
     } finally {
-      setBusy(null);
+      setPending((p) => {
+        const next = new Set(p);
+        next.delete(c.id);
+        return next;
+      });
     }
   }
 
@@ -66,13 +71,13 @@ export function AccountsByBank({
                 </div>
               </div>
               <div className="row">
-                <button type="button" disabled={busy === c.id} onClick={() => act(c, onSync)}>
-                  {busy === c.id ? 'Working…' : 'Sync now'}
+                <button type="button" disabled={pending.has(c.id)} onClick={() => act(c, onSync)}>
+                  {pending.has(c.id) ? 'Working…' : 'Sync now'}
                 </button>
-                <button type="button" className={needsSignIn ? 'primary' : undefined} disabled={busy === c.id} onClick={() => act(c, onReconnect)}>
+                <button type="button" className={needsSignIn ? 'primary' : undefined} disabled={pending.has(c.id)} onClick={() => act(c, onReconnect)}>
                   Reconnect
                 </button>
-                <button type="button" className="danger" disabled={busy === c.id} onClick={() => remove(c)}>
+                <button type="button" className="danger" disabled={pending.has(c.id)} onClick={() => remove(c)}>
                   Remove
                 </button>
               </div>
