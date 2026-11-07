@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { reply } from '../test/fakeServer';
 import { debt, debtsResponse } from '../test/fixtures';
 import { renderApp } from '../test/renderApp';
 
@@ -75,7 +76,7 @@ describe('editing debt terms', () => {
     expect(server.mutations()).toEqual([
       expect.objectContaining({
         method: 'PUT',
-        body: { userId: 'u_alex', aprBps: 649, minimumPaymentCents: 123450, paymentDueDay: 15 },
+        body: { userId: 'u_alex', aprBps: 649, minimumPaymentCents: 123450, paymentDueDay: 15, paymentMatch: null },
       }),
     ]);
   });
@@ -99,7 +100,25 @@ describe('editing debt terms', () => {
     await userEvent.click(within(form).getByRole('button', { name: /save/i }));
 
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
-    expect(server.mutations()[0]!.body).toEqual({ userId: 'u_alex', aprBps: null, minimumPaymentCents: null, paymentDueDay: 31 });
+    expect(server.mutations()[0]!.body).toEqual({ userId: 'u_alex', aprBps: null, minimumPaymentCents: null, paymentDueDay: 31, paymentMatch: null });
+  });
+
+  it("saves the text payments show under in the bank, so they aren't counted as spending too", async () => {
+    const server = await renderApp({
+      'PUT /api/accounts/acc_venture/debt-terms': {},
+      'GET /api/users/u_alex/debts': debtsResponse([debt({ paymentMatch: 'OLD TEXT' })]),
+    });
+
+    await userEvent.click(within(row(/venture/i)).getByRole('button', { name: /edit/i }));
+    const form = screen.getByRole('form', { name: /venture/i });
+    const match = within(form).getByLabelText(/payments show in the bank as/i);
+    expect(match).toHaveValue('OLD TEXT');
+    await userEvent.clear(match);
+    await userEvent.type(match, '  IRS USATAXPYMT ');
+    await userEvent.click(within(form).getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0]!.body).toMatchObject({ paymentMatch: 'IRS USATAXPYMT' });
   });
 
   it('rejects invalid values without sending anything', async () => {
@@ -121,6 +140,143 @@ describe('editing debt terms', () => {
     await userEvent.click(within(row(/venture/i)).getByRole('button', { name: /edit/i }));
     await userEvent.click(screen.getByRole('button', { name: /cancel/i }));
     expect(screen.queryByRole('form')).not.toBeInTheDocument();
+    expect(server.mutations()).toEqual([]);
+  });
+});
+
+describe('debts added by hand', () => {
+  const irs = (over = {}) =>
+    debt({
+      accountId: 'acc_irs', connectionId: 'conn_manual', institutionName: 'Added by hand', name: 'IRS installment agreement', mask: null, type: 'loan',
+      balanceOwedCents: 1_500_000, creditLimitCents: null, aprSource: 'manual', minimumPaymentSource: 'manual', dueDateSource: 'manual', isManual: true, ...over,
+    });
+
+  it('adds a debt no bank reports, then refreshes', async () => {
+    let added = false;
+    const server = await renderApp({
+      'POST /api/users/u_alex/manual-debts': () => {
+        added = true;
+        return reply(201, irs());
+      },
+      'GET /api/users/u_alex/debts': () => debtsResponse(added ? [irs(), debt()] : [debt()]),
+    });
+
+    await userEvent.click(within(debtsSection()).getByRole('button', { name: /add a debt/i }));
+    const form = screen.getByRole('form', { name: /add a debt/i });
+    await userEvent.type(within(form).getByLabelText(/^name/i), 'IRS installment agreement');
+    await userEvent.selectOptions(within(form).getByLabelText(/^kind/i), 'other');
+    await userEvent.type(within(form).getByLabelText(/balance owed/i), '15,000');
+    await userEvent.type(within(form).getByLabelText(/apr/i), '10');
+    await userEvent.type(within(form).getByLabelText(/minimum payment/i), '1100');
+    await userEvent.type(within(form).getByLabelText(/due day/i), '28');
+    await userEvent.type(within(form).getByLabelText(/payments show in the bank as/i), 'IRS USATAXPYMT');
+    await userEvent.click(within(form).getByRole('button', { name: /add debt/i }));
+
+    await waitFor(() => expect(row(/irs installment/i)).toHaveTextContent('$15,000.00'));
+    expect(screen.queryByRole('form', { name: /add a debt/i })).not.toBeInTheDocument();
+    expect(server.mutations()).toEqual([
+      expect.objectContaining({
+        method: 'POST',
+        body: {
+          name: 'IRS installment agreement', type: 'loan', subtype: 'other', balanceCents: 1_500_000, creditLimitCents: null,
+          aprBps: 1000, minimumPaymentCents: 110_000, paymentDueDay: 28, paymentMatch: 'IRS USATAXPYMT',
+        },
+      }),
+    ]);
+  });
+
+  it('asks for a credit limit on a card, and needs a name and a balance', async () => {
+    const server = await renderApp({ 'POST /api/users/u_alex/manual-debts': reply(201, irs()) });
+    await userEvent.click(within(debtsSection()).getByRole('button', { name: /add a debt/i }));
+    const form = screen.getByRole('form', { name: /add a debt/i });
+
+    expect(within(form).queryByLabelText(/credit limit/i)).not.toBeInTheDocument();
+    await userEvent.selectOptions(within(form).getByLabelText(/^kind/i), 'credit card');
+    expect(within(form).getByLabelText(/credit limit/i)).toBeInTheDocument();
+
+    await userEvent.click(within(form).getByRole('button', { name: /add debt/i }));
+    expect(within(form).getByText(/give the debt a name/i)).toBeInTheDocument();
+    expect(within(form).getByText(/enter the balance owed/i)).toBeInTheDocument();
+    expect(server.mutations()).toEqual([]);
+
+    await userEvent.click(within(form).getByRole('button', { name: /cancel/i }));
+    expect(screen.queryByRole('form', { name: /add a debt/i })).not.toBeInTheDocument();
+  });
+
+  it('updates the balance of a debt added by hand', async () => {
+    let updated = false;
+    const server = await renderApp({
+      'PATCH /api/accounts/acc_irs/manual-debt': () => {
+        updated = true;
+        return irs({ balanceOwedCents: 1_400_000 });
+      },
+      'GET /api/users/u_alex/debts': () => debtsResponse([irs({ balanceOwedCents: updated ? 1_400_000 : 1_500_000 }), debt()]),
+    });
+
+    expect(within(row(/venture/i)).queryByRole('button', { name: /update balance/i })).not.toBeInTheDocument();
+    await userEvent.click(within(row(/irs installment/i)).getByRole('button', { name: /update balance/i }));
+    const form = screen.getByRole('form', { name: /balance of irs installment/i });
+    const input = within(form).getByLabelText(/balance owed/i);
+    expect(input).toHaveValue('15000');
+    await userEvent.clear(input);
+    await userEvent.type(input, '14000');
+    await userEvent.click(within(form).getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(row(/irs installment/i)).toHaveTextContent('$14,000.00'));
+    expect(server.mutations()).toEqual([expect.objectContaining({ method: 'PATCH', body: { userId: 'u_alex', balanceCents: 1_400_000 } })]);
+  });
+
+  it('deletes a debt added by hand after asking; bank debts have no delete', async () => {
+    let deleted = false;
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const server = await renderApp({
+      'DELETE /api/accounts/acc_irs': () => {
+        deleted = true;
+        return reply(204);
+      },
+      'GET /api/users/u_alex/debts': () => debtsResponse(deleted ? [debt()] : [irs(), debt()]),
+    });
+
+    expect(within(row(/venture/i)).queryByRole('button', { name: /delete/i })).not.toBeInTheDocument();
+    await userEvent.click(within(row(/irs installment/i)).getByRole('button', { name: /delete/i }));
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/delete irs installment agreement/i));
+    await waitFor(() => expect(within(debtsSection()).queryByRole('listitem', { name: /irs installment/i })).not.toBeInTheDocument());
+    expect(server.mutations()).toEqual([expect.objectContaining({ method: 'DELETE', url: '/api/accounts/acc_irs?userId=u_alex' })]);
+  });
+});
+
+describe('adding a debt when the refresh afterwards fails', () => {
+  it('closes the form once the debt is saved, reports the refresh error, and never sends it twice', async () => {
+    let added = false;
+    const server = await renderApp({
+      'POST /api/users/u_alex/manual-debts': () => {
+        added = true;
+        return reply(201, debt({ accountId: 'acc_new', name: 'Dentist plan', isManual: true }));
+      },
+      'GET /api/users/u_alex/debts': () => (added ? reply(500, { error: 'Database is busy' }) : debtsResponse([debt()])),
+    });
+
+    await userEvent.click(within(debtsSection()).getByRole('button', { name: /add a debt/i }));
+    const form = screen.getByRole('form', { name: /add a debt/i });
+    await userEvent.type(within(form).getByLabelText(/^name/i), 'Dentist plan');
+    await userEvent.type(within(form).getByLabelText(/balance owed/i), '2500');
+    await userEvent.click(within(form).getByRole('button', { name: /add debt/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Database is busy');
+    expect(screen.queryByRole('form', { name: /add a debt/i })).not.toBeInTheDocument();
+    expect(server.mutations().filter((r) => r.method === 'POST')).toHaveLength(1);
+  });
+
+  it('rejects a balance larger than the app can store, without sending it', async () => {
+    const server = await renderApp();
+    await userEvent.click(within(debtsSection()).getByRole('button', { name: /add a debt/i }));
+    const form = screen.getByRole('form', { name: /add a debt/i });
+    await userEvent.type(within(form).getByLabelText(/^name/i), 'Huge loan');
+    await userEvent.type(within(form).getByLabelText(/balance owed/i), '30,000,000');
+    await userEvent.click(within(form).getByRole('button', { name: /add debt/i }));
+
+    expect(within(form).getByText(/at most \$21,474,836\.47/i)).toBeInTheDocument();
     expect(server.mutations()).toEqual([]);
   });
 });

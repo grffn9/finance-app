@@ -1,4 +1,5 @@
 import type { Db } from '../db.js';
+import { MANUAL_PROVIDER } from '../domain/types.js';
 import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import type { Providers } from '../providers/registry.js';
 import type { SyncService } from './syncService.js';
@@ -67,6 +68,11 @@ export class ConnectionService {
 
   async remove(userId: string, connectionId: string) {
     const conn = await this.requireConnection(connectionId, userId);
+    // Debts added by hand: no bank to tell.
+    if (conn.provider === MANUAL_PROVIDER) {
+      await this.db.connection.delete({ where: { id: connectionId } });
+      return;
+    }
     // Revoke upstream first (stops Plaid access and billing for this Item); only then forget the token.
     // On Plaid's Trial plan this does NOT free an Item slot: every Production access token ever
     // created counts toward the cap. To fix a broken login, use update mode (plaidLinkToken with
@@ -75,7 +81,8 @@ export class ConnectionService {
     await this.db.connection.delete({ where: { id: connectionId } });
   }
 
-  private decrypt(conn: { accessTokenCiphertext: string; provider: string; externalId: string }) {
+  private decrypt(conn: { accessTokenCiphertext: string | null; provider: string; externalId: string }) {
+    if (!conn.accessTokenCiphertext) throw new HttpError(400, 'This connection has no bank login.');
     return this.cipher.decrypt(conn.accessTokenCiphertext, connectionAad(conn.provider, conn.externalId));
   }
 

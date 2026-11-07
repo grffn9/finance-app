@@ -403,6 +403,21 @@ pre {
 .section-head {
   margin-bottom: 16px;
 }
+.section-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.section-title-row h2 {
+  margin: 0;
+}
+.add-debt {
+  margin: 0 0 12px;
+  border-top: none;
+}
 .section-head p {
   margin: 4px 0 0;
   color: var(--muted);

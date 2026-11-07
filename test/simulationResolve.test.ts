@@ -90,6 +90,51 @@ describe('parseForm', () => {
     bad.earners[0]!.age = 7;
     expect(() => parseForm(bad)).toThrow();
   });
+
+  it('accepts a job end date, extra workplace plans and recurring payments', () => {
+    const form = emptyForm(derived());
+    Object.assign(form.earners[1]!, { jobEndMonth: '2028-05', jobExtensionChanceBps: 3000 });
+    form.earners[0]!.additionalPlans = [{ label: '457(b)', kind: '457b', contributionBps: 500 }] as never;
+    form.spending.recurringExpenses = [
+      { label: "Orthodontics payment plan", monthlyCents: 25_000, startMonth: '2026-11', endMonth: '2031-06', kind: 'essential' },
+      { label: "College tuition", monthlyCents: 90_000, startMonth: '2028-01', kind: 'essential' },
+    ] as never;
+
+    const parsed = parseForm(form);
+    expect(parsed.earners[1]).toMatchObject({ jobEndMonth: '2028-05', jobExtensionChanceBps: 3000 });
+    expect(parsed.earners[0]!.additionalPlans).toEqual([
+      { label: '457(b)', kind: '457b', contributionBps: 500, traditionalShareBps: null, matchBps: null, matchCapBps: null },
+    ]);
+    expect(parsed.spending.recurringExpenses![1]).toEqual({ label: "College tuition", monthlyCents: 90_000, startMonth: '2028-01', endMonth: null, kind: 'essential' });
+  });
+
+  it('rejects a recurring payment that ends before it starts, and a bad job end month', () => {
+    const backwards = emptyForm(derived());
+    backwards.spending.recurringExpenses = [{ label: 'Loan', monthlyCents: 1_000, startMonth: '2028-01', endMonth: '2027-12', kind: 'essential' }] as never;
+    expect(() => parseForm(backwards)).toThrow(/ends before it starts/);
+
+    const sameMonth = emptyForm(derived());
+    sameMonth.spending.recurringExpenses = [{ label: 'Loan', monthlyCents: 1_000, startMonth: '2028-01', endMonth: '2028-01', kind: 'essential' }] as never;
+    expect(() => parseForm(sameMonth)).not.toThrow();
+
+    const badMonth = emptyForm(derived());
+    (badMonth.earners[0] as Record<string, unknown>).jobEndMonth = '2028-13';
+    expect(() => parseForm(badMonth)).toThrow();
+  });
+
+  it('loads a form saved before these fields existed, with them blank', () => {
+    const old = JSON.parse(JSON.stringify(emptyForm(derived())));
+    for (const e of old.earners) {
+      delete e.jobEndMonth;
+      delete e.jobExtensionChanceBps;
+      delete e.additionalPlans;
+    }
+    delete old.spending.recurringExpenses;
+
+    const parsed = parseForm(old);
+    expect(parsed.earners[0]).toMatchObject({ jobEndMonth: null, jobExtensionChanceBps: null, additionalPlans: null });
+    expect(parsed.spending.recurringExpenses).toBeNull();
+  });
 });
 
 describe('resolveInputs', () => {
@@ -179,6 +224,52 @@ describe('resolveInputs', () => {
       { path: 'earners.u_alex.bonusRatings', label: 'Alex: bonus rating chances must add up to 100%' },
       { path: 'strategies.bonusSplit', label: 'Bonus split must add up to 100%' },
     ]);
+  });
+
+  it('gives a job a known end only when its month is filled in, with no extension by default', () => {
+    const form = completeForm();
+    let { inputs } = resolveInputs(form, derived());
+    expect(inputs.earners[1]!.jobEnd).toBeNull();
+
+    form.earners[1]!.jobEndMonth = '2028-05';
+    ({ inputs } = resolveInputs(form, derived()));
+    expect(inputs.earners[1]!.jobEnd).toEqual({ month: '2028-05', extensionChanceBps: 0 });
+    // The yearly chance of losing the job still applies on top of the end date.
+    expect(inputs.earners[1]!.jobLossProbabilityBps).toBe(300);
+
+    form.earners[1]!.jobExtensionChanceBps = 3000;
+    ({ inputs } = resolveInputs(form, derived()));
+    expect(inputs.earners[1]!.jobEnd).toEqual({ month: '2028-05', extensionChanceBps: 3000 });
+  });
+
+  it('fills in defaults for extra workplace plans and keeps which limit each one uses', () => {
+    const form = completeForm();
+    expect(resolveInputs(form, derived()).inputs.earners[0]!.additionalPlans).toEqual([]);
+
+    form.earners[0]!.additionalPlans = [
+      { label: '457(b)', kind: '457b', contributionBps: 500, traditionalShareBps: null, matchBps: null, matchCapBps: null },
+      { label: 'Old 401(k)', kind: 'shared_limit', contributionBps: 200, traditionalShareBps: 0, matchBps: 5000, matchCapBps: 600 },
+    ];
+    expect(resolveInputs(form, derived()).inputs.earners[0]!.additionalPlans).toEqual([
+      { label: '457(b)', kind: '457b', contributionBps: 500, traditionalShareBps: 10_000, matchBps: 0, matchCapBps: 0 },
+      { label: 'Old 401(k)', kind: 'shared_limit', contributionBps: 200, traditionalShareBps: 0, matchBps: 5000, matchCapBps: 600 },
+    ]);
+  });
+
+  it('passes recurring payments through, and has none by default', () => {
+    const form = completeForm();
+    expect(resolveInputs(form, derived()).inputs.spending.recurringExpenses).toEqual([]);
+
+    const rows = [
+      { label: "Orthodontics payment plan", monthlyCents: 25_000, startMonth: '2026-11', endMonth: '2031-06', kind: 'essential' as const },
+      { label: 'Swim lessons', monthlyCents: 40_000, startMonth: '2027-05', endMonth: null, kind: 'discretionary' as const },
+    ];
+    form.spending.recurringExpenses = rows;
+    const { inputs, missing } = resolveInputs(form, derived());
+    expect(missing).toEqual([]);
+    expect(inputs.spending.recurringExpenses).toEqual(rows);
+    // They're on top of the monthly spending, not folded into it.
+    expect(inputs.spending.essentialMonthlyCents).toBe(300_000);
   });
 
   it('ignores saved rows for debts and earners that no longer exist', () => {

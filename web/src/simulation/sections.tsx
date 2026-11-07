@@ -3,6 +3,7 @@ import { formatCents } from '../format';
 import { BoolField, ChoiceField, fallback, Group, ListEditor, Subgroup, TextField } from './controls';
 import { formatPercent } from './fields';
 import type {
+  AdditionalPlan,
   CreditScore,
   DebtForm,
   DerivedDebt,
@@ -14,6 +15,7 @@ import type {
   PlannedExpense,
   PlannedLoan,
   RateRow,
+  RecurringExpense,
   RefinanceOffer,
   SeasonalBill,
   SimulationForm,
@@ -46,6 +48,14 @@ const LOAN_TYPES: ReadonlyArray<readonly [LoanType, string]> = [
   ['heloc', 'Home equity line'],
   ['other', 'Other'],
 ];
+const PLAN_KINDS = [
+  ['457b', 'Its own (457(b))'],
+  ['shared_limit', "Shares the main plan's"],
+] as const;
+const EXPENSE_KINDS = [
+  ['essential', 'Essential'],
+  ['discretionary', 'Discretionary'],
+] as const;
 const SCORE_BANDS = [
   ['excellent', 'Excellent (760+)'],
   ['good', 'Good (700–759)'],
@@ -258,6 +268,8 @@ function EarnerFields({
       <Subgroup title="If income stops">
         <TextField {...field('jobLossProbabilityBps')} label="Chance of job loss per year (%)" kind="percent" fallback={fallback('default', 'percent', d.jobLossProbabilityBps)} />
         <TextField {...field('jobLossMonths')} label="Months out of work" kind="int" range={{ min: 0, max: 60 }} fallback={fallback('default', 'int', d.jobLossMonths)} />
+        <TextField {...field('jobEndMonth')} label="Job ends after (month)" kind="month" hint="For a contract with a known end. Leave blank if the job has no end date." />
+        <TextField {...field('jobExtensionChanceBps')} label="Chance it's extended (%)" kind="percent" fallback={e.jobEndMonth ? { source: 'default', text: '0%' } : undefined} />
         <TextField {...field('severanceWeeks')} label="Severance (weeks of pay)" kind="int" range={{ min: 0, max: 104 }} />
         <TextField {...field('unemploymentWeeklyCents')} label="Unemployment per week ($)" kind="money" />
         <TextField {...field('unemploymentMaxWeeks')} label="Unemployment weeks" kind="int" range={{ min: 0, max: 104 }} />
@@ -274,6 +286,26 @@ function EarnerFields({
         <BoolField {...field('matchOnBonus')} label="Bonus is matched" />
         <BoolField {...field('matchTrueUp')} label="Year-end true-up" />
         <BoolField {...field('planOffersLoans')} label="Plan offers loans" />
+        <ListEditor<AdditionalPlan>
+          name={`${p}.additionalPlans`}
+          legend="Other workplace plans"
+          max={3}
+          rows={e.additionalPlans}
+          fallbackRows={[]}
+          fallbackSource="default"
+          describe={(x) => `${x.label}: ${formatPercent(x.contributionBps)} of pay`}
+          columns={[
+            { key: 'label', label: 'Plan', kind: 'text' },
+            { key: 'kind', label: 'Contribution limit', options: PLAN_KINDS },
+            { key: 'contributionBps', label: 'Your contribution (%)', kind: 'percent' },
+            { key: 'traditionalShareBps', label: 'Pre-tax share (%)', kind: 'percent', optional: true },
+            { key: 'matchBps', label: 'Match (% of yours)', kind: 'rate', optional: true },
+            { key: 'matchCapBps', label: 'Match up to (% of pay)', kind: 'percent', optional: true },
+          ]}
+          newRow={() => ({ label: null, kind: null, contributionBps: null }) as unknown as AdditionalPlan}
+          onChange={(rows) => set((x) => void (x.additionalPlans = rows))}
+          hint="A second plan at the same job, such as a 457(b) next to a 403(b). A 457(b) has its own yearly limit; other plans share the main plan's."
+        />
       </Subgroup>
     </Group>
   );
@@ -337,6 +369,25 @@ export function SpendingSection({ view, form, update }: SectionProps) {
             newRow={() => ({ label: null, amountCents: null, month: null }) as unknown as PlannedExpense}
             onChange={(rows) => update((f) => void (f.spending.plannedExpenses = rows))}
             hint="A car, a roof, tuition. Month as YYYY-MM."
+          />
+          <ListEditor<RecurringExpense>
+            name="spending.recurringExpenses"
+            legend="Recurring payments"
+            max={24}
+            rows={s.recurringExpenses}
+            fallbackRows={[]}
+            fallbackSource="default"
+            describe={(x) => `${x.label}: ${formatCents(x.monthlyCents)} a month from ${x.startMonth}${x.endMonth ? ` to ${x.endMonth}` : ''}`}
+            columns={[
+              { key: 'label', label: 'What', kind: 'text' },
+              { key: 'monthlyCents', label: 'Per month ($)', kind: 'money' },
+              { key: 'startMonth', label: 'First month', kind: 'month' },
+              { key: 'endMonth', label: 'Last month', kind: 'month', optional: true },
+              { key: 'kind', label: 'Kind', options: EXPENSE_KINDS },
+            ]}
+            newRow={() => ({ label: null, monthlyCents: null, startMonth: null, kind: null }) as unknown as RecurringExpense}
+            onChange={(rows) => update((f) => void (f.spending.recurringExpenses = rows))}
+            hint="Monthly payments that start or stop on a date, on top of the spending above: helping with a child's loans after graduation, your share of someone else's debt. Months as YYYY-MM; leave the last month blank if there's no end."
           />
         </Subgroup>
       </Group>

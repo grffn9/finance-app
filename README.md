@@ -69,7 +69,7 @@ Run `npm run dev` and `npm run web:dev` side by side, then open http://localhost
 
 The dashboard shows:
 - **Summary:** total owed, minimum payments (noting any that are unknown), cash in checking and savings, and the next payment due.
-- **Debts:** balance, APR, minimum payment and due date for each card and loan, with overdue and missing-details flags. **Add details / Edit** saves manual terms. Leave a field blank to fall back to the bank's value.
+- **Debts:** balance, APR, minimum payment and due date for each card and loan, with overdue and missing-details flags. **Add details / Edit** saves manual terms. Leave a field blank to fall back to the bank's value. **Add a debt** adds one no bank reports (an IRS payment plan, a private lender); those get **Update balance** and **Delete**. A debt's "Payments show in the bank as" text keeps its payments out of spending when the bank files them as something other than a loan payment.
 - **Accounts:** every account grouped by bank login, with **Sync now**, **Reconnect** (update mode; no new Plaid slot) and **Remove**.
 
 If you set `PLAID_REDIRECT_URI`, it must be the exact origin where you clicked **Connect a bank**. The saved Link session lives in that origin's browser storage, so `localhost` and `127.0.0.1` count as different sites:
@@ -98,7 +98,9 @@ All `/api/*` routes need `Authorization: Bearer $APP_API_KEY`.
 | `POST /api/link/plaid/exchange` `{userId, publicToken}` | Save the Item and run the first sync. |
 | `GET /api/users/:id/connections` | Connections, statuses and accounts. The token is never returned. |
 | `GET /api/users/:id/debts` | **Main read model.** Each debt with its effective APR, minimum payment, due date and source, plus a `missing[]` list of fields still to fill in. |
-| `PUT /api/accounts/:id/debt-terms` `{userId, aprBps?, minimumPaymentCents?, paymentDueDay?}` | Manual terms where Plaid has none. |
+| `PUT /api/accounts/:id/debt-terms` `{userId, aprBps?, minimumPaymentCents?, paymentDueDay?, paymentMatch?, notes?}` | Manual terms where Plaid has none. `paymentMatch` is text from the bank description of this debt's payments; matching transactions are left out of spending. |
+| `POST /api/users/:id/manual-debts` `{name, type: loan\|credit, subtype?, balanceCents, creditLimitCents?, …terms}` | Add a debt no bank reports. It goes under the user's one "Added by hand" connection (provider `manual`), which is never synced and has no Plaid Item. `201` with the debt. |
+| `PATCH /api/accounts/:id/manual-debt` `{userId, name?, balanceCents?, creditLimitCents?}` · `DELETE /api/accounts/:id?userId` | Update or delete a debt added by hand (balance changes are kept in balance history). `404` for a bank's account. |
 | `GET /api/accounts/:id/transactions?userId&from&to&limit` | Transactions for one account. |
 | `GET /api/accounts/:id/balance-history?userId` | Balance snapshots over time. |
 | `POST /api/connections/:id/sync` · `/reauth-complete` · `DELETE /api/connections/:id?userId` | Sync now, finish re-auth, revoke and delete. |

@@ -42,6 +42,23 @@ describe('api client', () => {
     expect(err).toMatchObject({ status: 502, message: 'Bank is down' });
   });
 
+  it('adds, updates and deletes debts added by hand', async () => {
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => (init.method === 'DELETE' ? new Response(null, { status: 204 }) : json(200, {})));
+    const api = createApi('k', fetch);
+
+    await api.addManualDebt('u 1', { name: 'IRS plan', type: 'loan', subtype: 'other', balanceCents: 1_500_000, aprBps: 1000, minimumPaymentCents: null, paymentDueDay: 28, paymentMatch: 'IRS USATAXPYMT' });
+    await api.updateManualDebt('acc/1', 'u 1', { balanceCents: 1_400_000 });
+    await api.deleteManualDebt('acc/1', 'u&1');
+
+    expect(fetch.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
+      'POST /api/users/u%201/manual-debts',
+      'PATCH /api/accounts/acc%2F1/manual-debt',
+      'DELETE /api/accounts/acc%2F1?userId=u%261',
+    ]);
+    expect(JSON.parse(fetch.mock.calls[0]![1].body as string)).toMatchObject({ name: 'IRS plan', balanceCents: 1_500_000, paymentMatch: 'IRS USATAXPYMT' });
+    expect(JSON.parse(fetch.mock.calls[1]![1].body as string)).toEqual({ userId: 'u 1', balanceCents: 1_400_000 });
+  });
+
   it('loads, saves and submits the simulation form', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(202, { runId: 'r1', status: 'engine_not_implemented' }));
     const api = createApi('k', fetch);

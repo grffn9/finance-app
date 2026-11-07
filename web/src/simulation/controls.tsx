@@ -194,10 +194,13 @@ export function ListEditor<R extends object>({
   newRow,
   onChange,
   hint,
+  max,
 }: {
   name: string;
   legend: string;
   rows: R[] | null;
+  /** Most rows the server accepts; adding stops there. */
+  max?: number;
   fallbackRows: R[];
   fallbackSource: Source;
   describe(row: R): string;
@@ -266,9 +269,10 @@ export function ListEditor<R extends object>({
             ))}
           </div>
           <div className="list-actions">
-            <button type="button" className="compact" onClick={() => onChange([...rows, newRow()])}>
+            <button type="button" className="compact" disabled={max !== undefined && rows.length >= max} onClick={() => onChange([...rows, newRow()])}>
               Add a row
             </button>
+            {max !== undefined && rows.length >= max && <span className="list-hint">You can add up to {max}.</span>}
             <button type="button" className="link small" onClick={() => replace(null)}>
               {resetLabel}
             </button>

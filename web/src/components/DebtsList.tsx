@@ -1,24 +1,58 @@
-import { useState } from 'react';
+import { type FormEvent, useId, useState } from 'react';
 import { formatApr, formatCents, formatDueDate } from '../format';
-import type { Debt, DebtTermsInput, MissingTerm, TermSource } from '../types';
-import { EditTermsForm } from './EditTermsForm';
+import { type Debt, type DebtTermsInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
+import { AddDebtForm } from './AddDebtForm';
+import { EditTermsForm, FormInput, TOO_LARGE } from './EditTermsForm';
 
 const MISSING_LABEL: Record<MissingTerm, string> = { apr: 'APR', minimumPayment: 'minimum payment', dueDate: 'due date' };
+
+type Open = { accountId: string; form: 'terms' | 'balance' } | null;
 
 export function DebtsList({
   debts,
   onSaveTerms,
+  onAddDebt,
+  onUpdateBalance,
+  onDelete,
 }: {
   debts: Debt[];
   onSaveTerms: (debt: Debt, terms: DebtTermsInput) => Promise<boolean>;
+  onAddDebt: (debt: ManualDebtInput) => Promise<boolean>;
+  onUpdateBalance: (debt: Debt, balanceCents: number) => Promise<boolean>;
+  onDelete: (debt: Debt) => Promise<boolean>;
 }) {
-  const [editing, setEditing] = useState<string | null>(null);
+  const [open, setOpen] = useState<Open>(null);
+  const [adding, setAdding] = useState(false);
+  const isOpen = (d: Debt, form: 'terms' | 'balance') => open?.accountId === d.accountId && open.form === form;
+
+  function remove(d: Debt) {
+    if (window.confirm(`Delete ${d.name}? It was added by hand, so its balance history goes too.`)) void onDelete(d);
+  }
 
   return (
     <section aria-labelledby="debts-heading" className="section">
-      <h2 id="debts-heading">Debts</h2>
+      <div className="section-title-row">
+        <h2 id="debts-heading">Debts</h2>
+        {!adding && (
+          <button type="button" onClick={() => setAdding(true)}>
+            Add a debt
+          </button>
+        )}
+      </div>
+
+      {adding && (
+        <AddDebtForm
+          onCancel={() => setAdding(false)}
+          onSave={async (debt) => {
+            const ok = await onAddDebt(debt);
+            if (ok) setAdding(false);
+            return ok;
+          }}
+        />
+      )}
+
       {debts.length === 0 ? (
-        <p className="card empty muted">No credit cards or loans yet. Connect a bank to see them here.</p>
+        <p className="card empty muted">No credit cards or loans yet. Connect a bank to see them here, or add a debt by hand.</p>
       ) : (
         <ul className="debts">
           {debts.map((d) => {
@@ -37,9 +71,19 @@ export function DebtsList({
                   </div>
                   <div className="flags">
                     {d.isOverdue && <span className="pill pill-bad">Overdue</span>}
-                    {editing !== d.accountId && (
-                      <button type="button" onClick={() => setEditing(d.accountId)}>
+                    {d.isManual && !isOpen(d, 'balance') && (
+                      <button type="button" onClick={() => setOpen({ accountId: d.accountId, form: 'balance' })}>
+                        Update balance
+                      </button>
+                    )}
+                    {!isOpen(d, 'terms') && (
+                      <button type="button" onClick={() => setOpen({ accountId: d.accountId, form: 'terms' })}>
                         {d.missing.length ? 'Add details' : 'Edit'}
+                      </button>
+                    )}
+                    {d.isManual && (
+                      <button type="button" className="danger" onClick={() => remove(d)}>
+                        Delete
                       </button>
                     )}
                   </div>
@@ -59,13 +103,25 @@ export function DebtsList({
                   </p>
                 )}
 
-                {editing === d.accountId && (
+                {isOpen(d, 'balance') && (
+                  <BalanceForm
+                    debt={d}
+                    onCancel={() => setOpen(null)}
+                    onSave={async (cents) => {
+                      const ok = await onUpdateBalance(d, cents);
+                      if (ok) setOpen(null);
+                      return ok;
+                    }}
+                  />
+                )}
+
+                {isOpen(d, 'terms') && (
                   <EditTermsForm
                     debt={d}
-                    onCancel={() => setEditing(null)}
+                    onCancel={() => setOpen(null)}
                     onSave={async (terms) => {
                       const ok = await onSaveTerms(d, terms);
-                      if (ok) setEditing(null);
+                      if (ok) setOpen(null);
                       return ok;
                     }}
                   />
@@ -76,6 +132,48 @@ export function DebtsList({
         </ul>
       )}
     </section>
+  );
+}
+
+/** The current balance of a debt added by hand; no bank keeps it up to date. */
+function BalanceForm({ debt, onSave, onCancel }: { debt: Debt; onSave: (cents: number) => Promise<boolean>; onCancel: () => void }) {
+  const [value, setValue] = useState(debt.balanceOwedCents === null ? '' : String(debt.balanceOwedCents / 100));
+  const [error, setError] = useState<string | undefined>();
+  const [saving, setSaving] = useState(false);
+  const id = useId();
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const clean = value.replace(/[$,\s]/g, '');
+    const n = Number(clean);
+    if (!clean || !Number.isFinite(n) || n < 0) {
+      setError('Enter the balance owed as a dollar amount.');
+      return;
+    }
+    if (Math.round(n * 100) > MAX_STORED_CENTS) {
+      setError(TOO_LARGE);
+      return;
+    }
+    setError(undefined);
+    setSaving(true);
+    const ok = await onSave(Math.round(n * 100));
+    if (!ok) setSaving(false);
+  }
+
+  return (
+    <form aria-label={`Balance of ${debt.name}`} className="terms-form" onSubmit={submit} noValidate>
+      <div className="terms-grid">
+        <FormInput id={`${id}-balance`} label="Balance owed ($)" value={value} error={error} mode="decimal" onChange={setValue} />
+      </div>
+      <div className="row">
+        <button type="submit" className="primary" disabled={saving}>
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+        <button type="button" onClick={onCancel} disabled={saving}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 

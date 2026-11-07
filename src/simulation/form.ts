@@ -37,6 +37,28 @@ export const LOAN_TYPES = ['auto', 'mortgage', 'personal', 'student', 'heloc', '
 export const SCORE_BANDS = ['excellent', 'good', 'fair', 'poor'] as const;
 export const GOALS = ['interest', 'debtFree', 'motivation', 'safety', 'retirement', 'wealth', 'flexibility', 'credit'] as const;
 
+/**
+ * Which contribution limit a second workplace plan uses: a 457(b) has its own, so it stacks on a
+ * 401(k)/403(b); any other plan shares the main plan's limit.
+ */
+export const PLAN_KINDS = ['457b', 'shared_limit'] as const;
+export const EXPENSE_KINDS = ['essential', 'discretionary'] as const;
+
+/** A workplace retirement plan beyond the main one (e.g. a 457(b) next to a 403(b)). */
+const planSchema = z.object({
+  label,
+  kind: z.enum(PLAN_KINDS),
+  contributionBps: pct,
+  traditionalShareBps: n(pct),
+  matchBps: n(bigPct),
+  matchCapBps: n(pct),
+});
+
+/** A monthly payment over a span of months: a child's loans after graduation, a share of someone else's debt. */
+const recurringExpenseSchema = z
+  .object({ label, monthlyCents: cents, startMonth: month, endMonth: n(month), kind: z.enum(EXPENSE_KINDS) })
+  .refine((r) => r.endMonth === null || r.endMonth >= r.startMonth, { message: 'The payment ends before it starts', path: ['endMonth'] });
+
 /** A random outcome: bonus rating or company-performance level. */
 const outcome = z.object({ label, probabilityBps: pct, multiplierBps: bigPct });
 /** Blank parts fall back: a bonus split to the defaults, a refund split to the bonus split. */
@@ -54,6 +76,10 @@ const earnerSchema = z.object({
   companyFactors: list(outcome, 10),
   jobLossProbabilityBps: n(pct),
   jobLossMonths: n(int(0, 60)),
+  /** A job with a known end (a contract): the last month paid. Out of work for jobLossMonths after it. */
+  jobEndMonth: n(month),
+  /** Chance the job is extended instead of ending then. */
+  jobExtensionChanceBps: n(pct),
   unemploymentWeeklyCents: n(cents),
   unemploymentMaxWeeks: n(int(0, 104)),
   severanceWeeks: n(int(0, 104)),
@@ -71,6 +97,7 @@ const earnerSchema = z.object({
   matchOnBonus: n(z.boolean()),
   matchTrueUp: n(z.boolean()),
   planOffersLoans: n(z.boolean()),
+  additionalPlans: list(planSchema, 3),
 });
 
 const debtSchema = z.object({
@@ -121,6 +148,7 @@ export const formSchema = z.object({
     expenseInflationBps: n(pct),
     seasonalBills: list(z.object({ month: int(1, 12), amountCents: cents, label: label.optional() })),
     plannedExpenses: list(z.object({ label, amountCents: cents, month })),
+    recurringExpenses: list(recurringExpenseSchema),
     healthcareOopMaxCents: n(cents),
   }),
   debts: z.array(debtSchema).max(100),

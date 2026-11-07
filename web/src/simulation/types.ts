@@ -38,6 +38,9 @@ export interface EarnerForm {
   companyFactors: Outcome[] | null;
   jobLossProbabilityBps: number | null;
   jobLossMonths: number | null;
+  /** A job with a known end (a contract): the last month paid, YYYY-MM. */
+  jobEndMonth: string | null;
+  jobExtensionChanceBps: number | null;
   unemploymentWeeklyCents: number | null;
   unemploymentMaxWeeks: number | null;
   severanceWeeks: number | null;
@@ -54,6 +57,26 @@ export interface EarnerForm {
   matchOnBonus: boolean | null;
   matchTrueUp: boolean | null;
   planOffersLoans: boolean | null;
+  additionalPlans: AdditionalPlan[] | null;
+}
+
+/** A workplace plan beyond the main one. A 457(b) has its own contribution limit; others share the main plan's. */
+export interface AdditionalPlan {
+  label: string;
+  kind: '457b' | 'shared_limit';
+  contributionBps: number;
+  traditionalShareBps?: number | null;
+  matchBps?: number | null;
+  matchCapBps?: number | null;
+}
+
+/** A monthly payment over a span of months, on top of monthly spending (a child's loans, a share of someone's debt). */
+export interface RecurringExpense {
+  label: string;
+  monthlyCents: number;
+  startMonth: string;
+  endMonth?: string | null;
+  kind: 'essential' | 'discretionary';
 }
 
 export interface DebtForm {
@@ -137,6 +160,7 @@ export interface SimulationForm {
     expenseInflationBps: number | null;
     seasonalBills: SeasonalBill[] | null;
     plannedExpenses: PlannedExpense[] | null;
+    recurringExpenses: RecurringExpense[] | null;
     healthcareOopMaxCents: number | null;
   };
   debts: DebtForm[];

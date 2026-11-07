@@ -162,16 +162,23 @@ const monthKey = (year: number, monthIndex: number) => isoDay(new Date(Date.UTC(
 /**
  * Average monthly spending over the last 12 full calendar months, split into essential and
  * discretionary. Refunds net against spending; transfers, debt payments and income are left out.
+ *
+ * `paymentMatches` is text that identifies payments on debts the bank doesn't file as loan
+ * payments (an IRS installment plan shows up as a tax payment). A transaction whose description or
+ * merchant contains one, ignoring case, is a debt payment, so it isn't counted again as spending.
  */
-export function summarizeSpending(txns: DeriveTxn[], today: Date): SpendingSummary | null {
+export function summarizeSpending(txns: DeriveTxn[], today: Date, paymentMatches: string[] = []): SpendingSummary | null {
   const y = today.getUTCFullYear();
   const m = today.getUTCMonth();
   const window = Array.from({ length: 12 }, (_, i) => monthKey(y, m - 12 + i));
   const totals = new Map(window.map((k) => [k, { month: k, essentialCents: 0, discretionaryCents: 0 }]));
+  const matches = paymentMatches.map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const isDebtPayment = (t: DeriveTxn) =>
+    matches.some((s) => t.description.toLowerCase().includes(s) || (t.merchantName?.toLowerCase().includes(s) ?? false));
 
   let earliest: string | null = null;
   for (const t of txns) {
-    if (t.pending || (t.category !== null && NOT_SPENDING.has(t.category))) continue;
+    if (t.pending || (t.category !== null && NOT_SPENDING.has(t.category)) || isDebtPayment(t)) continue;
     const bucket = totals.get(t.date.slice(0, 7));
     if (!bucket) continue;
     if (isEssential(t)) bucket.essentialCents += t.amountCents;

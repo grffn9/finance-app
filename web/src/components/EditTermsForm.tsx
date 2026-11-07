@@ -1,12 +1,19 @@
 import { type FormEvent, useId, useState } from 'react';
 import { formatApr, formatCents } from '../format';
-import type { Debt, DebtTermsInput } from '../types';
+import { type Debt, type DebtTermsInput, MAX_STORED_CENTS } from '../types';
 
-type Field = 'apr' | 'minimum' | 'dueDay';
-type Errors = Partial<Record<Field, string>>;
+/** Error for an amount above what the server can store. */
+export const TOO_LARGE = `Must be at most ${formatCents(MAX_STORED_CENTS)}.`;
+
+export type TermField = 'apr' | 'minimum' | 'dueDay' | 'paymentMatch';
+type Errors = Partial<Record<TermField, string>>;
+
+export const PAYMENT_MATCH_LABEL = 'Payments show in the bank as';
+export const PAYMENT_MATCH_HINT =
+  "Optional. Text from the bank's description of a payment, e.g. IRS USATAXPYMT. Those payments then aren't counted as spending too.";
 
 /** Parses the form. Blank fields become null, which clears the manual value. */
-export function parseTerms(values: Record<Field, string>): { terms: DebtTermsInput; errors: Errors } {
+export function parseTerms(values: Record<TermField, string>): { terms: Required<DebtTermsInput>; errors: Errors } {
   const errors: Errors = {};
   const clean = (v: string) => v.replace(/[$,%\s]/g, '');
 
@@ -23,6 +30,7 @@ export function parseTerms(values: Record<Field, string>): { terms: DebtTermsInp
   if (min) {
     const n = Number(min);
     if (!Number.isFinite(n) || n < 0) errors.minimum = 'Minimum payment must be a dollar amount.';
+    else if (Math.round(n * 100) > MAX_STORED_CENTS) errors.minimum = TOO_LARGE;
     else minimumPaymentCents = Math.round(n * 100);
   }
 
@@ -34,17 +42,67 @@ export function parseTerms(values: Record<Field, string>): { terms: DebtTermsInp
     else paymentDueDay = n;
   }
 
-  return { terms: { aprBps, minimumPaymentCents, paymentDueDay }, errors };
+  const match = values.paymentMatch.trim();
+  if (match.length > 80) errors.paymentMatch = 'Keep it to 80 characters or fewer.';
+
+  return { terms: { aprBps, minimumPaymentCents, paymentDueDay, paymentMatch: match || null }, errors };
 }
 
 /** Prefills only values the user entered before; bank-provided values show as placeholders. */
-function initialValues(d: Debt): Record<Field, string> {
+function initialValues(d: Debt): Record<TermField, string> {
   return {
     apr: d.aprSource === 'manual' && d.aprBps !== null ? String(d.aprBps / 100) : '',
     minimum: d.minimumPaymentSource === 'manual' && d.minimumPaymentCents !== null ? String(d.minimumPaymentCents / 100) : '',
     // The stored rule, not the day of the next date: a rule of 31 shows as Nov 30.
     dueDay: d.manualPaymentDueDay !== null ? String(d.manualPaymentDueDay) : '',
+    paymentMatch: d.paymentMatch ?? '',
   };
+}
+
+/** A labelled text input with its error, shared by the debt forms. */
+export function FormInput({
+  id,
+  label,
+  value,
+  error,
+  placeholder,
+  hint,
+  mode = 'text',
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  error?: string;
+  placeholder?: string;
+  hint?: string;
+  mode?: 'decimal' | 'numeric' | 'text';
+  onChange: (value: string) => void;
+}) {
+  const described = [error ? `${id}-err` : null, hint ? `${id}-hint` : null].filter(Boolean).join(' ') || undefined;
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        inputMode={mode}
+        value={value}
+        placeholder={placeholder}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={described}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {hint && (
+        <span id={`${id}-hint`} className="field-hint">
+          {hint}
+        </span>
+      )}
+      {error && (
+        <span id={`${id}-err`} className="field-error">
+          {error}
+        </span>
+      )}
+    </label>
+  );
 }
 
 export function EditTermsForm({
@@ -71,34 +129,29 @@ export function EditTermsForm({
     if (!ok) setSaving(false);
   }
 
-  const input = (field: Field, label: string, placeholder: string, mode: 'decimal' | 'numeric') => (
-    <label className="field">
-      <span>{label}</span>
-      <input
-        inputMode={mode}
-        value={values[field]}
-        placeholder={placeholder}
-        aria-invalid={errors[field] ? true : undefined}
-        aria-describedby={errors[field] ? `${id}-${field}-err` : undefined}
-        onChange={(e) => setValues((v) => ({ ...v, [field]: e.target.value }))}
-      />
-      {errors[field] && (
-        <span id={`${id}-${field}-err`} className="field-error">
-          {errors[field]}
-        </span>
-      )}
-    </label>
+  const input = (field: TermField, label: string, placeholder: string, mode: 'decimal' | 'numeric' | 'text', hint?: string) => (
+    <FormInput
+      id={`${id}-${field}`}
+      label={label}
+      value={values[field]}
+      error={errors[field]}
+      placeholder={placeholder}
+      hint={hint}
+      mode={mode}
+      onChange={(v) => setValues((x) => ({ ...x, [field]: v }))}
+    />
   );
 
   const bank = (source: Debt['aprSource'], text: string) => (source === 'provider' ? `Bank: ${text}` : 'Not set');
 
   return (
     <form aria-label={`Edit terms for ${debt.name}`} className="terms-form" onSubmit={submit} noValidate>
-      <p className="muted small">Leave a field blank to use the bank's value when it has one.</p>
+      <p className="muted small">{debt.isManual ? 'Blank fields stay unknown.' : "Leave a field blank to use the bank's value when it has one."}</p>
       <div className="terms-grid">
         {input('apr', 'APR (%)', bank(debt.aprSource, formatApr(debt.aprBps)), 'decimal')}
         {input('minimum', 'Minimum payment ($)', bank(debt.minimumPaymentSource, formatCents(debt.minimumPaymentCents)), 'decimal')}
         {input('dueDay', 'Due day of month', bank(debt.dueDateSource, debt.nextPaymentDueDate ?? ''), 'numeric')}
+        {input('paymentMatch', PAYMENT_MATCH_LABEL, 'Not set', 'text', PAYMENT_MATCH_HINT)}
       </div>
       <div className="row">
         <button type="submit" className="primary" disabled={saving}>

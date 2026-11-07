@@ -1,5 +1,5 @@
 import type { RunAccepted, SimulationForm, SimulationView } from './simulation/types';
-import type { AppConfig, Connection, DebtsResponse, DebtTermsInput, User } from './types';
+import type { AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, User } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -59,6 +59,10 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
     getDebts: (userId: string) => request<DebtsResponse>('GET', `/api/users/${enc(userId)}/debts`),
     saveDebtTerms: (accountId: string, userId: string, terms: DebtTermsInput) =>
       request<unknown>('PUT', `/api/accounts/${enc(accountId)}/debt-terms`, { userId, ...terms }),
+    addManualDebt: (userId: string, debt: ManualDebtInput) => request<Debt>('POST', `/api/users/${enc(userId)}/manual-debts`, debt),
+    updateManualDebt: (accountId: string, userId: string, changes: ManualDebtChanges) =>
+      request<Debt>('PATCH', `/api/accounts/${enc(accountId)}/manual-debt`, { userId, ...changes }),
+    deleteManualDebt: (accountId: string, userId: string) => request<null>('DELETE', `/api/accounts/${enc(accountId)}?userId=${enc(userId)}`),
     syncConnection: (connectionId: string, userId: string) =>
       request<{ ok: boolean }>('POST', `/api/connections/${enc(connectionId)}/sync`, { userId }),
     removeConnection: (connectionId: string, userId: string) =>

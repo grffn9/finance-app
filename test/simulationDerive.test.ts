@@ -145,6 +145,27 @@ describe('summarizeSpending', () => {
   it('returns null with no spending history', () => {
     expect(summarizeSpending([], today)).toBeNull();
   });
+
+  it("leaves out payments on a debt added by hand, matched on the bank's description, but keeps other tax payments", () => {
+    const tax = (date: string, cents: number, description: string, merchantName: string | null = null) =>
+      tx({ date, amountCents: cents, description, merchantName, category: 'GOVERNMENT_AND_NON_PROFIT', categoryDetailed: 'GOVERNMENT_AND_NON_PROFIT_TAX_PAYMENT' });
+    const txns = [
+      spend('2026-10-03', 50_000, 'RENT_AND_UTILITIES'),
+      // Real Plaid data files an IRS installment payment as a tax payment, which counts as essential.
+      tax('2026-10-28', 110_000, 'IRS USATAXPYMT 270612345'),
+      tax('2026-10-29', 5_000, 'ACH DEBIT', 'Irs Usataxpymt'),
+      // The town's car excise tax is real spending.
+      tax('2026-10-20', 38_000, 'TOWN EXCISE TAX'),
+    ];
+
+    expect(summarizeSpending(txns, today)!.months.at(-1)!.essentialCents).toBe(50_000 + 110_000 + 5_000 + 38_000);
+    expect(summarizeSpending(txns, today, ['irs usataxpymt'])!.months.at(-1)!.essentialCents).toBe(50_000 + 38_000);
+  });
+
+  it('ignores blank payment-match text rather than matching everything', () => {
+    const s = summarizeSpending([spend('2026-10-03', 50_000, 'RENT_AND_UTILITIES')], today, ['  ']);
+    expect(s!.essentialMonthlyCents).toBe(50_000);
+  });
 });
 
 describe('cardPaidInFull', () => {

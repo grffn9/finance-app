@@ -49,6 +49,29 @@ describe('accounts by bank', () => {
     expect(within(bank(/charles schwab/i)).getByRole('button', { name: /reconnect/i })).not.toHaveClass('primary');
   });
 
+  it('shows debts added by hand as their own group, with nothing to sync or reconnect', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await renderApp({
+      'GET /api/users/u_alex/connections': [
+        connection(),
+        connection({
+          id: 'conn_manual', provider: 'manual', institutionName: 'Added by hand', lastSyncedAt: null,
+          accounts: [account({ id: 'acc_irs', name: 'IRS installment agreement', mask: null, type: 'loan', subtype: 'other', currentBalanceCents: 1_500_000 })],
+        }),
+      ],
+    });
+
+    const manual = bank(/added by hand/i);
+    expect(within(manual).getByRole('row', { name: /irs installment/i })).toHaveTextContent('$15,000.00');
+    expect(manual).not.toHaveTextContent(/never synced|connected/i);
+    expect(within(manual).queryByRole('button', { name: /sync now/i })).not.toBeInTheDocument();
+    expect(within(manual).queryByRole('button', { name: /reconnect/i })).not.toBeInTheDocument();
+
+    await userEvent.click(within(manual).getByRole('button', { name: /remove/i }));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/delete every debt you added by hand/i));
+    expect(within(bank(/charles schwab/i)).getByRole('button', { name: /sync now/i })).toBeInTheDocument();
+  });
+
   it('shows an empty state when no bank is connected', async () => {
     await renderApp({ 'GET /api/users/u_alex/connections': [] });
     expect(within(screen.getByRole('region', { name: /accounts/i })).getByText(/no banks connected/i)).toBeInTheDocument();

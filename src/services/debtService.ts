@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
-import { DEBT_ACCOUNT_TYPES, type AccountType } from '../domain/types.js';
+import { DEBT_ACCOUNT_TYPES, MANUAL_INSTITUTION_NAME, MANUAL_PROVIDER, type AccountType } from '../domain/types.js';
 
 export type TermSource = 'provider' | 'manual' | null;
 
@@ -24,6 +25,10 @@ export interface DebtView {
   manualPaymentDueDay: number | null;
   lastStatementBalanceCents: number | null;
   isOverdue: boolean | null;
+  /** Added by hand rather than reported by a bank: its balance is typed in, and it can be deleted. */
+  isManual: boolean;
+  /** Text in the bank description of payments on this debt; matching transactions aren't counted as spending. */
+  paymentMatch: string | null;
   /** Fields the payoff planner needs but nobody has filled in yet — prompt the user. */
   missing: Array<'apr' | 'minimumPayment' | 'dueDate'>;
 }
@@ -32,7 +37,22 @@ export interface ManualTermsInput {
   aprBps?: number | null;
   minimumPaymentCents?: number | null;
   paymentDueDay?: number | null;
+  paymentMatch?: string | null;
   notes?: string | null;
+}
+
+export interface ManualDebtInput extends ManualTermsInput {
+  name: string;
+  type: 'loan' | 'credit';
+  subtype?: string | null;
+  balanceCents: number;
+  creditLimitCents?: number | null;
+}
+
+export interface ManualDebtChanges {
+  name?: string;
+  balanceCents?: number;
+  creditLimitCents?: number | null;
 }
 
 /**
@@ -100,6 +120,8 @@ export class DebtService {
         manualPaymentDueDay: m?.paymentDueDay ?? null,
         lastStatementBalanceCents: p?.lastStatementBalanceCents ?? null,
         isOverdue: p?.isOverdue ?? null,
+        isManual: a.connection.provider === MANUAL_PROVIDER,
+        paymentMatch: m?.paymentMatch ?? null,
         missing,
       };
     });
@@ -114,4 +136,86 @@ export class DebtService {
       update: input,
     });
   }
+
+  /**
+   * Adds a debt no bank reports (an IRS plan, a private lender). It goes under the user's one
+   * "Added by hand" connection, created on first use. Null when the user doesn't exist.
+   */
+  async addManualDebt(userId: string, input: ManualDebtInput, now: Date = new Date()): Promise<DebtView | null> {
+    if (!(await this.db.user.findUnique({ where: { id: userId } }))) return null;
+    const { name, type, subtype, balanceCents, creditLimitCents, ...terms } = input;
+    const hasTerms = Object.values(terms).some((v) => v !== null && v !== undefined);
+
+    const account = await this.db.$transaction(async (tx) => {
+      const conn = await tx.connection.upsert({
+        where: { provider_externalId: { provider: MANUAL_PROVIDER, externalId: `${MANUAL_PROVIDER}:${userId}` } },
+        create: { userId, provider: MANUAL_PROVIDER, externalId: `${MANUAL_PROVIDER}:${userId}`, institutionName: MANUAL_INSTITUTION_NAME, status: 'active' },
+        update: {},
+      });
+      return tx.account.create({
+        data: {
+          connectionId: conn.id,
+          externalId: randomUUID(),
+          name,
+          type,
+          subtype: subtype ?? null,
+          currentBalanceCents: balanceCents,
+          creditLimitCents: creditLimitCents ?? null,
+          balanceAsOf: now,
+          balances: { create: { currentCents: balanceCents, limitCents: creditLimitCents ?? null, capturedAt: now } },
+          ...(hasTerms ? { manualDebtTerms: { create: terms } } : {}),
+        },
+      });
+    });
+    return this.getDebt(userId, account.id, now);
+  }
+
+  /**
+   * Renames a debt added by hand or records its new balance or limit. Null unless it's this user's
+   * and added by hand. The write comes first and the snapshot is read back from the written row in
+   * the same transaction, so a concurrent update can never put a stale balance into the history.
+   */
+  async updateManualDebt(userId: string, accountId: string, changes: ManualDebtChanges, now: Date = new Date()): Promise<DebtView | null> {
+    const amountsChanged = changes.balanceCents !== undefined || changes.creditLimitCents !== undefined;
+    const found = await this.db.$transaction(async (tx) => {
+      const { count } = await tx.account.updateMany({
+        where: manualAccount(userId, accountId),
+        data: {
+          name: changes.name,
+          currentBalanceCents: changes.balanceCents,
+          creditLimitCents: changes.creditLimitCents,
+          ...(amountsChanged ? { balanceAsOf: now } : {}),
+        },
+      });
+      if (count === 0) return false;
+      if (amountsChanged) {
+        const a = await tx.account.findUniqueOrThrow({ where: { id: accountId } });
+        await tx.balanceSnapshot.create({ data: { accountId, currentCents: a.currentBalanceCents, limitCents: a.creditLimitCents, capturedAt: now } });
+      }
+      return true;
+    });
+    return found ? this.getDebt(userId, accountId, now) : null;
+  }
+
+  /** Deletes a debt added by hand, and the "Added by hand" connection once it holds nothing. False if not found. */
+  deleteManualDebt(userId: string, accountId: string): Promise<boolean> {
+    // One transaction: of two deletes at once, the second finds nothing rather than failing.
+    return this.db.$transaction(async (tx) => {
+      const account = await tx.account.findFirst({ where: manualAccount(userId, accountId), select: { connectionId: true } });
+      if (!account) return false;
+      const { count } = await tx.account.deleteMany({ where: { id: accountId } });
+      if (count === 0) return false;
+      if ((await tx.account.count({ where: { connectionId: account.connectionId } })) === 0) {
+        await tx.connection.deleteMany({ where: { id: account.connectionId } });
+      }
+      return true;
+    });
+  }
+
+  private async getDebt(userId: string, accountId: string, today: Date) {
+    return (await this.listDebts(userId, today)).find((d) => d.accountId === accountId) ?? null;
+  }
 }
+
+/** A debt this user added by hand. */
+const manualAccount = (userId: string, accountId: string) => ({ id: accountId, connection: { userId, provider: MANUAL_PROVIDER } });

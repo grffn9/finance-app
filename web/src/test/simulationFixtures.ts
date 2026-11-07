@@ -6,9 +6,9 @@ export const blankEarner = (userId: string): EarnerForm => ({
   userId,
   ...nulls([
     'grossSalaryCents', 'payFrequency', 'annualRaiseBps', 'bonusTargetCents', 'bonusMonths', 'bonusRatings', 'companyFactors',
-    'jobLossProbabilityBps', 'jobLossMonths', 'unemploymentWeeklyCents', 'unemploymentMaxWeeks', 'severanceWeeks',
+    'jobLossProbabilityBps', 'jobLossMonths', 'jobEndMonth', 'jobExtensionChanceBps', 'unemploymentWeeklyCents', 'unemploymentMaxWeeks', 'severanceWeeks',
     'disabilityBenefitBps', 'disabilityWaitingDays', 'age', 'retirementAge', 'socialSecurityMonthlyCents', 'contributionBps',
-    'traditionalShareBps', 'matchBps', 'matchCapBps', 'vestingYears', 'matchOnBonus', 'matchTrueUp', 'planOffersLoans',
+    'traditionalShareBps', 'matchBps', 'matchCapBps', 'vestingYears', 'matchOnBonus', 'matchTrueUp', 'planOffersLoans', 'additionalPlans',
   ] as const),
 });
 
@@ -130,7 +130,7 @@ export const blankForm = (h: DerivedHousehold = derivedHousehold()): SimulationF
   version: 1,
   earners: h.users.map((u) => blankEarner(u.id)),
   incomeAssignments: {},
-  spending: nulls(['essentialMonthlyCents', 'discretionaryMonthlyCents', 'cuttableBps', 'expenseInflationBps', 'seasonalBills', 'plannedExpenses', 'healthcareOopMaxCents'] as const),
+  spending: nulls(['essentialMonthlyCents', 'discretionaryMonthlyCents', 'cuttableBps', 'expenseInflationBps', 'seasonalBills', 'plannedExpenses', 'recurringExpenses', 'healthcareOopMaxCents'] as const),
   debts: h.debts.map((d) => blankDebt(d.accountId)),
   assets: nulls(['cashCents', 'minimumCheckingCents', 'savingsApyBps', 'traditionalCents', 'rothCents', 'taxableCents', 'hsaCents', 'hsaInvested'] as const),
   taxes: nulls(['filingStatus', 'dependents', 'state', 'localTaxBps', 'deduction', 'retirementTaxRateBps'] as const),

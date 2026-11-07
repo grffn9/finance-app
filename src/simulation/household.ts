@@ -90,6 +90,11 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     },
   });
 
+  // How payments on debts the bank doesn't file as loan payments show up (an IRS plan, as a tax payment).
+  const paymentMatches = (
+    await db.manualDebtTerms.findMany({ where: { paymentMatch: { not: null }, account: { isClosed: false } }, select: { paymentMatch: true } })
+  ).map((t) => t.paymentMatch!);
+
   const incomeStreams = detectIncomeStreams(txns, today).map((s) => {
     const a = byId.get(s.accountId)!;
     return { ...s, ownerUserId: a.connection.userId, accountName: a.name, institutionName: a.connection.institutionName };
@@ -151,7 +156,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     asOf: today.toISOString().slice(0, 10),
     users,
     incomeStreams,
-    spending: summarizeSpending(txns, today),
+    spending: summarizeSpending(txns, today, paymentMatches),
     debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type)),
     assets: {
       cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0),
