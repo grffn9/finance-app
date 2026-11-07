@@ -22,24 +22,44 @@ export interface SeedSummary {
 }
 
 export class NotADemoDatabaseError extends Error {
-  constructor(names: string[]) {
-    super(`Not a demo database: it holds ${names.map((n) => `"${n}"`).join(', ')}. Seed into prisma/demo.db instead.`);
+  constructor(reason: string) {
+    super(`Not a demo database: ${reason}`);
+  }
+}
+
+type Tx = Parameters<Parameters<Db['$transaction']>[0]>[0];
+
+/**
+ * Throws unless everything the reseed would delete is demo data: no users the demo didn't create,
+ * and no bank logins linked to the demo users through the app (deleting one would drop its access
+ * token without revoking the Item at Plaid).
+ */
+async function assertOnlyDemoData(tx: Tx) {
+  const outsiders = await tx.user.findMany({ where: { NOT: { id: { startsWith: DEMO_ID_PREFIX } } }, select: { displayName: true } });
+  if (outsiders.length) {
+    throw new NotADemoDatabaseError(`it holds ${outsiders.map((u) => `"${u.displayName}"`).join(', ')}. Seed into prisma/demo.db instead.`);
+  }
+  const linked = await tx.connection.findMany({ where: { NOT: { id: { startsWith: DEMO_ID_PREFIX } } }, select: { institutionName: true } });
+  if (linked.length) {
+    throw new NotADemoDatabaseError(
+      `the demo household has a real bank connection (${linked.map((c) => c.institutionName).join(', ')}). ` +
+        'Remove it in the app first so Plaid revokes it, then seed again.',
+    );
   }
 }
 
 /**
- * Replaces the demo household in `db`. Refuses to touch a database holding any user it didn't
- * create, so it can never mix with or delete real bank data.
+ * Replaces the demo household in `db`. Refuses to touch a database holding anything it didn't
+ * create, so it can never mix with or delete real bank data. The check runs in the same
+ * transaction as the deletes, so nothing can slip in between them.
  */
 export async function seedDemo(db: Db, opts: SeedOptions = {}): Promise<SeedSummary> {
-  const outsiders = await db.user.findMany({ where: { NOT: { id: { startsWith: DEMO_ID_PREFIX } } }, select: { displayName: true } });
-  if (outsiders.length) throw new NotADemoDatabaseError(outsiders.map((u) => u.displayName));
-
   const today = opts.today ?? new Date();
   const rows = buildDemoRows(today);
   const form = opts.blankForm ? null : buildDemoForm(rows, today);
   await db.$transaction(
     async (tx) => {
+      await assertOnlyDemoData(tx);
       // Everything below a user cascades. The form and runs are household-wide, so they go too.
       await tx.user.deleteMany({ where: { id: { startsWith: DEMO_ID_PREFIX } } });
       await tx.simulationRun.deleteMany();
