@@ -8,6 +8,8 @@ import {
   headlineAprBps,
   mapPlaidAccount,
   mapPlaidCreditLiability,
+  mapPlaidMortgage,
+  mapPlaidStudentLoan,
   mapPlaidTransaction,
   toPlaidProviderError,
 } from '../src/providers/plaid/mappers.js';
@@ -125,6 +127,111 @@ describe('Plaid mappers', () => {
     } as never);
     expect(p).toMatchObject({ aprBps: 2249, minimumPaymentCents: 3500, nextPaymentDueDate: '2026-11-25', lastStatementBalanceCents: 150025 });
     expect(headlineAprBps([{ type: 'special', bps: 0, balanceSubjectCents: null }, { type: 'cash_apr', bps: 2999, balanceSubjectCents: null }])).toBe(2999);
+  });
+
+  it('reads the savings APY Plaid sends on deposit balances', () => {
+    const a = mapPlaidAccount({
+      account_id: 'a3',
+      name: 'High Yield Savings',
+      official_name: null,
+      mask: '7777',
+      type: 'depository',
+      subtype: 'savings',
+      balances: { current: 5000, available: 5000, limit: null, iso_currency_code: 'USD', unofficial_currency_code: null, apy: 4.25 },
+    } as never);
+    expect(a.apyBps).toBe(425);
+    const noApy = mapPlaidAccount({
+      account_id: 'a4', name: 'Checking', official_name: null, mask: null, type: 'depository', subtype: 'checking',
+      balances: { current: 1, available: 1, limit: null, iso_currency_code: 'USD', unofficial_currency_code: null },
+    } as never);
+    expect(noApy.apyBps).toBeNull();
+  });
+
+  it('keeps the detailed spending category alongside the primary one', () => {
+    const t = mapPlaidTransaction({
+      transaction_id: 't2', account_id: 'a1', amount: -2100, iso_currency_code: 'USD', date: '2026-10-15', name: 'ACME PAYROLL',
+      merchant_name: null, pending: false, personal_finance_category: { primary: 'INCOME', detailed: 'INCOME_WAGES' },
+    } as never);
+    expect(t).toMatchObject({ category: 'INCOME', categoryDetailed: 'INCOME_WAGES' });
+  });
+
+  it('keeps mortgage details the simulation needs (PMI, escrow, term, rate type)', () => {
+    const p = mapPlaidMortgage({
+      account_id: 'm1',
+      interest_rate: { percentage: 6.125, type: 'fixed' },
+      loan_term: '30 year',
+      loan_type_description: 'conventional',
+      origination_date: '2021-06-01',
+      origination_principal_amount: 400000,
+      maturity_date: '2051-06-01',
+      has_pmi: true,
+      has_prepayment_penalty: false,
+      escrow_balance: 3200.5,
+      current_late_fee: 0,
+      past_due_amount: 0,
+      next_monthly_payment: 2900,
+      next_payment_due_date: '2026-12-01',
+      last_payment_amount: 2900,
+      last_payment_date: '2026-11-01',
+      ytd_interest_paid: 19000,
+      ytd_principal_paid: 4000,
+    } as never);
+    expect(p.loanDetails).toEqual({
+      kind: 'mortgage',
+      rateType: 'fixed',
+      loanTerm: '30 year',
+      loanTypeDescription: 'conventional',
+      originationDate: '2021-06-01',
+      originationPrincipalCents: 40000000,
+      maturityDate: '2051-06-01',
+      hasPmi: true,
+      hasPrepaymentPenalty: false,
+      escrowBalanceCents: 320050,
+      currentLateFeeCents: 0,
+      ytdInterestPaidCents: 1900000,
+    });
+  });
+
+  it('keeps student loan details the simulation needs (plan, status, PSLF)', () => {
+    const p = mapPlaidStudentLoan({
+      account_id: 's1',
+      loan_name: 'Direct Consolidated Unsubsidized',
+      guarantor: 'DEPT OF ED',
+      interest_rate_percentage: 5.25,
+      origination_date: '2015-08-01',
+      origination_principal_amount: 30000,
+      expected_payoff_date: '2035-08-01',
+      outstanding_interest_amount: 120.4,
+      ytd_interest_paid: 900,
+      loan_status: { type: 'repayment', end_date: '2035-08-01' },
+      repayment_plan: { type: 'income-driven repayment', description: 'SAVE' },
+      pslf_status: { estimated_eligibility_date: '2029-01-01', payments_made: 60, payments_remaining: 60 },
+      minimum_payment_amount: 210,
+      next_payment_due_date: '2026-11-28',
+      is_overdue: false,
+    } as never);
+    expect(p?.loanDetails).toEqual({
+      kind: 'student',
+      loanName: 'Direct Consolidated Unsubsidized',
+      guarantor: 'DEPT OF ED',
+      originationDate: '2015-08-01',
+      originationPrincipalCents: 3000000,
+      expectedPayoffDate: '2035-08-01',
+      outstandingInterestCents: 12040,
+      ytdInterestPaidCents: 90000,
+      loanStatusType: 'repayment',
+      loanStatusEndDate: '2035-08-01',
+      repaymentPlanType: 'income-driven repayment',
+      repaymentPlanDescription: 'SAVE',
+      pslfPaymentsMade: 60,
+      pslfPaymentsRemaining: 60,
+      pslfEligibilityDate: '2029-01-01',
+    });
+  });
+
+  it('credit cards carry no loan details', () => {
+    const p = mapPlaidCreditLiability({ account_id: 'c1', aprs: [], minimum_payment_amount: 25 } as never);
+    expect(p?.loanDetails).toBeNull();
   });
 
   it('classifies errors', () => {

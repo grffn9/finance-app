@@ -24,6 +24,8 @@ export interface NormalizedAccount {
   currentBalanceCents: number | null;
   availableBalanceCents: number | null;
   creditLimitCents: number | null;
+  /** Interest-bearing deposit accounts: annual percentage yield in basis points (4.25% = 425). */
+  apyBps: number | null;
   supportsTransactions: boolean;
 }
 
@@ -36,7 +38,10 @@ export interface NormalizedTransaction {
   date: string; // YYYY-MM-DD
   description: string;
   merchantName: string | null;
+  /** Primary personal-finance category (e.g. INCOME, FOOD_AND_DRINK). */
   category: string | null;
+  /** Detailed personal-finance category (e.g. INCOME_WAGES, FOOD_AND_DRINK_GROCERIES). */
+  categoryDetailed: string | null;
   pending: boolean;
 }
 
@@ -57,7 +62,47 @@ export interface NormalizedDebtProfile {
   lastPaymentCents: number | null;
   lastPaymentDate: string | null;
   isOverdue: boolean | null;
+  /** Installment-loan details from Plaid Liabilities. Null for credit cards. */
+  loanDetails: NormalizedLoanDetails | null;
 }
+
+export interface NormalizedMortgageDetails {
+  kind: 'mortgage';
+  rateType: 'fixed' | 'variable' | null;
+  /** As reported, e.g. "30 year". */
+  loanTerm: string | null;
+  loanTypeDescription: string | null;
+  originationDate: string | null;
+  originationPrincipalCents: number | null;
+  maturityDate: string | null;
+  hasPmi: boolean | null;
+  hasPrepaymentPenalty: boolean | null;
+  escrowBalanceCents: number | null;
+  currentLateFeeCents: number | null;
+  ytdInterestPaidCents: number | null;
+}
+
+export interface NormalizedStudentLoanDetails {
+  kind: 'student';
+  loanName: string | null;
+  guarantor: string | null;
+  originationDate: string | null;
+  originationPrincipalCents: number | null;
+  expectedPayoffDate: string | null;
+  outstandingInterestCents: number | null;
+  ytdInterestPaidCents: number | null;
+  /** e.g. repayment, deferment, forbearance. */
+  loanStatusType: string | null;
+  loanStatusEndDate: string | null;
+  /** e.g. standard, income-driven repayment. */
+  repaymentPlanType: string | null;
+  repaymentPlanDescription: string | null;
+  pslfPaymentsMade: number | null;
+  pslfPaymentsRemaining: number | null;
+  pslfEligibilityDate: string | null;
+}
+
+export type NormalizedLoanDetails = NormalizedMortgageDetails | NormalizedStudentLoanDetails;
 
 /** A cursor-based change set: exact adds/modifies/removes since the previous cursor. */
 export interface TransactionSyncResult {

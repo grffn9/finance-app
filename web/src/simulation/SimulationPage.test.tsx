@@ -1,0 +1,196 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import { App } from '../App';
+import { fakeServer, reply } from '../test/fakeServer';
+import { renderApp } from '../test/renderApp';
+import { blankForm, simulationView } from '../test/simulationFixtures';
+import type { SimulationForm } from './types';
+
+const accepted = { runId: 'run_1', status: 'engine_not_implemented' };
+
+async function openSimulation(routes = {}) {
+  const server = await renderApp({ 'GET /api/simulation': simulationView(), ...routes });
+  await userEvent.click(screen.getByRole('tab', { name: 'Simulation' }));
+  await screen.findByRole('heading', { name: 'Income' });
+  return server;
+}
+
+const group = (name: string | RegExp) => within(screen.getByRole('group', { name }));
+const sentForm = (server: Awaited<ReturnType<typeof openSimulation>>, path: string) =>
+  server.requests.find((r) => r.path === path)?.body as unknown as SimulationForm | undefined;
+
+async function fillRequired() {
+  for (const person of ['Alex', 'Sam']) {
+    await userEvent.type(group(person).getByLabelText(/gross salary/i), '90,000');
+    await userEvent.type(group(person).getByLabelText(/^age$/i), '52');
+    await userEvent.type(group(person).getByLabelText(/retirement age/i), '65');
+  }
+  await userEvent.selectOptions(screen.getByLabelText(/filing status/i), 'Married filing jointly');
+  await userEvent.type(screen.getByLabelText(/^state$/i), 'oh');
+}
+
+describe('Simulation tab', () => {
+  it('opens from the header and stays open on the next visit', async () => {
+    await openSimulation();
+    expect(screen.getByRole('tab', { name: 'Simulation' })).toHaveAttribute('aria-selected', 'true');
+    for (const name of ['Income', 'Spending', 'Debts', 'Savings and retirement', 'Taxes', 'Credit', 'Market and simulation', 'Strategies']) {
+      expect(screen.getByRole('heading', { name })).toBeInTheDocument();
+    }
+    // The simulation covers the whole household, so there is no per-person picker.
+    expect(screen.queryByLabelText(/viewing/i)).not.toBeInTheDocument();
+    expect(localStorage.getItem('financeApp.tab')).toBe('simulation');
+  });
+
+  it('shows what bank data already says next to each field, and what is still required', async () => {
+    await openSimulation();
+    const venture = group(/Venture ••9999/);
+    expect(venture.getByLabelText(/^apr/i)).toHaveAttribute('placeholder', 'Bank: 24.99%');
+    expect(venture.getByLabelText(/minimum payment/i)).toHaveAttribute('placeholder', 'Bank: $40.00');
+    expect(group(/Direct Loan/).getByLabelText(/pslf/i)).toHaveAttribute('placeholder', 'Bank: 60');
+    expect(screen.getByLabelText(/essential spending/i)).toHaveAttribute('placeholder', 'Detected: $3,000.00');
+    expect(screen.getByLabelText(/cash on hand/i)).toHaveAttribute('placeholder', 'Bank: $20,000.00');
+    expect(screen.getByLabelText(/number of runs/i)).toHaveAttribute('placeholder', 'Default: 1000');
+    expect(group('Alex').getByLabelText(/gross salary/i)).toHaveAttribute('placeholder', 'Required');
+
+    const paychecks = screen.getByRole('table', { name: /detected paychecks/i });
+    expect(within(paychecks).getByText('ACME PAYROLL')).toBeInTheDocument();
+    expect(within(paychecks).getByText('$4,550.00')).toBeInTheDocument();
+    expect(screen.getByText('December: +$900.00')).toBeInTheDocument();
+
+    const missing = screen.getByRole('region', { name: /still needed/i });
+    expect(within(missing).getByText('Alex: gross salary')).toBeInTheDocument();
+  });
+
+  it('sends typed answers in stored units, leaves blanks for the server to fill, and confirms the run', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    await fillRequired();
+    await userEvent.type(group(/Venture ••9999/).getByLabelText(/^apr/i), '19.99');
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/inputs accepted/i);
+    expect(screen.getByRole('status')).toHaveTextContent(/engine isn.t built yet/i);
+    const form = sentForm(server, '/api/simulation/runs')!;
+    expect(form.earners[0]).toMatchObject({ userId: 'u_alex', grossSalaryCents: 9_000_000, age: 52, retirementAge: 65 });
+    expect(form.debts[0]).toMatchObject({ accountId: 'acc_venture', aprBps: 1999, minimumPaymentCents: null });
+    expect(form.taxes).toMatchObject({ filingStatus: 'married_joint', state: 'OH' });
+    expect(form.spending.essentialMonthlyCents).toBeNull();
+  });
+
+  it('lists the answers the server says are missing', async () => {
+    await openSimulation({
+      'POST /api/simulation/runs': reply(422, { error: 'Some required answers are missing.', missing: [{ path: 'earners.u_sam.age', label: 'Sam: age' }] }),
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    const missing = await screen.findByRole('region', { name: /still needed/i });
+    expect(await within(missing).findByText('Sam: age')).toBeInTheDocument();
+    expect(within(missing).queryByText('Alex: gross salary')).not.toBeInTheDocument();
+  });
+
+  it('does not send anything while a field is invalid', async () => {
+    const server = await openSimulation();
+    await userEvent.type(group('Alex').getByLabelText(/^age$/i), 'fifty');
+    expect(group('Alex').getByText('Enter a whole number.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/fix the highlighted fields/i);
+    expect(server.mutations()).toEqual([]);
+  });
+
+  it('prefills saved answers and saves a draft', async () => {
+    const form = blankForm();
+    form.earners[0]!.age = 52;
+    form.debts[0]!.promoAprBps = 0;
+    const server = await openSimulation({
+      'GET /api/simulation': simulationView({ form, saved: true }),
+      'PUT /api/simulation/form': (req: { body: unknown }) => ({ form: req.body }),
+    });
+    expect(group('Alex').getByLabelText(/^age$/i)).toHaveValue('52');
+    expect(group(/Venture ••9999/).getByLabelText(/promo apr/i)).toHaveValue('0');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/draft saved/i);
+    expect(sentForm(server, '/api/simulation/form')!.earners[0]!.age).toBe(52);
+  });
+
+  it('adds rows to lists such as planned large expenses', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    const planned = group(/planned large expenses/i);
+    await userEvent.click(planned.getByRole('button', { name: /add/i }));
+    await userEvent.type(planned.getByLabelText('What 1'), 'New roof');
+    await userEvent.type(planned.getByLabelText('Amount ($) 1'), '15000');
+    await userEvent.type(planned.getByLabelText('Month 1'), '2027-05');
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    expect(sentForm(server, '/api/simulation/runs')!.spending.plannedExpenses).toEqual([{ label: 'New roof', amountCents: 1_500_000, month: '2027-05' }]);
+  });
+
+  it('starts from the detected values when customizing a list, and can go back to them', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    const seasonal = group(/seasonal bills/i);
+    await userEvent.click(seasonal.getByRole('button', { name: /customize/i }));
+    expect(seasonal.getByLabelText('Extra amount ($) 1')).toHaveValue('900');
+    await userEvent.clear(seasonal.getByLabelText('Extra amount ($) 1'));
+    await userEvent.type(seasonal.getByLabelText('Extra amount ($) 1'), '1200');
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    expect(sentForm(server, '/api/simulation/runs')!.spending.seasonalBills).toEqual([{ month: 12, amountCents: 120_000 }]);
+
+    await userEvent.click(seasonal.getByRole('button', { name: /use detected/i }));
+    expect(seasonal.getByText('December: +$900.00')).toBeInTheDocument();
+  });
+
+  it('lets a paycheck be assigned to a different earner', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    await userEvent.selectOptions(screen.getByLabelText(/paid to.*ACME PAYROLL/i), 'Sam');
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    expect(sentForm(server, '/api/simulation/runs')!.incomeAssignments).toEqual({ 'acc_chk:ACME PAYROLL': 'u_sam' });
+  });
+});
+
+describe('form details', () => {
+  it('offers a keyboard with a minus sign and hyphen where answers need one', async () => {
+    await openSimulation();
+    const venture = group(/Venture ••9999/);
+    expect(venture.getByLabelText(/promo ends/i)).toHaveAttribute('inputmode', 'text');
+    expect(screen.getByLabelText(/expected return/i)).toHaveAttribute('inputmode', 'text');
+    expect(group('Alex').getByLabelText(/paid in months/i)).toHaveAttribute('inputmode', 'text');
+    expect(venture.getByLabelText(/^apr/i)).toHaveAttribute('inputmode', 'decimal');
+    expect(group('Alex').getByLabelText(/^age$/i)).toHaveAttribute('inputmode', 'numeric');
+  });
+
+  it('highlights an out-of-range percentage instead of sending it', async () => {
+    const server = await openSimulation();
+    await userEvent.type(group('Alex').getByLabelText(/chance of job loss/i), '101');
+    expect(group('Alex').getByText('Must be between 0% and 100%.')).toBeInTheDocument();
+    await userEvent.type(group(/Venture ••9999/).getByLabelText(/^apr/i), '150');
+    expect(group(/Venture ••9999/).queryByText(/must be between/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(server.mutations()).toEqual([]);
+  });
+
+  it('sends only the split parts that were typed, so what you see is what is sent', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    await userEvent.type(screen.getByLabelText(/refund split: debt/i), '60');
+    await userEvent.type(screen.getByLabelText(/bonus split: debt/i), '60');
+    await userEvent.type(screen.getByLabelText(/bonus split: spend/i), '10');
+    // The untouched refund cells now show the bonus split's values as their fallback.
+    expect(screen.getByLabelText(/refund split: emergency/i)).toHaveAttribute('placeholder', 'Default: 30%');
+    expect(screen.getByLabelText(/refund split: spend/i)).toHaveAttribute('placeholder', 'Default: 10%');
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    const { strategies } = sentForm(server, '/api/simulation/runs')!;
+    expect(strategies.bonusSplit).toEqual({ debtBps: 6000, emergencyBps: null, spendBps: 1000 });
+    expect(strategies.refundSplit).toEqual({ debtBps: 6000, emergencyBps: null, spendBps: null });
+  });
+});
+
+describe('tab memory', () => {
+  it('reopens on the Simulation tab', async () => {
+    localStorage.setItem('financeApp.apiKey', 'good-key');
+    localStorage.setItem('financeApp.tab', 'simulation');
+    fakeServer({ 'GET /api/simulation': simulationView() });
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Income' })).toBeInTheDocument();
+  });
+});

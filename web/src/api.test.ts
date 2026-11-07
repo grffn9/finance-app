@@ -42,6 +42,30 @@ describe('api client', () => {
     expect(err).toMatchObject({ status: 502, message: 'Bank is down' });
   });
 
+  it('loads, saves and submits the simulation form', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(202, { runId: 'r1', status: 'engine_not_implemented' }));
+    const api = createApi('k', fetch);
+    const form = { version: 1 } as never;
+
+    await api.getSimulation();
+    await api.saveSimulationForm(form);
+    expect(await api.runSimulation(form)).toEqual({ runId: 'r1', status: 'engine_not_implemented' });
+
+    expect(fetch.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
+      'GET /api/simulation',
+      'PUT /api/simulation/form',
+      'POST /api/simulation/runs',
+    ]);
+    expect(JSON.parse(fetch.mock.calls[2]![1].body as string)).toEqual({ version: 1 });
+  });
+
+  it('keeps the error body so callers can read details like missing answers', async () => {
+    const missing = [{ path: 'taxes.state', label: 'State' }];
+    const api = createApi('k', vi.fn(async (_url: string, _init: RequestInit) => json(422, { error: 'Some required answers are missing.', missing })));
+    const err = await api.runSimulation({} as never).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 422, message: 'Some required answers are missing.', body: { missing } });
+  });
+
   it('throws UnauthorizedError on 401', async () => {
     const api = createApi('wrong', vi.fn(async (_url: string, _init: RequestInit) => json(401, { error: 'Unauthorized' })));
     await expect(api.getUsers()).rejects.toBeInstanceOf(UnauthorizedError);

@@ -15,7 +15,7 @@ export function SummaryCards({ summary }: { summary: Summary }) {
       <Stat label="Cash in bank" value={formatCents(summary.cashCents)}>
         checking and savings
       </Stat>
-      <Stat label="Next payment" value={nextDue ? formatDueDate(nextDue.date) : '—'}>
+      <Stat label="Next payment" value={nextDue ? <DueValue text={formatDueDate(nextDue.date)} /> : '—'}>
         {nextDue
           ? `${nextDue.institutionName} ${nextDue.accountName}${nextDue.minimumPaymentCents !== null ? ` · ${formatCents(nextDue.minimumPaymentCents)}` : ''}`
           : 'no due dates yet'}
@@ -24,7 +24,18 @@ export function SummaryCards({ summary }: { summary: Summary }) {
   );
 }
 
-function Stat({ label, value, children }: { label: string; value: string; children: ReactNode }) {
+/** "Nov 20 · in 13 days": the date large, the countdown smaller, so the card doesn't wrap. */
+function DueValue({ text }: { text: string }) {
+  const [date, ...rest] = text.split(' · ');
+  return (
+    <>
+      {date}
+      {rest.length > 0 && <span className="stat-sub"> · {rest.join(' · ')}</span>}
+    </>
+  );
+}
+
+function Stat({ label, value, children }: { label: string; value: ReactNode; children: ReactNode }) {
   const id = `stat-${label.toLowerCase().replace(/\W+/g, '-')}`;
   return (
     <div role="group" aria-labelledby={id} className="card stat">

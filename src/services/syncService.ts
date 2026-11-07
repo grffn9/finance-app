@@ -123,6 +123,7 @@ export class SyncService {
         currentBalanceCents: a.currentBalanceCents,
         availableBalanceCents: a.availableBalanceCents,
         creditLimitCents: a.creditLimitCents,
+        apyBps: a.apyBps,
         balanceAsOf: now,
       };
       const row = await tx.account.upsert({
@@ -159,6 +160,7 @@ export class SyncService {
         description: t.description,
         merchantName: t.merchantName,
         category: t.category,
+        categoryDetailed: t.categoryDetailed,
         pending: t.pending,
       };
       await tx.transaction.upsert({
@@ -188,6 +190,7 @@ export class SyncService {
         lastPaymentCents: d.lastPaymentCents,
         lastPaymentDate: d.lastPaymentDate,
         isOverdue: d.isOverdue,
+        loanDetailsJson: d.loanDetails ? JSON.stringify(d.loanDetails) : null,
       };
       await tx.debtProfile.upsert({ where: { accountId }, create: { accountId, ...data }, update: data });
     }

@@ -23,6 +23,7 @@ const card = (over: Partial<NormalizedAccount> = {}): NormalizedAccount => ({
   currentBalanceCents: 120000,
   availableBalanceCents: 380000,
   creditLimitCents: 500000,
+  apyBps: null,
   supportsTransactions: true,
   ...over,
 });
@@ -36,6 +37,7 @@ const txn = (id: string, date: string, amountCents = 1000, pending = false): Nor
   description: id,
   merchantName: null,
   category: null,
+  categoryDetailed: null,
   pending,
 });
 
@@ -151,6 +153,32 @@ describe('SyncService', () => {
     expect((await db.account.findFirstOrThrow({ where: { connectionId: conn.id, externalId: 'acc_old' } })).isClosed).toBe(true);
   });
 
+  it('stores APY, detailed categories and installment-loan details', async () => {
+    const p = new FakeProvider();
+    p.accounts = [
+      card({ externalId: 'acc_sav', name: 'Savings', type: 'depository', subtype: 'savings', creditLimitCents: null, apyBps: 425 }),
+      card({ externalId: 'acc_mtg', name: 'Mortgage', type: 'loan', subtype: 'mortgage', creditLimitCents: null }),
+    ];
+    const details = {
+      kind: 'mortgage', rateType: 'fixed', loanTerm: '30 year', loanTypeDescription: null, originationDate: '2021-06-01',
+      originationPrincipalCents: 40000000, maturityDate: '2051-06-01', hasPmi: true, hasPrepaymentPenalty: false,
+      escrowBalanceCents: 320050, currentLateFeeCents: 0, ytdInterestPaidCents: null,
+    } as const;
+    p.debts = [{
+      accountExternalId: 'acc_mtg', aprBps: 612, aprs: [], minimumPaymentCents: 290000, nextPaymentDueDate: '2026-12-01',
+      lastStatementBalanceCents: null, lastStatementDate: null, lastPaymentCents: null, lastPaymentDate: null, isOverdue: false,
+      loanDetails: details,
+    }];
+    p.script = [delta([{ ...txn('pay', '2026-10-15', -210000), accountExternalId: 'acc_sav', category: 'INCOME', categoryDetailed: 'INCOME_WAGES' }], [], 'c1')];
+    const { conn, sync } = await setup(p);
+    expect((await sync.syncConnection(conn.id)).ok).toBe(true);
+
+    expect((await db.account.findFirstOrThrow({ where: { connectionId: conn.id, externalId: 'acc_sav' } })).apyBps).toBe(425);
+    expect((await db.transaction.findFirstOrThrow({ where: { externalId: 'pay' } })).categoryDetailed).toBe('INCOME_WAGES');
+    const mtg = await db.account.findFirstOrThrow({ where: { connectionId: conn.id, externalId: 'acc_mtg' }, include: { debtProfile: true } });
+    expect(JSON.parse(mtg.debtProfile!.loanDetailsJson!)).toEqual(details);
+  });
+
   it('ignores removals for transactions it never stored', async () => {
     const p = new FakeProvider();
     p.script = [delta([txn('a', '2026-10-01')], ['never-seen'], 'c1')];
@@ -167,6 +195,7 @@ describe('DebtService', () => {
       {
         accountExternalId: 'acc_card', aprBps: 2499, aprs: [], minimumPaymentCents: 4000, nextPaymentDueDate: '2026-11-20',
         lastStatementBalanceCents: 110000, lastStatementDate: '2026-10-25', lastPaymentCents: null, lastPaymentDate: null, isOverdue: false,
+        loanDetails: null,
       },
     ];
     p.script = [delta([], [], 'c1')];

@@ -66,6 +66,8 @@ model Account {
   currentBalanceCents   Int?
   availableBalanceCents Int?
   creditLimitCents      Int?
+  /// Deposit accounts: APY in basis points, when the institution reports it.
+  apyBps                Int?
   balanceAsOf           DateTime?
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
@@ -101,6 +103,8 @@ model Transaction {
   description  String
   merchantName String?
   category     String?
+  /// Detailed personal-finance category (INCOME_WAGES, FOOD_AND_DRINK_GROCERIES, ...).
+  categoryDetailed String?
   pending      Boolean  @default(false)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -124,6 +128,8 @@ model DebtProfile {
   lastPaymentCents          Int?
   lastPaymentDate           String?
   isOverdue                 Boolean?
+  /// Mortgage / student-loan details from Plaid Liabilities, JSON-encoded NormalizedLoanDetails.
+  loanDetailsJson           String?
   updatedAt                 DateTime @updatedAt
 }
 
@@ -138,4 +144,24 @@ model ManualDebtTerms {
   paymentDueDay       Int?
   notes               String?
   updatedAt           DateTime @updatedAt
+}
+
+/// The household's simulation form (what the user typed). One row; id is always "household".
+model SimulationForm {
+  id        String   @id @default("household")
+  /// JSON-encoded SimulationForm (src/simulation/form.ts), validated on every read and write.
+  formJson  String
+  updatedAt DateTime @updatedAt
+}
+
+/// One click of "Simulate": the form as submitted and the inputs resolved from it.
+model SimulationRun {
+  id          String   @id @default(cuid())
+  /// engine_not_implemented | queued | running | done | failed
+  status      String
+  formJson    String
+  inputsJson  String
+  /// Engine output, once the engine exists.
+  resultsJson String?
+  createdAt   DateTime @default(now())
 }

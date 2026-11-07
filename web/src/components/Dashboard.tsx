@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
+import { SimulationPage } from '../simulation/SimulationPage';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import { KEYS, local } from '../storage';
 import { summarize } from '../summarize';
@@ -7,6 +8,12 @@ import type { AppConfig, Connection, DebtsResponse, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
 import { DebtsList } from './DebtsList';
 import { SummaryCards } from './SummaryCards';
+
+type Tab = 'accounts' | 'simulation';
+const TABS: ReadonlyArray<readonly [Tab, string]> = [
+  ['accounts', 'Accounts'],
+  ['simulation', 'Simulation'],
+];
 
 interface Data {
   connections: Connection[];
@@ -19,6 +26,7 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
   const [userId, setUserId] = useState<string | null>(null);
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>(() => (local.get(KEYS.tab) === 'simulation' ? 'simulation' : 'accounts'));
 
   /** The user whose data should be on screen, readable from async callbacks without going stale. */
   const activeUser = useRef<string | null>(null);
@@ -139,6 +147,12 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
 
   const summary = useMemo(() => (data ? summarize(data.connections, data.debts) : null), [data]);
 
+  function pickTab(next: Tab) {
+    local.set(KEYS.tab, next);
+    setError(null);
+    setTab(next);
+  }
+
   function pickUser(id: string) {
     local.set(KEYS.userId, id);
     setError(null);
@@ -148,34 +162,43 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          <h1>Household finances</h1>
-          {config?.plaid && config.plaid.environment !== 'production' && (
-            <span className="pill">{config.plaid.environment}</span>
-          )}
-        </div>
-        <div className="topbar-actions">
-          {users && users.length > 0 && (
-            <label className="field-inline">
-              <span>Viewing</span>
-              <select value={userId ?? ''} onChange={(e) => pickUser(e.target.value)}>
-                {users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.displayName}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <button
-            type="button"
-            className="primary"
-            disabled={!config?.plaid || !userId}
-            title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
-            onClick={() => void startLink()}
-          >
-            Connect a bank
-          </button>
+        <div className="topbar-inner">
+          <div className="brand">
+            <h1>Household finances</h1>
+            {config?.plaid && config.plaid.environment !== 'production' && (
+              <span className="pill">{config.plaid.environment}</span>
+            )}
+          </div>
+          <div role="tablist" aria-label="Sections" className="tabs">
+            {TABS.map(([id, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={tab === id} className="tab" onClick={() => pickTab(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="topbar-actions">
+            {tab === 'accounts' && users && users.length > 0 && (
+              <label className="field-inline">
+                <span>Viewing</span>
+                <select value={userId ?? ''} onChange={(e) => pickUser(e.target.value)}>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.displayName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              type="button"
+              className="primary"
+              disabled={!config?.plaid || !userId}
+              title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
+              onClick={() => void startLink()}
+            >
+              Connect a bank
+            </button>
+          </div>
         </div>
       </header>
 
@@ -189,16 +212,18 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
           </div>
         )}
 
-        {users && users.length === 0 && (
+        {tab === 'simulation' && <SimulationPage api={api} onError={handleError} />}
+
+        {tab === 'accounts' && users && users.length === 0 && (
           <div className="card empty">
             <p>No users yet. Create one from the project folder:</p>
             <pre>npm run user:create -- "Alex"</pre>
           </div>
         )}
 
-        {userId && !data && !error && <p className="muted">Loading…</p>}
+        {tab === 'accounts' && userId && !data && !error && <p className="muted">Loading…</p>}
 
-        {data && summary && (
+        {tab === 'accounts' && data && summary && (
           <>
             <SummaryCards summary={summary} />
             <DebtsList

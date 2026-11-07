@@ -1,0 +1,191 @@
+import { PrismaClient } from '@prisma/client';
+import type { FastifyInstance } from 'fastify';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadEnv } from '../src/config/env.js';
+import { createServices } from '../src/container.js';
+import { buildApp } from '../src/http/app.js';
+
+const db = new PrismaClient();
+const env = loadEnv({
+  NODE_ENV: 'test',
+  DATABASE_URL: process.env.DATABASE_URL,
+  APP_API_KEY: 'k'.repeat(32),
+  TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
+});
+const silent = { info() {}, warn() {}, error() {} };
+const auth = { authorization: `Bearer ${'k'.repeat(32)}` };
+
+let app: FastifyInstance;
+let ids: { alex: string; sam: string; card: string; loan: string; checking: string };
+
+async function connection(userId: string, institutionName: string) {
+  return db.connection.create({
+    data: { userId, provider: 'plaid', externalId: `item_${Math.random()}`, institutionName, accessTokenCiphertext: 'x' },
+  });
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-07T12:00:00Z'));
+  await db.user.deleteMany();
+  await db.simulationRun.deleteMany();
+  await db.simulationForm.deleteMany();
+
+  const alex = await db.user.create({ data: { displayName: 'Alex' } });
+  const sam = await db.user.create({ data: { displayName: 'Sam' } });
+  const schwab = await connection(alex.id, 'Schwab');
+  const capOne = await connection(alex.id, 'Capital One');
+  const servicer = await connection(sam.id, 'Nelnet');
+
+  const checking = await db.account.create({
+    data: { connectionId: schwab.id, externalId: 'chk', name: 'Checking', type: 'depository', subtype: 'checking', currentBalanceCents: 800_000 },
+  });
+  await db.account.create({
+    data: { connectionId: schwab.id, externalId: 'sav', name: 'Savings', type: 'depository', subtype: 'savings', currentBalanceCents: 1_200_000, apyBps: 400 },
+  });
+  const card = await db.account.create({
+    data: {
+      connectionId: capOne.id, externalId: 'card', name: 'Venture', mask: '9999', type: 'credit', subtype: 'credit card',
+      currentBalanceCents: 120_000, creditLimitCents: 500_000,
+      debtProfile: {
+        create: {
+          aprBps: 2499, aprsJson: JSON.stringify([{ type: 'purchase_apr', bps: 2499, balanceSubjectCents: 120_000 }]),
+          minimumPaymentCents: 4_000, nextPaymentDueDate: '2026-11-20', lastStatementBalanceCents: 110_000,
+          lastStatementDate: '2026-10-25', lastPaymentCents: 4_000, lastPaymentDate: '2026-11-01',
+        },
+      },
+    },
+  });
+  const loan = await db.account.create({
+    data: {
+      connectionId: servicer.id, externalId: 'loan', name: 'Direct Loan', type: 'loan', subtype: 'student', currentBalanceCents: 2_500_000,
+      debtProfile: {
+        create: {
+          aprBps: 525, minimumPaymentCents: 21_000, nextPaymentDueDate: '2026-11-28',
+          loanDetailsJson: JSON.stringify({
+            kind: 'student', loanName: 'Direct Consolidated', guarantor: 'DEPT OF ED', originationDate: '2015-08-01',
+            originationPrincipalCents: 3_000_000, expectedPayoffDate: '2035-08-01', outstandingInterestCents: 0, ytdInterestPaidCents: 0,
+            loanStatusType: 'repayment', loanStatusEndDate: null, repaymentPlanType: 'income-driven repayment', repaymentPlanDescription: 'SAVE',
+            pslfPaymentsMade: 60, pslfPaymentsRemaining: 60, pslfEligibilityDate: null,
+          }),
+        },
+      },
+    },
+  });
+
+  // Biweekly paychecks into Alex's checking, and a month of rent and groceries.
+  const paydays = ['2026-09-04', '2026-09-18', '2026-10-02', '2026-10-16', '2026-10-30'];
+  await db.transaction.createMany({
+    data: [
+      ...paydays.map((date, i) => ({
+        accountId: checking.id, externalId: `pay${i}`, amountCents: -210_000, date, description: 'ACME PAYROLL', category: 'INCOME', categoryDetailed: 'INCOME_WAGES',
+      })),
+      { accountId: checking.id, externalId: 'rent', amountCents: 150_000, date: '2026-10-01', description: 'RENT', category: 'RENT_AND_UTILITIES' },
+      { accountId: card.id, externalId: 'food', amountCents: 50_000, date: '2026-10-05', description: 'KROGER', category: 'FOOD_AND_DRINK', categoryDetailed: 'FOOD_AND_DRINK_GROCERIES' },
+      { accountId: card.id, externalId: 'fun', amountCents: 20_000, date: '2026-10-06', description: 'CINEMA', category: 'ENTERTAINMENT' },
+    ],
+  });
+
+  ids = { alex: alex.id, sam: sam.id, card: card.id, loan: loan.id, checking: checking.id };
+  app = await buildApp(env, createServices(env, silent, { db }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await app.close();
+});
+afterAll(async () => {
+  await db.user.deleteMany();
+  await db.$disconnect();
+});
+
+const get = async () => {
+  const res = await app.inject({ method: 'GET', url: '/api/simulation', headers: auth });
+  expect(res.statusCode).toBe(200);
+  return res.json();
+};
+
+function fillRequired(form: any) {
+  for (const e of form.earners) Object.assign(e, { grossSalaryCents: 9_000_000, age: 52, retirementAge: 65 });
+  Object.assign(form.taxes, { filingStatus: 'married_joint', state: 'OH' });
+  return form;
+}
+
+describe('GET /api/simulation', () => {
+  it('derives household inputs from every member’s bank data, with a blank form to fill in', async () => {
+    const body = await get();
+    const { derived, form, defaults } = body;
+
+    expect(derived.users.map((u: any) => u.displayName)).toEqual(['Alex', 'Sam']);
+    expect(derived.incomeStreams).toMatchObject([
+      { ownerUserId: ids.alex, accountName: 'Checking', institutionName: 'Schwab', frequency: 'BIWEEKLY', netPayCents: 210_000, monthlyNetCents: 455_000 },
+    ]);
+    expect(derived.spending).toMatchObject({ monthsOfData: 1, essentialMonthlyCents: 200_000, discretionaryMonthlyCents: 20_000 });
+    expect(derived.assets).toMatchObject({ cashCents: 2_000_000, savingsApyBps: 400 });
+    expect(derived.credit).toMatchObject({ utilizationBps: 2400, anyOverdue: false });
+
+    const card = derived.debts.find((d: any) => d.accountId === ids.card);
+    expect(card).toMatchObject({ ownerUserId: ids.alex, aprBps: 2499, statementDay: 25, dueDay: 20, paidInFull: false });
+    const loan = derived.debts.find((d: any) => d.accountId === ids.loan);
+    expect(loan).toMatchObject({ ownerUserId: ids.sam, remainingTermMonths: 105, loanDetails: { kind: 'student', pslfPaymentsMade: 60 } });
+
+    expect(form.earners.map((e: any) => e.userId)).toEqual([ids.alex, ids.sam]);
+    expect(form.debts.map((d: any) => d.accountId).sort()).toEqual([ids.card, ids.loan].sort());
+    expect(body.saved).toBe(false);
+    expect(defaults.simulation.runs).toBe(1000);
+    expect(body.missing.map((m: any) => m.path)).toContain('taxes.state');
+  });
+});
+
+describe('PUT /api/simulation/form', () => {
+  it('saves a draft that the next GET returns', async () => {
+    const { form } = await get();
+    form.earners[0].age = 52;
+    form.spending.plannedExpenses = [{ label: 'New roof', amountCents: 1_500_000, month: '2027-05' }];
+    const res = await app.inject({ method: 'PUT', url: '/api/simulation/form', headers: auth, payload: form });
+    expect(res.statusCode).toBe(200);
+
+    const again = await get();
+    expect(again.saved).toBe(true);
+    expect(again.form.earners[0].age).toBe(52);
+    expect(again.form.spending.plannedExpenses).toEqual([{ label: 'New roof', amountCents: 1_500_000, month: '2027-05' }]);
+  });
+
+  it('rejects values that are out of range', async () => {
+    const { form } = await get();
+    form.earners[0].age = 7;
+    const res = await app.inject({ method: 'PUT', url: '/api/simulation/form', headers: auth, payload: form });
+    expect(res.statusCode).toBe(400);
+  });
+});
+
+describe('POST /api/simulation/runs', () => {
+  it('refuses to run with required answers missing, but keeps what was typed', async () => {
+    const { form } = await get();
+    form.earners[0].age = 52;
+    const res = await app.inject({ method: 'POST', url: '/api/simulation/runs', headers: auth, payload: form });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().missing.map((m: any) => m.label)).toContain('Sam: gross salary');
+    expect(await db.simulationRun.count()).toBe(0);
+    expect((await get()).form.earners[0].age).toBe(52);
+  });
+
+  it('accepts a complete form, stores the resolved inputs, and says the engine is not built yet', async () => {
+    const form = fillRequired((await get()).form);
+    form.debts.find((d: any) => d.accountId === ids.card).aprBps = 1999;
+    const res = await app.inject({ method: 'POST', url: '/api/simulation/runs', headers: auth, payload: form });
+    expect(res.statusCode).toBe(202);
+    const body = res.json();
+    expect(body).toMatchObject({ status: 'engine_not_implemented', runId: expect.any(String) });
+
+    const run = await db.simulationRun.findUniqueOrThrow({ where: { id: body.runId } });
+    expect(run.status).toBe('engine_not_implemented');
+    const inputs = JSON.parse(run.inputsJson);
+    expect(inputs.debts.find((d: any) => d.accountId === ids.card)).toMatchObject({ aprBps: 1999, minimumPaymentCents: 4_000 });
+    expect(inputs.debts.find((d: any) => d.accountId === ids.loan).student).toMatchObject({ federal: true, repaymentPlan: 'SAVE', pslfPaymentsMade: 60 });
+    expect(inputs.earners[0]).toMatchObject({ name: 'Alex', netMonthlyPayCents: 455_000, grossSalaryCents: 9_000_000 });
+    expect((await get()).saved).toBe(true);
+  });
+});

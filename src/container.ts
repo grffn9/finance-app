@@ -4,6 +4,7 @@ import { TokenCipher } from './lib/crypto.js';
 import { createProviders, type Providers } from './providers/registry.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtService } from './services/debtService.js';
+import { SimulationService } from './services/simulationService.js';
 import { SyncService, type Logger } from './services/syncService.js';
 
 export interface AppServices {
@@ -12,6 +13,7 @@ export interface AppServices {
   sync: SyncService;
   connections: ConnectionService;
   debts: DebtService;
+  simulation: SimulationService;
 }
 
 /** Composition root: the only place that knows how the pieces are wired together. */
@@ -20,12 +22,14 @@ export function createServices(env: Env, log: Logger, overrides: Partial<Pick<Ap
   const providers = overrides.providers ?? createProviders(env);
   const cipher = new TokenCipher(env.TOKEN_ENCRYPTION_KEY);
   const sync = new SyncService(db, providers, cipher, log);
+  const debts = new DebtService(db);
   return {
     db,
     providers,
     sync,
     connections: new ConnectionService(db, providers, cipher, sync),
-    debts: new DebtService(db),
+    debts,
+    simulation: new SimulationService(db, debts),
   };
 }
 
