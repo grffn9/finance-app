@@ -1,0 +1,235 @@
+/**
+ * Pure functions that work simulation inputs out of stored bank data (spec source tag P+).
+ * No database access here, so each rule can be tested on plain arrays.
+ */
+
+export interface DeriveTxn {
+  id: string;
+  accountId: string;
+  /** Positive = money out, negative = money in (Plaid convention). */
+  amountCents: number;
+  date: string; // YYYY-MM-DD
+  description: string;
+  merchantName: string | null;
+  category: string | null;
+  categoryDetailed: string | null;
+  pending: boolean;
+}
+
+export type PayFrequency = 'WEEKLY' | 'BIWEEKLY' | 'SEMI_MONTHLY' | 'MONTHLY' | 'UNKNOWN';
+
+export const PAYCHECKS_PER_YEAR: Record<Exclude<PayFrequency, 'UNKNOWN'>, number> = {
+  WEEKLY: 52,
+  BIWEEKLY: 26,
+  SEMI_MONTHLY: 24,
+  MONTHLY: 12,
+};
+
+export interface IncomeStream {
+  /** Stable id for the stream: account plus normalized payer. */
+  key: string;
+  payer: string;
+  accountId: string;
+  frequency: PayFrequency;
+  /** Typical take-home pay per paycheck (median of regular paychecks). */
+  netPayCents: number;
+  /** Net pay converted to a monthly figure; null when the frequency is unknown. */
+  monthlyNetCents: number | null;
+  /** Regular paychecks found in the last year (bonuses excluded). */
+  paychecks: number;
+  lastDate: string;
+  /** Paychecks well above the usual amount: likely bonuses. */
+  bonuses: Array<{ date: string; amountCents: number }>;
+}
+
+const DAY_MS = 86_400_000;
+const MIN_PAYCHECKS = 3;
+/** A paycheck this many times the usual amount counts as a bonus. */
+const BONUS_FACTOR = 1.5;
+
+const dayNumber = (date: string) => Math.floor(Date.parse(`${date}T00:00:00Z`) / DAY_MS);
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+}
+
+/** "ACME CORP PAYROLL PPD ID: 99812" → "ACME CORP PAYROLL PPD ID", so each paycheck groups together. */
+export function normalizePayer(t: Pick<DeriveTxn, 'merchantName' | 'description'>): string {
+  return (t.merchantName ?? t.description)
+    .toUpperCase()
+    .replace(/[^A-Z ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isWageDeposit(t: DeriveTxn): boolean {
+  if (t.pending || t.amountCents >= 0) return false;
+  // Detailed category when we have it; older rows only carry the primary one.
+  return t.categoryDetailed ? t.categoryDetailed === 'INCOME_WAGES' : t.category === 'INCOME';
+}
+
+function frequencyOf(dates: string[]): PayFrequency {
+  const days = dates.map(dayNumber).sort((a, b) => a - b);
+  const gap = median(days.slice(1).map((d, i) => d - days[i]!));
+  if (gap <= 9) return 'WEEKLY';
+  if (gap >= 12 && gap <= 17) {
+    // Biweekly pay lands on the same weekday; semi-monthly (15th and last day) drifts.
+    const counts = new Map<number, number>();
+    for (const d of days) counts.set(d % 7, (counts.get(d % 7) ?? 0) + 1);
+    return Math.max(...counts.values()) / days.length >= 0.8 ? 'BIWEEKLY' : 'SEMI_MONTHLY';
+  }
+  if (gap >= 25 && gap <= 35) return 'MONTHLY';
+  return 'UNKNOWN';
+}
+
+/** Recurring paychecks over the last 12 months, grouped by account and payer, largest monthly pay first. */
+export function detectIncomeStreams(txns: DeriveTxn[], today: Date): IncomeStream[] {
+  const since = isoDay(new Date(today.getTime() - 365 * DAY_MS));
+  const groups = new Map<string, DeriveTxn[]>();
+  for (const t of txns) {
+    if (!isWageDeposit(t) || t.date < since) continue;
+    const key = `${t.accountId}:${normalizePayer(t)}`;
+    groups.set(key, [...(groups.get(key) ?? []), t]);
+  }
+
+  const streams: IncomeStream[] = [];
+  for (const [key, group] of groups) {
+    const usual = median(group.map((t) => -t.amountCents));
+    const isBonus = (t: DeriveTxn) => -t.amountCents > usual * BONUS_FACTOR;
+    const regular = group.filter((t) => !isBonus(t));
+    if (regular.length < MIN_PAYCHECKS) continue;
+
+    const frequency = frequencyOf(regular.map((t) => t.date));
+    const netPayCents = median(regular.map((t) => -t.amountCents));
+    streams.push({
+      key,
+      payer: normalizePayer(group[0]!),
+      accountId: group[0]!.accountId,
+      frequency,
+      netPayCents,
+      monthlyNetCents: frequency === 'UNKNOWN' ? null : Math.round((netPayCents * PAYCHECKS_PER_YEAR[frequency]) / 12),
+      paychecks: regular.length,
+      lastDate: group.map((t) => t.date).sort().at(-1)!,
+      bonuses: group
+        .filter(isBonus)
+        .map((t) => ({ date: t.date, amountCents: -t.amountCents }))
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    });
+  }
+  return streams.sort((a, b) => (b.monthlyNetCents ?? 0) - (a.monthlyNetCents ?? 0));
+}
+
+// ─── Spending ─────────────────────────────────────────────────────────────────
+
+/** Money that moves between accounts, pays debts (modelled separately), or comes in. */
+const NOT_SPENDING = new Set(['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS', 'INCOME']);
+const ESSENTIAL_PRIMARY = new Set(['RENT_AND_UTILITIES', 'MEDICAL', 'TRANSPORTATION', 'GENERAL_SERVICES', 'GOVERNMENT_AND_NON_PROFIT', 'BANK_FEES']);
+const ESSENTIAL_DETAILED = new Set(['FOOD_AND_DRINK_GROCERIES']);
+
+export function isEssential(t: Pick<DeriveTxn, 'category' | 'categoryDetailed'>): boolean {
+  if (t.categoryDetailed && ESSENTIAL_DETAILED.has(t.categoryDetailed)) return true;
+  return t.category !== null && ESSENTIAL_PRIMARY.has(t.category);
+}
+
+export interface MonthSpending {
+  month: string; // YYYY-MM
+  essentialCents: number;
+  discretionaryCents: number;
+}
+
+export interface SpendingSummary {
+  essentialMonthlyCents: number;
+  discretionaryMonthlyCents: number;
+  /** Full months the averages cover (at most 12). */
+  monthsOfData: number;
+  months: MonthSpending[];
+  /** Calendar months (1–12) that run well above the average month, and by how much. Needs a full year. */
+  seasonalBills: Array<{ month: number; extraCents: number }>;
+}
+
+/** A month counts as seasonal when its spending is this far above the average month. */
+const SEASONAL_FACTOR = 1.25;
+
+const monthKey = (year: number, monthIndex: number) => isoDay(new Date(Date.UTC(year, monthIndex, 1))).slice(0, 7);
+
+/**
+ * Average monthly spending over the last 12 full calendar months, split into essential and
+ * discretionary. Refunds net against spending; transfers, debt payments and income are left out.
+ */
+export function summarizeSpending(txns: DeriveTxn[], today: Date): SpendingSummary | null {
+  const y = today.getUTCFullYear();
+  const m = today.getUTCMonth();
+  const window = Array.from({ length: 12 }, (_, i) => monthKey(y, m - 12 + i));
+  const totals = new Map(window.map((k) => [k, { month: k, essentialCents: 0, discretionaryCents: 0 }]));
+
+  let earliest: string | null = null;
+  for (const t of txns) {
+    if (t.pending || (t.category !== null && NOT_SPENDING.has(t.category))) continue;
+    const bucket = totals.get(t.date.slice(0, 7));
+    if (!bucket) continue;
+    if (isEssential(t)) bucket.essentialCents += t.amountCents;
+    else bucket.discretionaryCents += t.amountCents;
+    if (earliest === null || bucket.month < earliest) earliest = bucket.month;
+  }
+  if (earliest === null) return null;
+
+  const months = window.filter((k) => k >= earliest!).map((k) => totals.get(k)!);
+  const n = months.length;
+  const sum = (f: (x: MonthSpending) => number) => months.reduce((s, x) => s + f(x), 0);
+  const average = sum((x) => x.essentialCents + x.discretionaryCents) / n;
+
+  const seasonalBills =
+    n < 12
+      ? []
+      : months
+          .map((x) => ({ month: Number(x.month.slice(5)), extraCents: Math.round(x.essentialCents + x.discretionaryCents - average) }))
+          .filter((x) => x.extraCents + average > average * SEASONAL_FACTOR)
+          .sort((a, b) => a.month - b.month);
+
+  return {
+    essentialMonthlyCents: Math.round(sum((x) => x.essentialCents) / n),
+    discretionaryMonthlyCents: Math.round(sum((x) => x.discretionaryCents) / n),
+    monthsOfData: n,
+    months,
+    seasonalBills,
+  };
+}
+
+// ─── Debts and accounts ───────────────────────────────────────────────────────
+
+/** Whether a card's last payment covered its last statement. Null when the bank didn't report enough. */
+export function cardPaidInFull(p: { lastStatementBalanceCents: number | null; lastPaymentCents: number | null }): boolean | null {
+  if (p.lastStatementBalanceCents === null) return null;
+  if (p.lastStatementBalanceCents <= 0) return true;
+  if (p.lastPaymentCents === null) return null;
+  return p.lastPaymentCents >= p.lastStatementBalanceCents;
+}
+
+export type RetirementBucket = 'traditional' | 'roth' | 'taxable' | 'hsa';
+
+const TRADITIONAL = new Set([
+  '401a', '401k', '403b', '457b', 'ira', 'sep ira', 'simple ira', 'sarsep', 'keogh', 'pension', 'profit sharing plan', 'retirement', 'thrift savings plan',
+]);
+const TAXABLE = new Set(['brokerage', 'mutual fund', 'stock plan', 'crypto exchange', 'trust']);
+
+/** Tax bucket for an account, from Plaid's subtype. Null for anything that isn't retirement or investing money. */
+export function classifyRetirement(type: string, subtype: string | null): RetirementBucket | null {
+  const s = (subtype ?? '').toLowerCase();
+  if (s === 'hsa') return 'hsa';
+  if (type !== 'investment') return null;
+  if (s.startsWith('roth')) return 'roth';
+  if (TRADITIONAL.has(s)) return 'traditional';
+  if (TAXABLE.has(s)) return 'taxable';
+  return null;
+}
+
+/** Monthly payments left through a maturity date (a payment on the maturity day's date each month). */
+export function monthsUntil(date: string | null, today: Date): number | null {
+  if (!date) return null;
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const diff = (y - today.getUTCFullYear()) * 12 + (m - 1 - today.getUTCMonth()) + (d > today.getUTCDate() ? 1 : 0);
+  return Math.max(0, diff);
+}

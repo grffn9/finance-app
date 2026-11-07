@@ -38,6 +38,8 @@ export function mapPlaidAccount(a: AccountBase): NormalizedAccount {
     currentBalanceCents: toCentsOrNull(a.balances.current),
     availableBalanceCents: toCentsOrNull(a.balances.available),
     creditLimitCents: toCentsOrNull(a.balances.limit),
+    // Newer Plaid field the pinned SDK doesn't type yet; present on some deposit accounts.
+    apyBps: percentToBps((a.balances as { apy?: number | null }).apy),
     supportsTransactions: type === 'depository' || type === 'credit' || type === 'loan',
   };
 }
@@ -52,6 +54,7 @@ export function mapPlaidTransaction(t: Transaction): NormalizedTransaction {
     description: t.name,
     merchantName: t.merchant_name ?? null,
     category: t.personal_finance_category?.primary ?? null,
+    categoryDetailed: t.personal_finance_category?.detailed ?? null,
     pending: t.pending,
   };
 }
@@ -81,6 +84,7 @@ export function mapPlaidCreditLiability(c: CreditCardLiability): NormalizedDebtP
     lastPaymentCents: toCentsOrNull(c.last_payment_amount),
     lastPaymentDate: c.last_payment_date ?? null,
     isOverdue: c.is_overdue ?? null,
+    loanDetails: null,
   };
 }
 
@@ -97,6 +101,20 @@ export function mapPlaidMortgage(m: MortgageLiability): NormalizedDebtProfile {
     lastPaymentCents: toCentsOrNull(m.last_payment_amount),
     lastPaymentDate: m.last_payment_date ?? null,
     isOverdue: m.past_due_amount ? m.past_due_amount > 0 : null,
+    loanDetails: {
+      kind: 'mortgage',
+      rateType: rateType(m.interest_rate?.type),
+      loanTerm: m.loan_term ?? null,
+      loanTypeDescription: m.loan_type_description ?? null,
+      originationDate: m.origination_date ?? null,
+      originationPrincipalCents: toCentsOrNull(m.origination_principal_amount),
+      maturityDate: m.maturity_date ?? null,
+      hasPmi: m.has_pmi ?? null,
+      hasPrepaymentPenalty: m.has_prepayment_penalty ?? null,
+      escrowBalanceCents: toCentsOrNull(m.escrow_balance),
+      currentLateFeeCents: toCentsOrNull(m.current_late_fee),
+      ytdInterestPaidCents: toCentsOrNull(m.ytd_interest_paid),
+    },
   };
 }
 
@@ -114,7 +132,28 @@ export function mapPlaidStudentLoan(s: StudentLoan): NormalizedDebtProfile | nul
     lastPaymentCents: toCentsOrNull(s.last_payment_amount),
     lastPaymentDate: s.last_payment_date ?? null,
     isOverdue: s.is_overdue ?? null,
+    loanDetails: {
+      kind: 'student',
+      loanName: s.loan_name ?? null,
+      guarantor: s.guarantor ?? null,
+      originationDate: s.origination_date ?? null,
+      originationPrincipalCents: toCentsOrNull(s.origination_principal_amount),
+      expectedPayoffDate: s.expected_payoff_date ?? null,
+      outstandingInterestCents: toCentsOrNull(s.outstanding_interest_amount),
+      ytdInterestPaidCents: toCentsOrNull(s.ytd_interest_paid),
+      loanStatusType: s.loan_status?.type ?? null,
+      loanStatusEndDate: s.loan_status?.end_date ?? null,
+      repaymentPlanType: s.repayment_plan?.type ?? null,
+      repaymentPlanDescription: s.repayment_plan?.description ?? null,
+      pslfPaymentsMade: s.pslf_status?.payments_made ?? null,
+      pslfPaymentsRemaining: s.pslf_status?.payments_remaining ?? null,
+      pslfEligibilityDate: s.pslf_status?.estimated_eligibility_date ?? null,
+    },
   };
+}
+
+function rateType(type: string | null | undefined): 'fixed' | 'variable' | null {
+  return type === 'fixed' || type === 'variable' ? type : null;
 }
 
 interface PlaidErrorBody {

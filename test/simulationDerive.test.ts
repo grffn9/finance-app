@@ -1,0 +1,174 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type DeriveTxn,
+  cardPaidInFull,
+  classifyRetirement,
+  detectIncomeStreams,
+  monthsUntil,
+  summarizeSpending,
+} from '../src/simulation/derive.js';
+
+const today = new Date('2026-11-07T12:00:00Z');
+
+let seq = 0;
+const tx = (over: Partial<DeriveTxn>): DeriveTxn => ({
+  id: `t${seq++}`,
+  accountId: 'chk',
+  amountCents: 1000,
+  date: '2026-10-01',
+  description: 'X',
+  merchantName: null,
+  category: null,
+  categoryDetailed: null,
+  pending: false,
+  ...over,
+});
+
+/** ISO dates every `days` days, going back from `last`. */
+function every(days: number, last: string, count: number): string[] {
+  const end = Date.parse(`${last}T00:00:00Z`);
+  return Array.from({ length: count }, (_, i) => new Date(end - (count - 1 - i) * days * 86_400_000).toISOString().slice(0, 10));
+}
+
+const wage = (date: string, cents: number, description = 'ACME CORP PAYROLL PPD ID: 99812') =>
+  tx({ date, amountCents: -cents, description, category: 'INCOME', categoryDetailed: 'INCOME_WAGES' });
+
+describe('detectIncomeStreams', () => {
+  it('finds a biweekly paycheck and annualizes it to a monthly figure', () => {
+    const txns = every(14, '2026-10-30', 20).map((d) => wage(d, 210_000));
+    const [stream, ...rest] = detectIncomeStreams(txns, today);
+    expect(rest).toEqual([]);
+    expect(stream).toMatchObject({
+      payer: 'ACME CORP PAYROLL PPD ID',
+      accountId: 'chk',
+      frequency: 'BIWEEKLY',
+      netPayCents: 210_000,
+      monthlyNetCents: 455_000, // 2,100 × 26 / 12
+      paychecks: 20,
+      lastDate: '2026-10-30',
+      bonuses: [],
+    });
+  });
+
+  it('tells semi-monthly pay apart from biweekly', () => {
+    const dates = ['2026-06-15', '2026-06-30', '2026-07-15', '2026-07-31', '2026-08-14', '2026-08-31', '2026-09-15', '2026-09-30'];
+    const [stream] = detectIncomeStreams(dates.map((d) => wage(d, 300_000)), today);
+    expect(stream).toMatchObject({ frequency: 'SEMI_MONTHLY', monthlyNetCents: 600_000 });
+  });
+
+  it('pulls out large irregular paychecks as bonuses, leaving regular pay untouched', () => {
+    const regular = every(14, '2026-10-30', 12).map((d) => wage(d, 200_000));
+    const bonus = wage('2026-03-13', 900_000);
+    const [stream] = detectIncomeStreams([...regular, bonus], today);
+    expect(stream).toMatchObject({ netPayCents: 200_000, paychecks: 12, bonuses: [{ date: '2026-03-13', amountCents: 900_000 }] });
+  });
+
+  it('ignores interest, transfers, pending deposits, and anything older than a year', () => {
+    const txns = [
+      ...every(14, '2026-10-30', 6).map((d) => wage(d, 100_000)),
+      ...every(30, '2026-10-28', 6).map((d) => tx({ date: d, amountCents: -312, category: 'INCOME', categoryDetailed: 'INCOME_INTEREST_EARNED', description: 'INTEREST' })),
+      ...every(14, '2026-10-29', 6).map((d) => tx({ date: d, amountCents: -50_000, category: 'TRANSFER_IN', description: 'ZELLE FROM SAM' })),
+      wage('2026-11-06', 100_000, 'ACME CORP PAYROLL'),
+      ...every(14, '2025-09-01', 6).map((d) => wage(d, 100_000, 'OLD EMPLOYER PAYROLL')),
+    ];
+    txns.at(-7)!.pending = true;
+    const streams = detectIncomeStreams(txns, today);
+    expect(streams.map((s) => s.payer)).toEqual(['ACME CORP PAYROLL PPD ID']);
+  });
+
+  it('falls back to the primary INCOME category on transactions synced before detailed categories were stored', () => {
+    const txns = every(30, '2026-10-30', 6).map((d) =>
+      tx({ date: d, amountCents: -400_000, category: 'INCOME', description: 'STATE OF OHIO DIR DEP' }),
+    );
+    expect(detectIncomeStreams(txns, today)).toMatchObject([{ frequency: 'MONTHLY', monthlyNetCents: 400_000 }]);
+  });
+
+  it('needs at least three paychecks to call something a stream', () => {
+    expect(detectIncomeStreams([wage('2026-10-02', 1), wage('2026-10-16', 1)], today)).toEqual([]);
+  });
+});
+
+describe('summarizeSpending', () => {
+  const spend = (date: string, cents: number, category: string | null, categoryDetailed: string | null = null, accountId = 'chk') =>
+    tx({ date, amountCents: cents, category, categoryDetailed, accountId });
+
+  it('averages essential and discretionary spending over the last 12 full months', () => {
+    const txns = [];
+    for (let m = 0; m < 12; m++) {
+      const month = new Date(Date.UTC(2025, 10 + m, 5)).toISOString().slice(0, 10); // Nov 2025 … Oct 2026
+      txns.push(spend(month, 150_000, 'RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_RENT'));
+      txns.push(spend(month, 60_000, 'FOOD_AND_DRINK', 'FOOD_AND_DRINK_GROCERIES', 'card'));
+      txns.push(spend(month, 20_000, 'FOOD_AND_DRINK', 'FOOD_AND_DRINK_RESTAURANT', 'card'));
+      txns.push(spend(month, 30_000, 'ENTERTAINMENT'));
+    }
+    // Not spending: card payments, transfers, loan payments, income, pending, this month, >12 months ago.
+    txns.push(spend('2026-10-20', 500_000, 'LOAN_PAYMENTS', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'));
+    txns.push(spend('2026-10-21', 100_000, 'TRANSFER_OUT'));
+    txns.push(spend('2026-10-22', -200_000, 'INCOME', 'INCOME_WAGES'));
+    txns.push({ ...spend('2026-10-23', 99_000, 'ENTERTAINMENT'), pending: true });
+    txns.push(spend('2026-11-02', 99_000, 'ENTERTAINMENT'));
+    txns.push(spend('2025-10-30', 99_000, 'ENTERTAINMENT'));
+    // A refund nets against spending.
+    txns.push(spend('2026-10-24', -12_000, 'ENTERTAINMENT', null, 'card'));
+
+    const s = summarizeSpending(txns, today);
+    expect(s).toMatchObject({ monthsOfData: 12, essentialMonthlyCents: 210_000, discretionaryMonthlyCents: 49_000 });
+    expect(s!.months).toHaveLength(12);
+    expect(s!.months.at(-1)).toEqual({ month: '2026-10', essentialCents: 210_000, discretionaryCents: 38_000 });
+  });
+
+  it('divides by the months actually covered when there is less than a year of history', () => {
+    const s = summarizeSpending([spend('2026-08-03', 90_000, 'MEDICAL'), spend('2026-10-03', 30_000, 'MEDICAL')], today);
+    expect(s).toMatchObject({ monthsOfData: 3, essentialMonthlyCents: 40_000, discretionaryMonthlyCents: 0 });
+  });
+
+  it('flags months that run well above average as seasonal bills', () => {
+    const txns = [];
+    for (let m = 0; m < 12; m++) txns.push(spend(new Date(Date.UTC(2025, 10 + m, 5)).toISOString().slice(0, 10), 100_000, 'RENT_AND_UTILITIES'));
+    txns.push(spend('2025-12-10', 120_000, 'GENERAL_MERCHANDISE')); // holidays
+    txns.push(spend('2026-04-10', 240_000, 'GENERAL_SERVICES', 'GENERAL_SERVICES_INSURANCE')); // annual premium
+    const s = summarizeSpending(txns, today)!;
+    // Average month: (1,200,000 + 120,000 + 240,000) / 12 = 130,000.
+    expect(s.seasonalBills).toEqual([
+      { month: 4, extraCents: 210_000 },
+      { month: 12, extraCents: 90_000 },
+    ]);
+  });
+
+  it('returns null with no spending history', () => {
+    expect(summarizeSpending([], today)).toBeNull();
+  });
+});
+
+describe('cardPaidInFull', () => {
+  it('is true when the last payment covered the statement, false when it did not, null when unknown', () => {
+    expect(cardPaidInFull({ lastStatementBalanceCents: 150_000, lastPaymentCents: 150_000 })).toBe(true);
+    expect(cardPaidInFull({ lastStatementBalanceCents: 0, lastPaymentCents: null })).toBe(true);
+    expect(cardPaidInFull({ lastStatementBalanceCents: 150_000, lastPaymentCents: 3_500 })).toBe(false);
+    expect(cardPaidInFull({ lastStatementBalanceCents: null, lastPaymentCents: 3_500 })).toBeNull();
+    expect(cardPaidInFull({ lastStatementBalanceCents: 150_000, lastPaymentCents: null })).toBeNull();
+  });
+});
+
+describe('classifyRetirement', () => {
+  it('sorts accounts into tax buckets by Plaid subtype', () => {
+    expect(classifyRetirement('investment', '401k')).toBe('traditional');
+    expect(classifyRetirement('investment', 'sep ira')).toBe('traditional');
+    expect(classifyRetirement('investment', 'roth 403B')).toBe('roth');
+    expect(classifyRetirement('investment', 'roth')).toBe('roth');
+    expect(classifyRetirement('investment', 'brokerage')).toBe('taxable');
+    expect(classifyRetirement('investment', 'hsa')).toBe('hsa');
+    expect(classifyRetirement('depository', 'hsa')).toBe('hsa');
+    expect(classifyRetirement('investment', '529')).toBeNull();
+    expect(classifyRetirement('depository', 'checking')).toBeNull();
+  });
+});
+
+describe('monthsUntil', () => {
+  it('counts monthly payments left through maturity, never negative', () => {
+    expect(monthsUntil('2051-06-01', today)).toBe(295);
+    expect(monthsUntil('2026-12-01', today)).toBe(1);
+    expect(monthsUntil('2020-01-01', today)).toBe(0);
+    expect(monthsUntil(null, today)).toBeNull();
+  });
+});

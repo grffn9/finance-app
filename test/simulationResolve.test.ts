@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import type { DerivedDebt, DerivedHousehold } from '../src/simulation/household.js';
+import { emptyForm, parseForm } from '../src/simulation/form.js';
+import { resolveInputs } from '../src/simulation/resolve.js';
+
+const debt = (over: Partial<DerivedDebt> = {}): DerivedDebt => ({
+  accountId: 'acc_card',
+  ownerUserId: 'u_alex',
+  name: 'Venture',
+  institutionName: 'Capital One',
+  mask: '9999',
+  type: 'credit',
+  subtype: 'credit card',
+  balanceCents: 120_000,
+  creditLimitCents: 500_000,
+  aprBps: 2499,
+  aprSource: 'provider',
+  aprs: [{ type: 'purchase_apr', bps: 2499, balanceSubjectCents: 120_000 }],
+  minimumPaymentCents: 4_000,
+  minimumPaymentSource: 'provider',
+  nextPaymentDueDate: '2026-11-20',
+  statementDay: 25,
+  dueDay: 20,
+  isOverdue: false,
+  paidInFull: false,
+  remainingTermMonths: null,
+  loanDetails: null,
+  ...over,
+});
+
+const derived = (over: Partial<DerivedHousehold> = {}): DerivedHousehold => ({
+  asOf: '2026-11-07',
+  users: [
+    { id: 'u_alex', displayName: 'Alex' },
+    { id: 'u_sam', displayName: 'Sam' },
+  ],
+  incomeStreams: [
+    {
+      key: 'chk:ACME', payer: 'ACME', accountId: 'chk', ownerUserId: 'u_alex', accountName: 'Checking', institutionName: 'Schwab',
+      frequency: 'BIWEEKLY', netPayCents: 210_000, monthlyNetCents: 455_000, paychecks: 20, lastDate: '2026-10-30',
+      bonuses: [{ date: '2026-03-13', amountCents: 900_000 }],
+    },
+  ],
+  spending: { essentialMonthlyCents: 300_000, discretionaryMonthlyCents: 100_000, monthsOfData: 12, months: [], seasonalBills: [{ month: 12, extraCents: 90_000 }] },
+  debts: [debt()],
+  assets: {
+    cashCents: 1_500_000,
+    cashAccounts: [],
+    savingsApyBps: 425,
+    buckets: { traditional: 0, roth: 0, taxable: 0, hsa: 250_000 },
+    investmentAccounts: [],
+  },
+  credit: { utilizationBps: 2400, anyOverdue: false },
+  ...over,
+});
+
+/** A form with every required manual answer filled in. */
+function completeForm() {
+  const form = emptyForm(derived());
+  for (const e of form.earners) Object.assign(e, { grossSalaryCents: 9_000_000, age: 52, retirementAge: 65 });
+  Object.assign(form.taxes, { filingStatus: 'married_joint', state: 'OH' });
+  return form;
+}
+
+describe('emptyForm', () => {
+  it('has one earner per household member and one row per debt, all blank', () => {
+    const form = emptyForm(derived());
+    expect(form.earners.map((e) => e.userId)).toEqual(['u_alex', 'u_sam']);
+    expect(form.earners[0]!.grossSalaryCents).toBeNull();
+    expect(form.debts.map((d) => d.accountId)).toEqual(['acc_card']);
+    expect(form.debts[0]!.aprBps).toBeNull();
+  });
+});
+
+describe('parseForm', () => {
+  it('accepts a blank form and rejects impossible values', () => {
+    expect(() => parseForm(emptyForm(derived()))).not.toThrow();
+    const bad = emptyForm(derived());
+    bad.earners[0]!.age = 7;
+    expect(() => parseForm(bad)).toThrow();
+  });
+});
+
+describe('resolveInputs', () => {
+  it('lists the required answers that nobody has given yet', () => {
+    const { missing } = resolveInputs(emptyForm(derived()), derived());
+    expect(missing.map((m) => m.path)).toEqual([
+      'earners.u_alex.grossSalaryCents', 'earners.u_alex.age', 'earners.u_alex.retirementAge',
+      'earners.u_sam.grossSalaryCents', 'earners.u_sam.age', 'earners.u_sam.retirementAge',
+      'taxes.filingStatus', 'taxes.state',
+    ]);
+    expect(missing[0]!.label).toBe('Alex: gross salary');
+  });
+
+  it('uses what the user typed over bank data, and bank data over defaults', () => {
+    const form = completeForm();
+    form.debts[0]!.aprBps = 1999; // override the bank's 24.99%
+    form.spending.discretionaryMonthlyCents = 80_000;
+    form.simulation.runs = 500;
+    const { inputs, missing } = resolveInputs(form, derived());
+    expect(missing).toEqual([]);
+
+    const card = inputs.debts[0]!;
+    expect(card).toMatchObject({ accountId: 'acc_card', aprBps: 1999, minimumPaymentCents: 4_000, balanceCents: 120_000, paidInFull: false });
+    expect(inputs.spending).toMatchObject({ essentialMonthlyCents: 300_000, discretionaryMonthlyCents: 80_000, cuttableBps: 5000 });
+    expect(inputs.spending.seasonalBills).toEqual([{ month: 12, amountCents: 90_000, label: 'December' }]);
+    expect(inputs.simulation).toMatchObject({ runs: 500, seed: 42 });
+    expect(inputs.assets).toMatchObject({ cashCents: 1_500_000, savingsApyBps: 425, hsaCents: 250_000 });
+  });
+
+  it('gives each earner the paychecks assigned to them, by default the account owner', () => {
+    const form = completeForm();
+    let { inputs } = resolveInputs(form, derived());
+    expect(inputs.earners[0]).toMatchObject({ userId: 'u_alex', netMonthlyPayCents: 455_000, payFrequency: 'BIWEEKLY', bonusHistory: [{ date: '2026-03-13', amountCents: 900_000 }] });
+    expect(inputs.earners[1]).toMatchObject({ userId: 'u_sam', netMonthlyPayCents: null, payFrequency: null });
+
+    // A joint account: Sam's paycheck lands in the account Alex linked.
+    form.incomeAssignments = { 'chk:ACME': 'u_sam' };
+    ({ inputs } = resolveInputs(form, derived()));
+    expect(inputs.earners[0]!.netMonthlyPayCents).toBeNull();
+    expect(inputs.earners[1]!.netMonthlyPayCents).toBe(455_000);
+  });
+
+  it('requires APR and minimum payment for a debt when the bank has neither', () => {
+    const d = derived({ debts: [debt({ aprBps: null, aprSource: null, minimumPaymentCents: null, minimumPaymentSource: null })] });
+    const form = completeForm();
+    expect(resolveInputs(form, d).missing.map((m) => m.path)).toEqual(['debts.acc_card.aprBps', 'debts.acc_card.minimumPaymentCents']);
+  });
+
+  it('flags chances and splits that do not add up to 100%', () => {
+    const form = completeForm();
+    form.earners[0]!.bonusRatings = [{ label: 'Meets', probabilityBps: 9000, multiplierBps: 10_000 }];
+    form.strategies.bonusSplit = { debtBps: 5000, emergencyBps: 5000, spendBps: 1000 };
+    form.strategies.refundSplit = { debtBps: 10_000, emergencyBps: 0, spendBps: 0 };
+    expect(resolveInputs(form, derived()).missing).toEqual([
+      { path: 'earners.u_alex.bonusRatings', label: 'Alex: bonus rating chances must add up to 100%' },
+      { path: 'strategies.bonusSplit', label: 'Bonus split must add up to 100%' },
+    ]);
+  });
+
+  it('ignores saved rows for debts and earners that no longer exist', () => {
+    const form = completeForm();
+    form.debts.push({ ...form.debts[0]!, accountId: 'acc_closed' });
+    form.earners.push({ ...form.earners[0]!, userId: 'u_gone' });
+    const { inputs } = resolveInputs(form, derived());
+    expect(inputs.debts.map((d) => d.accountId)).toEqual(['acc_card']);
+    expect(inputs.earners.map((e) => e.userId)).toEqual(['u_alex', 'u_sam']);
+  });
+});

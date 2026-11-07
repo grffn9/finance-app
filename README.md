@@ -99,6 +99,9 @@ All `/api/*` routes need `Authorization: Bearer $APP_API_KEY`.
 | `GET /api/accounts/:id/transactions?userId&from&to&limit` | Transactions for one account. |
 | `GET /api/accounts/:id/balance-history?userId` | Balance snapshots over time. |
 | `POST /api/connections/:id/sync` · `/reauth-complete` · `DELETE /api/connections/:id?userId` | Sync now, finish re-auth, revoke and delete. |
+| `GET /api/simulation` | Simulation form for the whole household: inputs derived from bank data (paychecks, spending, debt terms, balances), the saved form, assumption defaults, and required answers still `missing[]`. |
+| `PUT /api/simulation/form` | Save the form as a draft. |
+| `POST /api/simulation/runs` | Save the form and submit it. `422` with `missing[]` until required answers are filled in; otherwise `202` with a `runId`. The engine isn't built yet, so runs stop at `engine_not_implemented`. |
 | `POST /webhooks/plaid` | Verifies the `Plaid-Verification` JWT. Unsigned requests get a 401. |
 
 ---

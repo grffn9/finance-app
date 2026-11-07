@@ -4,6 +4,7 @@ export const KEYS = {
   apiKey: 'financeApp.apiKey',
   userId: 'financeApp.userId',
   plaidLink: 'financeApp.plaidLink',
+  tab: 'financeApp.tab',
 } as const;
 
 function safe(area: () => Storage) {

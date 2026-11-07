@@ -65,9 +65,9 @@ export function AccountsByBank({
             <div className="bank-head">
               <div>
                 <h3 id={nameId}>{c.institutionName}</h3>
-                <div className="muted small">
-                  <span className={`pill pill-${status.tone}`}>{status.label}</span>{' '}
-                  {c.lastSyncedAt ? `Synced ${new Date(c.lastSyncedAt).toLocaleString()}` : 'Never synced'}
+                <div className="bank-meta muted small">
+                  <span className={`pill pill-${status.tone}`}>{status.label}</span>
+                  <span>{c.lastSyncedAt ? `Synced ${new Date(c.lastSyncedAt).toLocaleString()}` : 'Never synced'}</span>
                 </div>
               </div>
               <div className="row">
@@ -114,7 +114,7 @@ export function AccountsByBank({
                       </td>
                       <td>
                         {TYPE_LABEL[a.type] ?? a.type}
-                        {a.subtype ? <span className="muted small"> · {a.subtype}</span> : null}
+                        {a.subtype && a.subtype !== TYPE_LABEL[a.type]?.toLowerCase() ? <span className="muted small"> · {a.subtype}</span> : null}
                       </td>
                       <td className="num">{formatCents(a.currentBalanceCents)}</td>
                       <td className="num">

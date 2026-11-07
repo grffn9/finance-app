@@ -9,6 +9,8 @@ const id = z.string().min(1).max(64);
 const userBody = z.object({ userId: id });
 
 export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices) {
+  registerSimulationRoutes(app, s);
+
   app.get('/api/config', async () => ({
     plaid: plaidEnabled(env) ? { environment: env.PLAID_ENV } : null,
   }));
@@ -137,6 +139,20 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
       orderBy: { capturedAt: 'asc' },
       select: { currentCents: true, availableCents: true, limitCents: true, capturedAt: true },
     });
+  });
+}
+
+// ─── Simulation (household-wide: every user's accounts) ──────────────────────
+
+export function registerSimulationRoutes(app: FastifyInstance, s: AppServices) {
+  app.get('/api/simulation', async () => s.simulation.getForm());
+
+  app.put('/api/simulation/form', async (req) => ({ form: await s.simulation.saveForm(req.body) }));
+
+  app.post('/api/simulation/runs', async (req, reply) => {
+    const result = await s.simulation.run(req.body);
+    if (!result.ok) return reply.status(422).send({ error: 'Some required answers are missing.', missing: result.missing });
+    return reply.status(202).send({ runId: result.runId, status: result.status });
   });
 }
 

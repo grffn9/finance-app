@@ -1,0 +1,168 @@
+import type { Db } from '../db.js';
+import { DEBT_ACCOUNT_TYPES, type AccountType, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
+import type { DebtService, TermSource } from '../services/debtService.js';
+import {
+  cardPaidInFull,
+  classifyRetirement,
+  detectIncomeStreams,
+  type IncomeStream,
+  monthsUntil,
+  type RetirementBucket,
+  type SpendingSummary,
+  summarizeSpending,
+} from './derive.js';
+
+/** Everything the simulation can work out from bank data for the whole household (every user). */
+export interface DerivedHousehold {
+  asOf: string;
+  users: Array<{ id: string; displayName: string }>;
+  incomeStreams: Array<IncomeStream & { ownerUserId: string; accountName: string; institutionName: string }>;
+  spending: SpendingSummary | null;
+  debts: DerivedDebt[];
+  assets: {
+    /** Checking, savings, money market and cash management. */
+    cashCents: number;
+    cashAccounts: Array<{ accountId: string; name: string; institutionName: string; balanceCents: number; apyBps: number | null }>;
+    /** Balance-weighted APY across cash accounts that report one. */
+    savingsApyBps: number | null;
+    buckets: Record<RetirementBucket, number>;
+    investmentAccounts: Array<{ accountId: string; name: string; institutionName: string; bucket: RetirementBucket; balanceCents: number }>;
+  };
+  credit: {
+    /** Total card balances over total card limits. */
+    utilizationBps: number | null;
+    anyOverdue: boolean;
+  };
+}
+
+export interface DerivedDebt {
+  accountId: string;
+  ownerUserId: string;
+  name: string;
+  institutionName: string;
+  mask: string | null;
+  type: AccountType;
+  subtype: string | null;
+  balanceCents: number;
+  creditLimitCents: number | null;
+  aprBps: number | null;
+  aprSource: TermSource;
+  aprs: NormalizedApr[];
+  minimumPaymentCents: number | null;
+  minimumPaymentSource: TermSource;
+  nextPaymentDueDate: string | null;
+  statementDay: number | null;
+  dueDay: number | null;
+  isOverdue: boolean | null;
+  /** Credit cards: whether the last statement was paid in full. */
+  paidInFull: boolean | null;
+  remainingTermMonths: number | null;
+  loanDetails: NormalizedLoanDetails | null;
+}
+
+const CASH_SUBTYPES = new Set(['checking', 'savings', 'money market', 'cash management']);
+const dayOf = (date: string | null) => (date ? Number(date.slice(8, 10)) : null);
+
+function parseJson<T>(json: string | null | undefined, fallback: T): T {
+  if (!json) return fallback;
+  try {
+    return JSON.parse(json) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Loads the household's stored bank data and derives simulation inputs from it. */
+export async function deriveHousehold(db: Db, debts: DebtService, today: Date = new Date()): Promise<DerivedHousehold> {
+  const users = await db.user.findMany({ orderBy: { createdAt: 'asc' }, select: { id: true, displayName: true } });
+  const accounts = await db.account.findMany({
+    where: { isClosed: false },
+    include: { connection: { select: { userId: true, institutionName: true } }, debtProfile: true },
+  });
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+
+  const since = new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+  const txns = await db.transaction.findMany({
+    where: { date: { gte: since }, account: { isClosed: false, type: { in: ['depository', 'credit'] } } },
+    select: {
+      id: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true,
+      category: true, categoryDetailed: true, pending: true,
+    },
+  });
+
+  const incomeStreams = detectIncomeStreams(txns, today).map((s) => {
+    const a = byId.get(s.accountId)!;
+    return { ...s, ownerUserId: a.connection.userId, accountName: a.name, institutionName: a.connection.institutionName };
+  });
+
+  // Debt terms merged the same way the dashboard shows them (manual entries win).
+  const views = (await Promise.all(users.map((u) => debts.listDebts(u.id, today)))).flat();
+  const derivedDebts: DerivedDebt[] = views.map((v) => {
+    const a = byId.get(v.accountId);
+    const p = a?.debtProfile ?? null;
+    const loanDetails = parseJson<NormalizedLoanDetails | null>(p?.loanDetailsJson, null);
+    const maturity = loanDetails?.kind === 'mortgage' ? loanDetails.maturityDate : loanDetails?.kind === 'student' ? loanDetails.expectedPayoffDate : null;
+    return {
+      accountId: v.accountId,
+      ownerUserId: a?.connection.userId ?? '',
+      name: v.name,
+      institutionName: v.institutionName,
+      mask: v.mask,
+      type: v.type,
+      subtype: a?.subtype ?? null,
+      balanceCents: Math.max(0, v.balanceOwedCents ?? 0),
+      creditLimitCents: v.creditLimitCents,
+      aprBps: v.aprBps,
+      aprSource: v.aprSource,
+      aprs: parseJson<NormalizedApr[]>(p?.aprsJson, []),
+      minimumPaymentCents: v.minimumPaymentCents,
+      minimumPaymentSource: v.minimumPaymentSource,
+      nextPaymentDueDate: v.nextPaymentDueDate,
+      statementDay: dayOf(p?.lastStatementDate ?? null),
+      dueDay: v.manualPaymentDueDay ?? dayOf(v.nextPaymentDueDate),
+      isOverdue: v.isOverdue,
+      paidInFull: v.type === 'credit' && p ? cardPaidInFull(p) : null,
+      remainingTermMonths: monthsUntil(maturity, today),
+      loanDetails,
+    };
+  });
+
+  const cashAccounts = accounts
+    .filter((a) => a.type === 'depository' && CASH_SUBTYPES.has(a.subtype ?? ''))
+    .map((a) => ({
+      accountId: a.id, name: a.name, institutionName: a.connection.institutionName, balanceCents: a.currentBalanceCents ?? 0, apyBps: a.apyBps,
+    }));
+  const withApy = cashAccounts.filter((a) => a.apyBps !== null && a.balanceCents > 0);
+  const apyWeight = withApy.reduce((s, a) => s + a.balanceCents, 0);
+
+  const investmentAccounts = accounts.flatMap((a) => {
+    const bucket = classifyRetirement(a.type, a.subtype);
+    return bucket
+      ? [{ accountId: a.id, name: a.name, institutionName: a.connection.institutionName, bucket, balanceCents: a.currentBalanceCents ?? 0 }]
+      : [];
+  });
+  const buckets: Record<RetirementBucket, number> = { traditional: 0, roth: 0, taxable: 0, hsa: 0 };
+  for (const a of investmentAccounts) buckets[a.bucket] += a.balanceCents;
+
+  const cards = derivedDebts.filter((d) => d.type === 'credit' && d.creditLimitCents);
+  const limit = cards.reduce((s, d) => s + d.creditLimitCents!, 0);
+
+  return {
+    asOf: today.toISOString().slice(0, 10),
+    users,
+    incomeStreams,
+    spending: summarizeSpending(txns, today),
+    debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type)),
+    assets: {
+      cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0),
+      cashAccounts,
+      savingsApyBps: apyWeight ? Math.round(withApy.reduce((s, a) => s + a.apyBps! * a.balanceCents, 0) / apyWeight) : null,
+      buckets,
+      investmentAccounts,
+    },
+    credit: {
+      utilizationBps: limit ? Math.round((cards.reduce((s, d) => s + d.balanceCents, 0) * 10_000) / limit) : null,
+      anyOverdue: derivedDebts.some((d) => d.isOverdue === true),
+    },
+  };
+}

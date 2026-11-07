@@ -1,9 +1,12 @@
+import type { RunAccepted, SimulationForm, SimulationView } from './simulation/types';
 import type { AppConfig, Connection, DebtsResponse, DebtTermsInput, User } from './types';
 
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Parsed JSON error body, for details beyond the message (e.g. `missing` on a 422). */
+    readonly body: unknown = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -44,7 +47,7 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
     }
     if (!res.ok) {
       const message = (data as { error?: unknown } | null)?.error;
-      throw new ApiError(res.status, typeof message === 'string' ? message : `Request failed (${res.status})`);
+      throw new ApiError(res.status, typeof message === 'string' ? message : `Request failed (${res.status})`, data);
     }
     return data as T;
   }
@@ -64,6 +67,9 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
       request<{ linkToken: string }>('POST', '/api/link/plaid/token', { userId, connectionId }),
     exchangePublicToken: (userId: string, publicToken: string) =>
       request<unknown>('POST', '/api/link/plaid/exchange', { userId, publicToken }),
+    getSimulation: () => request<SimulationView>('GET', '/api/simulation'),
+    saveSimulationForm: (form: SimulationForm) => request<{ form: SimulationForm }>('PUT', '/api/simulation/form', form),
+    runSimulation: (form: SimulationForm) => request<RunAccepted>('POST', '/api/simulation/runs', form),
     completeReauth: (connectionId: string, userId: string) =>
       request<unknown>('POST', `/api/connections/${enc(connectionId)}/reauth-complete`, { userId }),
   };
