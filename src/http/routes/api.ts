@@ -7,6 +7,24 @@ import { HttpError } from '../../services/connectionService.js';
 
 const id = z.string().min(1).max(64);
 const userBody = z.object({ userId: id });
+const cents = z.number().int().min(0).max(100_000_000_000);
+/** Blank text means "not entered". */
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .transform((s) => s || null)
+    .nullable()
+    .optional();
+/** Debt terms the user types in (ManualDebtTerms). */
+const termsFields = {
+  aprBps: z.number().int().min(0).max(10_000).nullable().optional(),
+  minimumPaymentCents: cents.nullable().optional(),
+  paymentDueDay: z.number().int().min(1).max(31).nullable().optional(),
+  paymentMatch: optionalText(80),
+  notes: optionalText(2000),
+};
 
 export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices) {
   registerSimulationRoutes(app, s);
@@ -95,18 +113,47 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
 
   app.put('/api/accounts/:accountId/debt-terms', async (req) => {
     const { accountId } = z.object({ accountId: id }).parse(req.params);
-    const body = userBody
-      .extend({
-        aprBps: z.number().int().min(0).max(10_000).nullable().optional(),
-        minimumPaymentCents: z.number().int().min(0).nullable().optional(),
-        paymentDueDay: z.number().int().min(1).max(31).nullable().optional(),
-        notes: z.string().max(2000).nullable().optional(),
-      })
-      .parse(req.body);
-    const { userId, ...terms } = body;
+    const { userId, ...terms } = userBody.extend(termsFields).parse(req.body);
     const saved = await s.debts.setManualTerms(userId, accountId, terms);
     if (!saved) throw new HttpError(404, 'Account not found');
     return saved;
+  });
+
+  // ─── Debts added by hand (no bank behind them) ─────────────────────────────
+
+  app.post('/api/users/:userId/manual-debts', async (req, reply) => {
+    const { userId } = z.object({ userId: id }).parse(req.params);
+    const body = z
+      .object({
+        name: z.string().trim().min(1).max(80),
+        type: z.enum(['loan', 'credit']),
+        subtype: z.string().trim().min(1).max(40).nullable().optional(),
+        balanceCents: cents,
+        creditLimitCents: cents.nullable().optional(),
+        ...termsFields,
+      })
+      .parse(req.body);
+    const debt = await s.debts.addManualDebt(userId, body);
+    if (!debt) throw new HttpError(404, 'User not found');
+    return reply.status(201).send(debt);
+  });
+
+  app.patch('/api/accounts/:accountId/manual-debt', async (req) => {
+    const { accountId } = z.object({ accountId: id }).parse(req.params);
+    const { userId, ...changes } = userBody
+      .extend({ name: z.string().trim().min(1).max(80).optional(), balanceCents: cents.optional(), creditLimitCents: cents.nullable().optional() })
+      .parse(req.body);
+    const debt = await s.debts.updateManualDebt(userId, accountId, changes);
+    if (!debt) throw new HttpError(404, 'Debt not found');
+    return debt;
+  });
+
+  app.delete('/api/accounts/:accountId', async (req, reply) => {
+    const { accountId } = z.object({ accountId: id }).parse(req.params);
+    const { userId } = userBody.parse(req.query);
+    // Only debts added by hand: a bank's accounts come back on the next sync, so remove the bank instead.
+    if (!(await s.debts.deleteManualDebt(userId, accountId))) throw new HttpError(404, 'Debt not found');
+    return reply.status(204).send();
   });
 
   app.get('/api/accounts/:accountId/transactions', async (req) => {

@@ -124,6 +124,8 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       companyFactors,
       jobLossProbabilityBps: pick(e.jobLossProbabilityBps, DEFAULTS.earner.jobLossProbabilityBps)!,
       jobLossMonths: pick(e.jobLossMonths, DEFAULTS.earner.jobLossMonths)!,
+      /** A job with a known end (a contract), on top of the yearly chance of losing it. */
+      jobEnd: e.jobEndMonth ? { month: e.jobEndMonth, extensionChanceBps: e.jobExtensionChanceBps ?? 0 } : null,
       unemploymentWeeklyCents: e.unemploymentWeeklyCents,
       unemploymentMaxWeeks: e.unemploymentMaxWeeks,
       severanceWeeks: e.severanceWeeks,
@@ -140,6 +142,15 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       matchOnBonus: e.matchOnBonus ?? false,
       matchTrueUp: e.matchTrueUp ?? false,
       planOffersLoans: e.planOffersLoans ?? false,
+      /** Workplace plans beyond the main one. `kind` says whether a plan has its own limit (457b) or shares the main one. */
+      additionalPlans: (e.additionalPlans ?? []).map((plan) => ({
+        label: plan.label,
+        kind: plan.kind,
+        contributionBps: plan.contributionBps,
+        traditionalShareBps: pick(plan.traditionalShareBps, DEFAULTS.earner.traditionalShareBps)!,
+        matchBps: plan.matchBps ?? 0,
+        matchCapBps: plan.matchCapBps ?? 0,
+      })),
     };
   });
 
@@ -161,6 +172,8 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       label: ('label' in b && b.label) || MONTH_NAMES[b.month - 1]!,
     })),
     plannedExpenses: s.plannedExpenses ?? [],
+    /** Monthly payments over a span of months, on top of the monthly spending above. */
+    recurringExpenses: s.recurringExpenses ?? [],
     healthcareOopMaxCents: s.healthcareOopMaxCents,
   };
 

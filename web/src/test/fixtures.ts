@@ -46,6 +46,8 @@ export const debt = (over: Partial<Debt> = {}): Debt => ({
   manualPaymentDueDay: null,
   lastStatementBalanceCents: 110000,
   isOverdue: false,
+  isManual: false,
+  paymentMatch: null,
   missing: [],
   ...over,
 });

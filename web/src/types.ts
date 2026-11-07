@@ -59,6 +59,10 @@ export interface Debt {
   manualPaymentDueDay: number | null;
   lastStatementBalanceCents: number | null;
   isOverdue: boolean | null;
+  /** Added by hand rather than reported by a bank: its balance is typed in, and it can be deleted. */
+  isManual: boolean;
+  /** Text in the bank description of payments on this debt; matching transactions aren't counted as spending. */
+  paymentMatch: string | null;
   missing: MissingTerm[];
 }
 
@@ -72,4 +76,24 @@ export interface DebtTermsInput {
   aprBps: number | null;
   minimumPaymentCents: number | null;
   paymentDueDay: number | null;
+  /** Optional so existing callers can leave it out; null clears it. */
+  paymentMatch?: string | null;
+}
+
+/** Provider "manual": the one login per user that holds debts added by hand. */
+export const MANUAL_PROVIDER = 'manual';
+
+/** A debt no bank reports, added by hand. `subtype` is the kind of debt (credit card, auto, other, …). */
+export interface ManualDebtInput extends DebtTermsInput {
+  name: string;
+  type: 'loan' | 'credit';
+  subtype: string;
+  balanceCents: number;
+  creditLimitCents?: number | null;
+}
+
+export interface ManualDebtChanges {
+  name?: string;
+  balanceCents?: number;
+  creditLimitCents?: number | null;
 }

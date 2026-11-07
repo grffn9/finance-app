@@ -1,6 +1,13 @@
 import type { Connection, Prisma } from '@prisma/client';
 import type { Db } from '../db.js';
-import type { ConnectionStatus, NormalizedAccount, NormalizedDebtProfile, ProviderName, TransactionSyncResult } from '../domain/types.js';
+import {
+  type ConnectionStatus,
+  MANUAL_PROVIDER,
+  type NormalizedAccount,
+  type NormalizedDebtProfile,
+  type ProviderName,
+  type TransactionSyncResult,
+} from '../domain/types.js';
 import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
@@ -48,7 +55,7 @@ export class SyncService {
 
   async syncAll(): Promise<SyncOutcome[]> {
     const connections = await this.db.connection.findMany({
-      where: { status: { in: ['active', 'error'] } },
+      where: { status: { in: ['active', 'error'] }, provider: { not: MANUAL_PROVIDER } },
       select: { id: true },
     });
     const results: SyncOutcome[] = [];
@@ -75,6 +82,11 @@ export class SyncService {
     if (conn.status === 'disconnected' || conn.status === 'reauth_required') {
       return { connectionId, ok: false, status: conn.status as ConnectionStatus, error: conn.statusReason ?? conn.status };
     }
+    // Debts added by hand have no bank to ask: nothing to do.
+    if (conn.provider === MANUAL_PROVIDER) {
+      return { connectionId, ok: true, status: 'active', accounts: await this.db.account.count({ where: { connectionId } }) };
+    }
+    if (!conn.accessTokenCiphertext) return this.handleFailure(conn, new Error('No access token is stored for this connection.'));
 
     const provider = this.providers.get(conn.provider as ProviderName);
     const creds = {

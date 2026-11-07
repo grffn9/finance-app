@@ -234,6 +234,24 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
                   await reload(userId!);
                 })
               }
+              onAddDebt={(debt) =>
+                run(async () => {
+                  await api.addManualDebt(userId!, debt);
+                  await reload(userId!);
+                })
+              }
+              onUpdateBalance={(d, balanceCents) =>
+                run(async () => {
+                  await api.updateManualDebt(d.accountId, userId!, { balanceCents });
+                  await reload(userId!);
+                })
+              }
+              onDelete={(d) =>
+                run(async () => {
+                  await api.deleteManualDebt(d.accountId, userId!);
+                  await reload(userId!);
+                })
+              }
             />
             <AccountsByBank
               connections={data.connections}

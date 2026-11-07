@@ -26,16 +26,17 @@ model User {
 }
 
 /// One login at one institution (a Plaid Item). Each one counts against the Plaid plan's connection limit.
+/// provider "manual" is the exception: one per user, holding the debts they added by hand. No bank, no token, never synced.
 model Connection {
   id                    String    @id @default(cuid())
   userId                String
   user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  provider              String // "plaid" (kept as a column so another aggregator can be added later)
-  externalId            String // Plaid item_id
+  provider              String // "plaid" | "manual"
+  externalId            String // Plaid item_id; "manual:<userId>" for debts added by hand
   institutionId         String?
   institutionName       String
-  /// AES-256-GCM, AAD-bound to provider+externalId. See src/lib/crypto.ts.
-  accessTokenCiphertext String
+  /// AES-256-GCM, AAD-bound to provider+externalId. See src/lib/crypto.ts. Null for "manual".
+  accessTokenCiphertext String?
   status                String    @default("active") // active | reauth_required | disconnected | error
   statusReason          String?
   /// Plaid /transactions/sync cursor.
@@ -142,6 +143,9 @@ model ManualDebtTerms {
   minimumPaymentCents Int?
   /// Day of month the payment is due (1-31); recurring, unlike a provider's concrete date.
   paymentDueDay       Int?
+  /// Text in the bank description of payments on this debt (e.g. "IRS USATAXPYMT"). Matching
+  /// transactions are debt payments, so the spending summary leaves them out.
+  paymentMatch        String?
   notes               String?
   updatedAt           DateTime @updatedAt
 }

@@ -5,6 +5,13 @@
 
 export type ProviderName = 'plaid';
 
+/**
+ * Connection.provider for debts added by hand (an IRS plan, a lender no aggregator reaches). One
+ * such connection per user; it has no bank behind it, no access token, and is never synced.
+ */
+export const MANUAL_PROVIDER = 'manual';
+export const MANUAL_INSTITUTION_NAME = 'Added by hand';
+
 export type AccountType = 'depository' | 'credit' | 'loan' | 'investment' | 'other';
 
 export type ConnectionStatus = 'active' | 'reauth_required' | 'disconnected' | 'error';

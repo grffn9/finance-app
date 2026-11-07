@@ -1,4 +1,5 @@
 import type { Db } from '../db.js';
+import { MANUAL_PROVIDER } from '../domain/types.js';
 import { buildDemoForm, buildDemoRows, DEMO_ID_PREFIX } from './build.js';
 
 export { DEMO_ID_PREFIX };
@@ -39,7 +40,11 @@ async function assertOnlyDemoData(tx: Tx) {
   if (outsiders.length) {
     throw new NotADemoDatabaseError(`it holds ${outsiders.map((u) => `"${u.displayName}"`).join(', ')}. Seed into prisma/demo.db instead.`);
   }
-  const linked = await tx.connection.findMany({ where: { NOT: { id: { startsWith: DEMO_ID_PREFIX } } }, select: { institutionName: true } });
+  // Debts added by hand through dev:demo have no bank to revoke, so they go with the demo users.
+  const linked = await tx.connection.findMany({
+    where: { NOT: { id: { startsWith: DEMO_ID_PREFIX } }, provider: { not: MANUAL_PROVIDER } },
+    select: { institutionName: true },
+  });
   if (linked.length) {
     throw new NotADemoDatabaseError(
       `the demo household has a real bank connection (${linked.map((c) => c.institutionName).join(', ')}). ` +

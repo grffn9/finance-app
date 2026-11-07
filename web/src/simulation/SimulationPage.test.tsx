@@ -139,6 +139,43 @@ describe('Simulation tab', () => {
     expect(seasonal.getByText('December: +$900.00')).toBeInTheDocument();
   });
 
+  it('records a job end date, a second workplace plan and recurring payments', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+
+    await userEvent.type(group('Sam').getByLabelText(/job ends after/i), '2028-05');
+    await userEvent.type(group('Sam').getByLabelText(/chance it.s extended/i), '30');
+
+    const plans = within(group('Alex').getByRole('group', { name: /other workplace plans/i }));
+    await userEvent.click(plans.getByRole('button', { name: /add/i }));
+    await userEvent.type(plans.getByLabelText('Plan 1'), '457(b)');
+    await userEvent.selectOptions(plans.getByLabelText('Contribution limit 1'), 'Its own (457(b))');
+    await userEvent.type(plans.getByLabelText('Your contribution (%) 1'), '5');
+
+    const recurring = group(/recurring payments/i);
+    await userEvent.click(recurring.getByRole('button', { name: /add/i }));
+    await userEvent.type(recurring.getByLabelText('What 1'), "College tuition");
+    await userEvent.type(recurring.getByLabelText('Per month ($) 1'), '900');
+    await userEvent.type(recurring.getByLabelText('First month 1'), '2028-02');
+    await userEvent.selectOptions(recurring.getByLabelText('Kind 1'), 'Essential');
+    await userEvent.click(recurring.getByRole('button', { name: /add a row/i }));
+    await userEvent.type(recurring.getByLabelText('What 2'), "Orthodontics payment plan");
+    await userEvent.type(recurring.getByLabelText('Per month ($) 2'), '250');
+    await userEvent.type(recurring.getByLabelText('First month 2'), '2026-11');
+    await userEvent.type(recurring.getByLabelText('Last month 2'), '2034-06');
+    await userEvent.selectOptions(recurring.getByLabelText('Kind 2'), 'Essential');
+
+    await fillRequired();
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    const form = sentForm(server, '/api/simulation/runs')!;
+    expect(form.earners[1]).toMatchObject({ userId: 'u_sam', jobEndMonth: '2028-05', jobExtensionChanceBps: 3000 });
+    expect(form.earners[0]!.additionalPlans).toEqual([{ label: '457(b)', kind: '457b', contributionBps: 500 }]);
+    expect(form.spending.recurringExpenses).toEqual([
+      { label: "College tuition", monthlyCents: 90_000, startMonth: '2028-02', kind: 'essential' },
+      { label: "Orthodontics payment plan", monthlyCents: 25_000, startMonth: '2026-11', endMonth: '2034-06', kind: 'essential' },
+    ]);
+  });
+
   it('lets a paycheck be assigned to a different earner', async () => {
     const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
     await userEvent.selectOptions(screen.getByLabelText(/paid to.*ACME PAYROLL/i), 'Sam');

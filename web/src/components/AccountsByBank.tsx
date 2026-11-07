@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatCents } from '../format';
-import type { Account, Connection, ConnectionStatus } from '../types';
+import { type Account, type Connection, type ConnectionStatus, MANUAL_PROVIDER } from '../types';
 
 const STATUS: Record<ConnectionStatus, { label: string; tone: 'ok' | 'warn' | 'bad' }> = {
   active: { label: 'Connected', tone: 'ok' },
@@ -46,8 +46,10 @@ export function AccountsByBank({
 
   function remove(c: Connection) {
     const ok = window.confirm(
-      `Remove ${c.institutionName}? The app will lose access to these accounts. ` +
-        'This does not free a Plaid connection slot. To fix a broken login, use Reconnect instead.',
+      c.provider === MANUAL_PROVIDER
+        ? `Remove ${c.institutionName}? This will delete every debt you added by hand here, with its balance history.`
+        : `Remove ${c.institutionName}? The app will lose access to these accounts. ` +
+            'This does not free a Plaid connection slot. To fix a broken login, use Reconnect instead.',
     );
     if (ok) void act(c, onRemove);
   }
@@ -58,7 +60,9 @@ export function AccountsByBank({
       {connections.length === 0 && <p className="card empty muted">No banks connected yet. Use “Connect a bank” to add one.</p>}
       {connections.map((c) => {
         const status = STATUS[c.status] ?? { label: c.status, tone: 'warn' as const };
-        const needsSignIn = c.status === 'reauth_required';
+        // Debts added by hand: no bank behind them, so nothing to sync or sign in to.
+        const manual = c.provider === MANUAL_PROVIDER;
+        const needsSignIn = !manual && c.status === 'reauth_required';
         const nameId = `bank-${c.id}`;
         return (
           <article key={c.id} aria-labelledby={nameId} className="card bank">
@@ -66,17 +70,27 @@ export function AccountsByBank({
               <div>
                 <h3 id={nameId}>{c.institutionName}</h3>
                 <div className="bank-meta muted small">
-                  <span className={`pill pill-${status.tone}`}>{status.label}</span>
-                  <span>{c.lastSyncedAt ? `Synced ${new Date(c.lastSyncedAt).toLocaleString()}` : 'Never synced'}</span>
+                  {manual ? (
+                    <span>No bank behind these. Update their balances in the Debts list.</span>
+                  ) : (
+                    <>
+                      <span className={`pill pill-${status.tone}`}>{status.label}</span>
+                      <span>{c.lastSyncedAt ? `Synced ${new Date(c.lastSyncedAt).toLocaleString()}` : 'Never synced'}</span>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="row">
-                <button type="button" disabled={pending.has(c.id)} onClick={() => act(c, onSync)}>
-                  {pending.has(c.id) ? 'Working…' : 'Sync now'}
-                </button>
-                <button type="button" className={needsSignIn ? 'primary' : undefined} disabled={pending.has(c.id)} onClick={() => act(c, onReconnect)}>
-                  Reconnect
-                </button>
+                {!manual && (
+                  <>
+                    <button type="button" disabled={pending.has(c.id)} onClick={() => act(c, onSync)}>
+                      {pending.has(c.id) ? 'Working…' : 'Sync now'}
+                    </button>
+                    <button type="button" className={needsSignIn ? 'primary' : undefined} disabled={pending.has(c.id)} onClick={() => act(c, onReconnect)}>
+                      Reconnect
+                    </button>
+                  </>
+                )}
                 <button type="button" className="danger" disabled={pending.has(c.id)} onClick={() => remove(c)}>
                   Remove
                 </button>
@@ -88,7 +102,7 @@ export function AccountsByBank({
                 Your bank needs you to sign in to {c.institutionName} again. Click Reconnect; it won't use a new connection slot.
               </p>
             )}
-            {!needsSignIn && c.lastSyncError && <p className="notice notice-warn small">Last sync failed: {c.lastSyncError}</p>}
+            {!needsSignIn && !manual && c.lastSyncError &&<p className="notice notice-warn small">Last sync failed: {c.lastSyncError}</p>}
 
             <div className="table-wrap">
               <table>
