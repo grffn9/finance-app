@@ -7,7 +7,9 @@ import { HttpError } from '../../services/connectionService.js';
 
 const id = z.string().min(1).max(64);
 const userBody = z.object({ userId: id });
-const cents = z.number().int().min(0).max(100_000_000_000);
+/** Money stored on Account, BalanceSnapshot and ManualDebtTerms: Prisma Int columns, which end at 2,147,483,647 (about $21.4M). */
+export const MAX_STORED_CENTS = 2_147_483_647;
+const cents = z.number().int().min(0).max(MAX_STORED_CENTS);
 /** Blank text means "not entered". */
 const optionalText = (max: number) =>
   z

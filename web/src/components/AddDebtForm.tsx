@@ -1,6 +1,6 @@
 import { type FormEvent, useId, useState } from 'react';
-import type { ManualDebtInput } from '../types';
-import { FormInput, PAYMENT_MATCH_HINT, PAYMENT_MATCH_LABEL, parseTerms, type TermField } from './EditTermsForm';
+import { MAX_STORED_CENTS, type ManualDebtInput } from '../types';
+import { FormInput, PAYMENT_MATCH_HINT, PAYMENT_MATCH_LABEL, parseTerms, type TermField, TOO_LARGE } from './EditTermsForm';
 
 /** Kinds of debt, stored as the account subtype. Only a credit card is a revolving (credit) account. */
 const KINDS = [
@@ -38,9 +38,11 @@ export function parseManualDebt(values: Record<Field, string>, kind: string): { 
   const balanceCents = parseDollars(values.balance);
   if (balanceCents === null) errors.balance = 'Enter the balance owed.';
   else if (Number.isNaN(balanceCents)) errors.balance = 'Balance must be a dollar amount.';
+  else if (balanceCents > MAX_STORED_CENTS) errors.balance = TOO_LARGE;
 
   const limit = isCard ? parseDollars(values.limit) : null;
   if (Number.isNaN(limit)) errors.limit = 'Credit limit must be a dollar amount.';
+  else if (limit !== null && limit > MAX_STORED_CENTS) errors.limit = TOO_LARGE;
 
   if (Object.keys(errors).length) return { debt: null, errors };
   return {

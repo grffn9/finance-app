@@ -289,6 +289,7 @@ function EarnerFields({
         <ListEditor<AdditionalPlan>
           name={`${p}.additionalPlans`}
           legend="Other workplace plans"
+          max={3}
           rows={e.additionalPlans}
           fallbackRows={[]}
           fallbackSource="default"
@@ -372,6 +373,7 @@ export function SpendingSection({ view, form, update }: SectionProps) {
           <ListEditor<RecurringExpense>
             name="spending.recurringExpenses"
             legend="Recurring payments"
+            max={24}
             rows={s.recurringExpenses}
             fallbackRows={[]}
             fallbackSource="default"

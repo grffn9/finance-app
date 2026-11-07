@@ -176,6 +176,21 @@ describe('Simulation tab', () => {
     ]);
   });
 
+  it('stops at three other workplace plans, the most the server accepts', async () => {
+    await openSimulation();
+    const plans = within(group('Alex').getByRole('group', { name: /other workplace plans/i }));
+    await userEvent.click(plans.getByRole('button', { name: /^add$/i }));
+    await userEvent.click(plans.getByRole('button', { name: /add a row/i }));
+    await userEvent.click(plans.getByRole('button', { name: /add a row/i }));
+
+    expect(plans.getByLabelText('Plan 3')).toBeInTheDocument();
+    expect(plans.getByRole('button', { name: /add a row/i })).toBeDisabled();
+    expect(plans.getByText(/up to 3/i)).toBeInTheDocument();
+
+    await userEvent.click(plans.getByRole('button', { name: /remove other workplace plans row 3/i }));
+    expect(plans.getByRole('button', { name: /add a row/i })).toBeEnabled();
+  });
+
   it('lets a paycheck be assigned to a different earner', async () => {
     const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
     await userEvent.selectOptions(screen.getByLabelText(/paid to.*ACME PAYROLL/i), 'Sam');

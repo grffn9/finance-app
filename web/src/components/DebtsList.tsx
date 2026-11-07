@@ -1,8 +1,8 @@
 import { type FormEvent, useId, useState } from 'react';
 import { formatApr, formatCents, formatDueDate } from '../format';
-import type { Debt, DebtTermsInput, ManualDebtInput, MissingTerm, TermSource } from '../types';
+import { type Debt, type DebtTermsInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
 import { AddDebtForm } from './AddDebtForm';
-import { EditTermsForm, FormInput } from './EditTermsForm';
+import { EditTermsForm, FormInput, TOO_LARGE } from './EditTermsForm';
 
 const MISSING_LABEL: Record<MissingTerm, string> = { apr: 'APR', minimumPayment: 'minimum payment', dueDate: 'due date' };
 
@@ -148,6 +148,10 @@ function BalanceForm({ debt, onSave, onCancel }: { debt: Debt; onSave: (cents: n
     const n = Number(clean);
     if (!clean || !Number.isFinite(n) || n < 0) {
       setError('Enter the balance owed as a dollar amount.');
+      return;
+    }
+    if (Math.round(n * 100) > MAX_STORED_CENTS) {
+      setError(TOO_LARGE);
       return;
     }
     setError(undefined);

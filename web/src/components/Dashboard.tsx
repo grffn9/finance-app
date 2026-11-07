@@ -145,6 +145,22 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
     void run(() => reload(userId));
   }, [userId, reload, run]);
 
+  /**
+   * Saves a change, then refreshes. Reports whether the save worked: a refresh that fails afterwards
+   * is shown as an error but doesn't make the form act as though the save failed, which would
+   * invite a retry that adds the same debt twice.
+   */
+  const saveThenRefresh = useCallback(
+    async (save: () => Promise<unknown>): Promise<boolean> => {
+      const saved = await run(async () => {
+        await save();
+      });
+      if (saved && userId) await run(() => reload(userId));
+      return saved;
+    },
+    [run, reload, userId],
+  );
+
   const summary = useMemo(() => (data ? summarize(data.connections, data.debts) : null), [data]);
 
   function pickTab(next: Tab) {
@@ -228,30 +244,10 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
             <SummaryCards summary={summary} />
             <DebtsList
               debts={data.debts.debts}
-              onSaveTerms={(d, terms) =>
-                run(async () => {
-                  await api.saveDebtTerms(d.accountId, userId!, terms);
-                  await reload(userId!);
-                })
-              }
-              onAddDebt={(debt) =>
-                run(async () => {
-                  await api.addManualDebt(userId!, debt);
-                  await reload(userId!);
-                })
-              }
-              onUpdateBalance={(d, balanceCents) =>
-                run(async () => {
-                  await api.updateManualDebt(d.accountId, userId!, { balanceCents });
-                  await reload(userId!);
-                })
-              }
-              onDelete={(d) =>
-                run(async () => {
-                  await api.deleteManualDebt(d.accountId, userId!);
-                  await reload(userId!);
-                })
-              }
+              onSaveTerms={(d, terms) => saveThenRefresh(() => api.saveDebtTerms(d.accountId, userId!, terms))}
+              onAddDebt={(debt) => saveThenRefresh(() => api.addManualDebt(userId!, debt))}
+              onUpdateBalance={(d, balanceCents) => saveThenRefresh(() => api.updateManualDebt(d.accountId, userId!, { balanceCents }))}
+              onDelete={(d) => saveThenRefresh(() => api.deleteManualDebt(d.accountId, userId!))}
             />
             <AccountsByBank
               connections={data.connections}

@@ -1,6 +1,9 @@
 import { type FormEvent, useId, useState } from 'react';
 import { formatApr, formatCents } from '../format';
-import type { Debt, DebtTermsInput } from '../types';
+import { type Debt, type DebtTermsInput, MAX_STORED_CENTS } from '../types';
+
+/** Error for an amount above what the server can store. */
+export const TOO_LARGE = `Must be at most ${formatCents(MAX_STORED_CENTS)}.`;
 
 export type TermField = 'apr' | 'minimum' | 'dueDay' | 'paymentMatch';
 type Errors = Partial<Record<TermField, string>>;
@@ -27,6 +30,7 @@ export function parseTerms(values: Record<TermField, string>): { terms: Required
   if (min) {
     const n = Number(min);
     if (!Number.isFinite(n) || n < 0) errors.minimum = 'Minimum payment must be a dollar amount.';
+    else if (Math.round(n * 100) > MAX_STORED_CENTS) errors.minimum = TOO_LARGE;
     else minimumPaymentCents = Math.round(n * 100);
   }
 

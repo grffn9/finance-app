@@ -80,6 +80,9 @@ export interface DebtTermsInput {
   paymentMatch?: string | null;
 }
 
+/** The largest amount in cents the server stores on an account or its terms (a 32-bit Int: about $21.4M). */
+export const MAX_STORED_CENTS = 2_147_483_647;
+
 /** Provider "manual": the one login per user that holds debts added by hand. */
 export const MANUAL_PROVIDER = 'manual';
 

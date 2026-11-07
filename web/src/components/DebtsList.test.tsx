@@ -245,3 +245,38 @@ describe('debts added by hand', () => {
     expect(server.mutations()).toEqual([expect.objectContaining({ method: 'DELETE', url: '/api/accounts/acc_irs?userId=u_alex' })]);
   });
 });
+
+describe('adding a debt when the refresh afterwards fails', () => {
+  it('closes the form once the debt is saved, reports the refresh error, and never sends it twice', async () => {
+    let added = false;
+    const server = await renderApp({
+      'POST /api/users/u_alex/manual-debts': () => {
+        added = true;
+        return reply(201, debt({ accountId: 'acc_new', name: 'Dentist plan', isManual: true }));
+      },
+      'GET /api/users/u_alex/debts': () => (added ? reply(500, { error: 'Database is busy' }) : debtsResponse([debt()])),
+    });
+
+    await userEvent.click(within(debtsSection()).getByRole('button', { name: /add a debt/i }));
+    const form = screen.getByRole('form', { name: /add a debt/i });
+    await userEvent.type(within(form).getByLabelText(/^name/i), 'Dentist plan');
+    await userEvent.type(within(form).getByLabelText(/balance owed/i), '2500');
+    await userEvent.click(within(form).getByRole('button', { name: /add debt/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Database is busy');
+    expect(screen.queryByRole('form', { name: /add a debt/i })).not.toBeInTheDocument();
+    expect(server.mutations().filter((r) => r.method === 'POST')).toHaveLength(1);
+  });
+
+  it('rejects a balance larger than the app can store, without sending it', async () => {
+    const server = await renderApp();
+    await userEvent.click(within(debtsSection()).getByRole('button', { name: /add a debt/i }));
+    const form = screen.getByRole('form', { name: /add a debt/i });
+    await userEvent.type(within(form).getByLabelText(/^name/i), 'Huge loan');
+    await userEvent.type(within(form).getByLabelText(/balance owed/i), '30,000,000');
+    await userEvent.click(within(form).getByRole('button', { name: /add debt/i }));
+
+    expect(within(form).getByText(/at most \$21,474,836\.47/i)).toBeInTheDocument();
+    expect(server.mutations()).toEqual([]);
+  });
+});

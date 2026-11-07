@@ -170,53 +170,52 @@ export class DebtService {
     return this.getDebt(userId, account.id, now);
   }
 
-  /** Renames a debt added by hand or records its new balance. Null unless it's this user's and added by hand. */
+  /**
+   * Renames a debt added by hand or records its new balance or limit. Null unless it's this user's
+   * and added by hand. The write comes first and the snapshot is read back from the written row in
+   * the same transaction, so a concurrent update can never put a stale balance into the history.
+   */
   async updateManualDebt(userId: string, accountId: string, changes: ManualDebtChanges, now: Date = new Date()): Promise<DebtView | null> {
-    const account = await this.findManual(userId, accountId);
-    if (!account) return null;
-    const balanceChanged = changes.balanceCents !== undefined && changes.balanceCents !== account.currentBalanceCents;
-    const limitChanged = changes.creditLimitCents !== undefined && changes.creditLimitCents !== account.creditLimitCents;
-    await this.db.account.update({
-      where: { id: accountId },
-      data: {
-        name: changes.name,
-        currentBalanceCents: changes.balanceCents,
-        creditLimitCents: changes.creditLimitCents,
-        ...(balanceChanged || limitChanged
-          ? {
-              balanceAsOf: now,
-              balances: {
-                create: {
-                  currentCents: changes.balanceCents ?? account.currentBalanceCents,
-                  limitCents: changes.creditLimitCents === undefined ? account.creditLimitCents : changes.creditLimitCents,
-                  capturedAt: now,
-                },
-              },
-            }
-          : {}),
-      },
+    const amountsChanged = changes.balanceCents !== undefined || changes.creditLimitCents !== undefined;
+    const found = await this.db.$transaction(async (tx) => {
+      const { count } = await tx.account.updateMany({
+        where: manualAccount(userId, accountId),
+        data: {
+          name: changes.name,
+          currentBalanceCents: changes.balanceCents,
+          creditLimitCents: changes.creditLimitCents,
+          ...(amountsChanged ? { balanceAsOf: now } : {}),
+        },
+      });
+      if (count === 0) return false;
+      if (amountsChanged) {
+        const a = await tx.account.findUniqueOrThrow({ where: { id: accountId } });
+        await tx.balanceSnapshot.create({ data: { accountId, currentCents: a.currentBalanceCents, limitCents: a.creditLimitCents, capturedAt: now } });
+      }
+      return true;
     });
-    return this.getDebt(userId, accountId, now);
+    return found ? this.getDebt(userId, accountId, now) : null;
   }
 
   /** Deletes a debt added by hand, and the "Added by hand" connection once it holds nothing. False if not found. */
-  async deleteManualDebt(userId: string, accountId: string): Promise<boolean> {
-    const account = await this.findManual(userId, accountId);
-    if (!account) return false;
-    await this.db.$transaction(async (tx) => {
-      await tx.account.delete({ where: { id: accountId } });
+  deleteManualDebt(userId: string, accountId: string): Promise<boolean> {
+    // One transaction: of two deletes at once, the second finds nothing rather than failing.
+    return this.db.$transaction(async (tx) => {
+      const account = await tx.account.findFirst({ where: manualAccount(userId, accountId), select: { connectionId: true } });
+      if (!account) return false;
+      const { count } = await tx.account.deleteMany({ where: { id: accountId } });
+      if (count === 0) return false;
       if ((await tx.account.count({ where: { connectionId: account.connectionId } })) === 0) {
-        await tx.connection.delete({ where: { id: account.connectionId } });
+        await tx.connection.deleteMany({ where: { id: account.connectionId } });
       }
+      return true;
     });
-    return true;
   }
 
   private async getDebt(userId: string, accountId: string, today: Date) {
     return (await this.listDebts(userId, today)).find((d) => d.accountId === accountId) ?? null;
   }
-
-  private findManual(userId: string, accountId: string) {
-    return this.db.account.findFirst({ where: { id: accountId, connection: { userId, provider: MANUAL_PROVIDER } } });
-  }
 }
+
+/** A debt this user added by hand. */
+const manualAccount = (userId: string, accountId: string) => ({ id: accountId, connection: { userId, provider: MANUAL_PROVIDER } });

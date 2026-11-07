@@ -134,6 +134,20 @@ describe('adding a debt by hand', () => {
     expect(Object.fromEntries(manual.map((c) => [c.userId, c.accounts.length]))).toEqual({ [alex]: 2, [sam]: 1 });
   });
 
+  it('rejects amounts the database cannot store, instead of failing while saving', async () => {
+    // Int columns stop at 2,147,483,647 cents (about $21.4M).
+    expect((await addDebt(alex, { ...irsPlan, balanceCents: 3_000_000_000 })).statusCode).toBe(400);
+    expect((await addDebt(alex, { ...irsPlan, minimumPaymentCents: 3_000_000_000 })).statusCode).toBe(400);
+    expect((await addDebt(alex, { ...irsPlan, type: 'credit', creditLimitCents: 3_000_000_000 })).statusCode).toBe(400);
+    expect((await addDebt(alex, { ...irsPlan, balanceCents: 2_147_483_647 })).statusCode).toBe(201);
+
+    const { accountId } = (await addDebt(alex, irsPlan)).json();
+    const patch = await app.inject({ method: 'PATCH', url: `/api/accounts/${accountId}/manual-debt`, headers: auth, payload: { userId: alex, balanceCents: 3_000_000_000 } });
+    expect(patch.statusCode).toBe(400);
+    const terms = await app.inject({ method: 'PUT', url: `/api/accounts/${linkedCard}/debt-terms`, headers: auth, payload: { userId: alex, minimumPaymentCents: 3_000_000_000 } });
+    expect(terms.statusCode).toBe(400);
+  });
+
   it('rejects bad input and unknown people', async () => {
     expect((await addDebt(alex, { ...irsPlan, balanceCents: -5 })).statusCode).toBe(400);
     expect((await addDebt(alex, { ...irsPlan, type: 'depository' })).statusCode).toBe(400);
@@ -156,6 +170,31 @@ describe('changing and removing a debt added by hand', () => {
 
     const history = (await app.inject({ method: 'GET', url: `/api/accounts/${accountId}/balance-history?userId=${alex}`, headers: auth })).json();
     expect(history.map((h: { currentCents: number }) => h.currentCents)).toEqual([1_500_000, 1_400_000]);
+  });
+
+  it('records the balance as it stands after a credit-limit change, even when another update lands at the same time', async () => {
+    const { accountId } = (await addDebt(alex, { name: 'Store card', type: 'credit', balanceCents: 100_000, creditLimitCents: 500_000 })).json();
+
+    const [byBalance, byLimit] = await Promise.all([
+      patch(accountId, { userId: alex, balanceCents: 90_000 }),
+      patch(accountId, { userId: alex, creditLimitCents: 600_000 }),
+    ]);
+    expect([byBalance.statusCode, byLimit.statusCode]).toEqual([200, 200]);
+
+    // Every snapshot shows a balance the account really had, and the newest one shows where it ended up.
+    const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+    expect(account).toMatchObject({ currentBalanceCents: 90_000, creditLimitCents: 600_000 });
+    const history = await db.balanceSnapshot.findMany({ where: { accountId }, orderBy: [{ capturedAt: 'asc' }, { id: 'asc' }] });
+    expect(history.map((h) => h.currentCents).every((c) => c === 100_000 || c === 90_000)).toBe(true);
+    expect(history.some((h) => h.currentCents === 90_000 && h.limitCents === 600_000)).toBe(true);
+  });
+
+  it('deletes a debt once when two deletes arrive together, and reports the second as not found', async () => {
+    const { accountId } = (await addDebt(alex, irsPlan)).json();
+    const del = () => app.inject({ method: 'DELETE', url: `/api/accounts/${accountId}?userId=${alex}`, headers: auth });
+    const codes = (await Promise.all([del(), del()])).map((r) => r.statusCode).sort();
+    expect(codes).toEqual([204, 404]);
+    expect(await db.connection.count({ where: { provider: 'manual' } })).toBe(0);
   });
 
   it("won't change a debt that comes from a bank, or someone else's", async () => {
