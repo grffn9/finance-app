@@ -12,6 +12,8 @@
     "start": "tsx src/server.ts",
     "sync": "tsx src/jobs/syncAll.ts",
     "user:create": "tsx src/jobs/createUser.ts",
+    "demo:seed": "tsx src/jobs/seedDemo.ts",
+    "dev:demo": "tsx watch src/demo/server.ts",
     "keys:generate": "tsx src/jobs/generateKeys.ts",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
