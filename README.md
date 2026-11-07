@@ -83,6 +83,9 @@ Restart the server after changing it, and register the same URI in the Plaid das
 
 Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts` (pure helpers), `plaid.ts` (Link wrapper), `components/`. Tests sit next to the code and run with `npm test`, in a simulated browser with a fake API and a fake Plaid.
 
+### Demo household
+`npm run demo:seed` fills a separate `prisma/demo.db` with a detailed made-up household: 2 earners, 21 debts, 13 months of transactions and a filled-in simulation form. `npm run dev:demo` runs the app on it. Add `-- --blank-form` to seed the bank data only. Your real `dev.db` is never touched. See [docs/demo-household.md](docs/demo-household.md).
+
 Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of every connection, suitable for Task Scheduler), `npm run db:studio` (browse the database).
 
 ## API
