@@ -20,6 +20,12 @@ export interface Split {
   emergencyBps: number;
   spendBps: number;
 }
+/** A split as typed: blank parts fall back (bonus → defaults, refund → the bonus split). */
+export interface SplitForm {
+  debtBps: number | null;
+  emergencyBps: number | null;
+  spendBps: number | null;
+}
 
 export interface EarnerForm {
   userId: string;
@@ -179,9 +185,9 @@ export interface SimulationForm {
     emergencyFundMonths: number | null;
     investSpreadThresholdAprBps: number | null;
     bonusRule: 'same' | 'split' | null;
-    bonusSplit: Split | null;
+    bonusSplit: SplitForm | null;
     refundRule: 'same_as_bonus' | 'split' | null;
-    refundSplit: Split | null;
+    refundSplit: SplitForm | null;
     refinance: 'never' | 'when_worth_it' | null;
     refinanceMinSavingsCents: number | null;
     preBorrowingMonths: number | null;

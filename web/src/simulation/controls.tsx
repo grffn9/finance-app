@@ -1,5 +1,5 @@
 import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useId, useState } from 'react';
-import { display, type Kind, parseInput, type Range, toText } from './fields';
+import { display, inputModeFor, type Kind, parseInput, type Range, toText } from './fields';
 
 /**
  * Form controls for the simulation form. Each input keeps its own text, parses it on every change,
@@ -78,7 +78,7 @@ export function TextField<T>({ name, label, hideLabel, kind, value, onChange, fa
       <input
         id={id}
         value={text}
-        inputMode={kind === 'text' || kind === 'state' ? 'text' : 'decimal'}
+        inputMode={inputModeFor(kind)}
         placeholder={fallbackText(fb) ?? (required || needed ? 'Required' : '')}
         aria-invalid={shown ? true : undefined}
         aria-describedby={shown ? `${id}-err` : hint ? `${id}-hint` : undefined}

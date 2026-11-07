@@ -148,6 +148,43 @@ describe('Simulation tab', () => {
   });
 });
 
+describe('form details', () => {
+  it('offers a keyboard with a minus sign and hyphen where answers need one', async () => {
+    await openSimulation();
+    const venture = group(/Venture ••9999/);
+    expect(venture.getByLabelText(/promo ends/i)).toHaveAttribute('inputmode', 'text');
+    expect(screen.getByLabelText(/expected return/i)).toHaveAttribute('inputmode', 'text');
+    expect(group('Alex').getByLabelText(/paid in months/i)).toHaveAttribute('inputmode', 'text');
+    expect(venture.getByLabelText(/^apr/i)).toHaveAttribute('inputmode', 'decimal');
+    expect(group('Alex').getByLabelText(/^age$/i)).toHaveAttribute('inputmode', 'numeric');
+  });
+
+  it('highlights an out-of-range percentage instead of sending it', async () => {
+    const server = await openSimulation();
+    await userEvent.type(group('Alex').getByLabelText(/chance of job loss/i), '101');
+    expect(group('Alex').getByText('Must be between 0% and 100%.')).toBeInTheDocument();
+    await userEvent.type(group(/Venture ••9999/).getByLabelText(/^apr/i), '150');
+    expect(group(/Venture ••9999/).queryByText(/must be between/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(server.mutations()).toEqual([]);
+  });
+
+  it('sends only the split parts that were typed, so what you see is what is sent', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    await userEvent.type(screen.getByLabelText(/refund split: debt/i), '60');
+    await userEvent.type(screen.getByLabelText(/bonus split: debt/i), '60');
+    await userEvent.type(screen.getByLabelText(/bonus split: spend/i), '10');
+    // The untouched refund cells now show the bonus split's values as their fallback.
+    expect(screen.getByLabelText(/refund split: emergency/i)).toHaveAttribute('placeholder', 'Default: 30%');
+    expect(screen.getByLabelText(/refund split: spend/i)).toHaveAttribute('placeholder', 'Default: 10%');
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    const { strategies } = sentForm(server, '/api/simulation/runs')!;
+    expect(strategies.bonusSplit).toEqual({ debtBps: 6000, emergencyBps: null, spendBps: 1000 });
+    expect(strategies.refundSplit).toEqual({ debtBps: 6000, emergencyBps: null, spendBps: null });
+  });
+});
+
 describe('tab memory', () => {
   it('reopens on the Simulation tab', async () => {
     localStorage.setItem('financeApp.apiKey', 'good-key');

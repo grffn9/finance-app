@@ -171,8 +171,11 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     const p = `debts.${d.accountId}`;
     const label = debtLabel(d);
     const isCard = d.type === 'credit';
+    // Bank details are optional: the form shows these fields by subtype too, and typed answers must survive.
     const mortgage = d.loanDetails?.kind === 'mortgage' ? d.loanDetails : null;
     const student = d.loanDetails?.kind === 'student' ? d.loanDetails : null;
+    const isStudent = student !== null || d.subtype === 'student';
+    const isMortgage = mortgage !== null || d.subtype === 'mortgage';
     return {
       accountId: d.accountId,
       name: d.name,
@@ -206,23 +209,23 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       collateralDepreciationBps: f.collateralDepreciationBps,
       prepaymentPenalty: pick(f.prepaymentPenalty, mortgage?.hasPrepaymentPenalty) ?? false,
       taxDeductible: pick(f.taxDeductible, DEDUCTIBLE_SUBTYPES.has(d.subtype ?? ''))!,
-      student: student
+      student: isStudent
         ? {
             federal: f.studentLoanType ? f.studentLoanType === 'federal' : isFederalStudentLoan(d),
-            repaymentPlan: pick(f.repaymentPlan, student.repaymentPlanDescription, student.repaymentPlanType),
-            loanStatus: student.loanStatusType,
-            pslfPaymentsMade: pick(f.pslfPaymentsMade, student.pslfPaymentsMade),
-            pslfPaymentsRemaining: student.pslfPaymentsRemaining,
+            repaymentPlan: pick(f.repaymentPlan, student?.repaymentPlanDescription, student?.repaymentPlanType),
+            loanStatus: student?.loanStatusType ?? null,
+            pslfPaymentsMade: pick(f.pslfPaymentsMade, student?.pslfPaymentsMade),
+            pslfPaymentsRemaining: student?.pslfPaymentsRemaining ?? null,
           }
         : null,
-      mortgage: mortgage
+      mortgage: isMortgage
         ? {
             homeValueCents: f.homeValueCents,
-            hasPmi: mortgage.hasPmi,
+            hasPmi: mortgage?.hasPmi ?? null,
             pmiMonthlyCents: f.pmiMonthlyCents,
-            pmiDropLtvBps: pick(f.pmiDropLtvBps, mortgage.hasPmi ? 8000 : null),
+            pmiDropLtvBps: pick(f.pmiDropLtvBps, mortgage?.hasPmi || f.pmiMonthlyCents ? 8000 : null),
             escrowMonthlyCents: f.escrowMonthlyCents,
-            escrowBalanceCents: mortgage.escrowBalanceCents,
+            escrowBalanceCents: mortgage?.escrowBalanceCents ?? null,
           }
         : null,
     };
@@ -285,8 +288,14 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
 
   const g = form.strategies;
   const S = DEFAULTS.strategies;
-  const bonusSplit = pick(g.bonusSplit, S.bonusSplit)!;
-  const refundSplit = pick(g.refundSplit, bonusSplit)!;
+  // Each blank part of a split falls back on its own: bonus → defaults, refund → resolved bonus split.
+  const fillSplit = (typed: typeof g.bonusSplit, base: typeof S.bonusSplit) => ({
+    debtBps: typed?.debtBps ?? base.debtBps,
+    emergencyBps: typed?.emergencyBps ?? base.emergencyBps,
+    spendBps: typed?.spendBps ?? base.spendBps,
+  });
+  const bonusSplit = fillSplit(g.bonusSplit, S.bonusSplit);
+  const refundSplit = fillSplit(g.refundSplit, bonusSplit);
   for (const [key, sp] of [['bonusSplit', bonusSplit], ['refundSplit', refundSplit]] as const) {
     if (sp.debtBps + sp.emergencyBps + sp.spendBps !== 10_000) {
       missing.push({ path: `strategies.${key}`, label: `${key === 'bonusSplit' ? 'Bonus' : 'Tax refund'} split must add up to 100%` });

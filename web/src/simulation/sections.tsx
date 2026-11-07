@@ -66,7 +66,7 @@ const GOAL_LABELS: Record<Goal, string> = {
 const outcomeColumns = [
   { key: 'label', label: 'Name', kind: 'text' },
   { key: 'probabilityBps', label: 'Chance (%)', kind: 'percent' },
-  { key: 'multiplierBps', label: 'Payout (% of target)', kind: 'percent' },
+  { key: 'multiplierBps', label: 'Payout (% of target)', kind: 'rate' },
 ] as const;
 const describeOutcome = (o: Outcome) => `${o.label} · ${formatPercent(o.probabilityBps)} chance · pays ${formatPercent(o.multiplierBps)}`;
 const newOutcome = () => ({ label: null, probabilityBps: null, multiplierBps: null }) as unknown as Outcome;
@@ -268,7 +268,7 @@ function EarnerFields({
       <Subgroup title="Workplace retirement plan">
         <TextField {...field('contributionBps')} label="Your contribution (% of pay)" kind="percent" />
         <TextField {...field('traditionalShareBps')} label="Pre-tax share (%)" kind="percent" fallback={fallback('default', 'percent', d.traditionalShareBps)} hint="The rest goes to Roth." />
-        <TextField {...field('matchBps')} label="Employer match (% of yours)" kind="percent" />
+        <TextField {...field('matchBps')} label="Employer match (% of yours)" kind="rate" />
         <TextField {...field('matchCapBps')} label="Match up to (% of pay)" kind="percent" />
         <TextField {...field('vestingYears')} label="Years until match vests" kind="int" range={{ min: 0, max: 10 }} />
         <BoolField {...field('matchOnBonus')} label="Bonus is matched" />
@@ -396,13 +396,13 @@ function DebtFields({ debt: d, form: f, view, set }: { debt: DerivedDebt; form: 
   return (
     <Group legend={legend} note={facts.join(' · ')}>
       <Subgroup title="Terms">
-        <TextField {...field('aprBps')} label="APR (%)" kind="percent" fallback={bank('percent', d.aprBps, d.aprSource)} needed />
+        <TextField {...field('aprBps')} label="APR (%)" kind="rate" fallback={bank('rate', d.aprBps, d.aprSource)} needed />
         <TextField {...field('minimumPaymentCents')} label="Minimum payment ($)" kind="money" fallback={bank('money', d.minimumPaymentCents, d.minimumPaymentSource)} needed />
         <TextField {...field('dueDay')} label="Due day of month" kind="int" range={{ min: 1, max: 31 }} fallback={bank('int', d.dueDay)} />
         {isCard && <TextField {...field('statementDay')} label="Statement day of month" kind="int" range={{ min: 1, max: 31 }} fallback={bank('int', d.statementDay)} />}
         {!isCard && <TextField {...field('remainingTermMonths')} label="Payments left (months)" kind="int" range={{ min: 0, max: 600 }} fallback={bank('int', d.remainingTermMonths)} />}
         <TextField {...field('lateFeeCents')} label="Late fee ($)" kind="money" />
-        <TextField {...field('penaltyAprBps')} label="Penalty APR (%)" kind="percent" />
+        <TextField {...field('penaltyAprBps')} label="Penalty APR (%)" kind="rate" />
       </Subgroup>
 
       {isCard && (
@@ -420,7 +420,7 @@ function DebtFields({ debt: d, form: f, view, set }: { debt: DerivedDebt; form: 
           />
           <TextField {...field('minimumPercentBps')} label="Minimum: % of balance" kind="percent" fallback={fallback('default', 'percent', cm.percentBps)} />
           <TextField {...field('minimumFloorCents')} label="Minimum: at least ($)" kind="money" fallback={fallback('default', 'money', cm.floorCents)} />
-          <TextField {...field('promoAprBps')} label="Promo APR (%)" kind="percent" />
+          <TextField {...field('promoAprBps')} label="Promo APR (%)" kind="rate" />
           <TextField {...field('promoEndDate')} label="Promo ends" kind="date" hint="YYYY-MM-DD" />
           <BoolField {...field('deferredInterest')} label="Deferred interest" />
         </Subgroup>
@@ -438,10 +438,10 @@ function DebtFields({ debt: d, form: f, view, set }: { debt: DerivedDebt; form: 
             ]}
             fallback={mortgage?.rateType === 'fixed' ? { source: 'bank', text: 'Fixed rate' } : undefined}
           />
-          <TextField {...field('variableMarginBps')} label="Margin over index (%)" kind="percent" />
+          <TextField {...field('variableMarginBps')} label="Margin over index (%)" kind="rate" />
           <BoolField {...field('secured')} label="Secured by collateral" />
           <TextField {...field('collateralValueCents')} label={isMortgage ? 'Other collateral value ($)' : 'Collateral value ($)'} kind="money" />
-          <TextField {...field('collateralDepreciationBps')} label="Collateral value change / year (%)" kind="percent" />
+          <TextField {...field('collateralDepreciationBps')} label="Collateral depreciation per year (%)" kind="percent" />
           <BoolField {...field('prepaymentPenalty')} label="Prepayment penalty" fallback={yesNo(mortgage?.hasPrepaymentPenalty)} />
           <BoolField {...field('taxDeductible')} label="Interest is tax-deductible" />
         </Subgroup>
@@ -654,7 +654,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
             columns={[
               { key: 'loanType', label: 'Loan type', options: LOAN_TYPES },
               { key: 'band', label: 'Score band', options: SCORE_BANDS },
-              { key: 'aprBps', label: 'APR (%)', kind: 'percent' },
+              { key: 'aprBps', label: 'APR (%)', kind: 'rate' },
             ]}
             newRow={() => ({ loanType: null, band: null, aprBps: null }) as unknown as RateRow}
             onChange={set('rateTable')}
@@ -671,7 +671,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
               { key: 'label', label: 'Offer', kind: 'text' },
               { key: 'minScore', label: 'Score needed', kind: 'int', range: { min: 300, max: 850 } },
               { key: 'feeBps', label: 'Fee (%)', kind: 'percent' },
-              { key: 'aprBps', label: 'New APR (%)', kind: 'percent' },
+              { key: 'aprBps', label: 'New APR (%)', kind: 'rate' },
               { key: 'termMonths', label: 'Term (months)', kind: 'int', range: { min: 1, max: 480 } },
             ]}
             newRow={() => ({ label: null, minScore: null, feeBps: null, aprBps: null, termMonths: null }) as unknown as RefinanceOffer}
@@ -688,7 +688,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
 export function SettingsSection({ view, form, update }: SectionProps) {
   const d = view.defaults.simulation;
   const m = form.simulation;
-  const field = <K extends Exclude<keyof SimulationForm['simulation'], 'goalWeights'>>(key: K, label: string, kind: 'percent' | 'signedPercent' | 'int', range?: { min: number; max: number }) => (
+  const field = <K extends Exclude<keyof SimulationForm['simulation'], 'goalWeights'>>(key: K, label: string, kind: 'percent' | 'signedPercent' | 'rate' | 'int', range?: { min: number; max: number }) => (
     <TextField
       name={`simulation.${key}`}
       label={label}
@@ -710,7 +710,7 @@ export function SettingsSection({ view, form, update }: SectionProps) {
           {field('returnSdBps', 'Return volatility (%)', 'percent')}
           {field('feesBps', 'Investment fees per year (%)', 'percent')}
           {field('inflationBps', 'Inflation (%)', 'percent')}
-          {field('shortfallAprBps', 'Borrowing rate if cash runs out (%)', 'percent')}
+          {field('shortfallAprBps', 'Borrowing rate if cash runs out (%)', 'rate')}
         </Subgroup>
         <Subgroup title="How bad news clusters">
           {field('correlationMarketLayoffBps', 'Market drop ↔ layoff (%)', 'signedPercent')}
@@ -758,6 +758,13 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
     onChange: (v: SimulationForm['strategies'][K] | null) => update((f) => void (f.strategies[key] = v as SimulationForm['strategies'][K])),
   });
 
+  /** The bonus split as it will resolve: typed parts, defaults for the rest. The refund split falls back to it. */
+  const bonusResolved: Split = {
+    debtBps: g.bonusSplit?.debtBps ?? d.bonusSplit.debtBps,
+    emergencyBps: g.bonusSplit?.emergencyBps ?? d.bonusSplit.emergencyBps,
+    spendBps: g.bonusSplit?.spendBps ?? d.bonusSplit.spendBps,
+  };
+
   const splitFields = (key: 'bonusSplit' | 'refundSplit', title: string, base: Split) =>
     (['debtBps', 'emergencyBps', 'spendBps'] as const).map((part) => (
       <TextField
@@ -769,8 +776,8 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
         fallback={fallback('default', 'percent', base[part])}
         onChange={(v) =>
           update((f) => {
-            const current = f.strategies[key] ?? { ...base };
-            f.strategies[key] = { ...current, [part]: (v as number | null) ?? base[part] };
+            const next = { debtBps: null, emergencyBps: null, spendBps: null, ...f.strategies[key], [part]: v as number | null };
+            f.strategies[key] = next.debtBps === null && next.emergencyBps === null && next.spendBps === null ? null : next;
           })
         }
       />
@@ -784,7 +791,7 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
       <Group legend="Strategy settings">
         <Subgroup title="Monthly leftover">
           <TextField {...field('emergencyFundMonths')} label="Emergency fund (months of essentials)" kind="int" range={{ min: 0, max: 24 }} fallback={fallback('default', 'int', d.emergencyFundMonths)} />
-          <TextField {...field('investSpreadThresholdAprBps')} label="Invest instead below APR (%)" kind="percent" fallback={fallback('default', 'percent', d.investSpreadThresholdAprBps)} />
+          <TextField {...field('investSpreadThresholdAprBps')} label="Invest instead below APR (%)" kind="rate" fallback={fallback('default', 'rate', d.investSpreadThresholdAprBps)} />
         </Subgroup>
         <Subgroup title="Bonus">
           <ChoiceField
@@ -808,7 +815,7 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
             ]}
             fallback={{ source: 'default', text: 'Same as bonus' }}
           />
-          {splitFields('refundSplit', 'Refund split', g.bonusSplit ?? d.bonusSplit)}
+          {splitFields('refundSplit', 'Refund split', bonusResolved)}
         </Subgroup>
         <Subgroup title="Refinancing and new loans">
           <ChoiceField

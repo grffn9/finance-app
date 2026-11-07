@@ -20,7 +20,14 @@ const bigPct = z.number().int().min(0).max(100_000);
 const signedPct = z.number().int().min(-10_000).max(10_000);
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+/** A real calendar date: 2027-02-30 and 2027-99-99 are rejected, not rolled over. */
+const date = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, 'Not a real date');
 const n = <T extends z.ZodType>(t: T) => t.nullable().default(null);
 const list = <T extends z.ZodType>(t: T, max = 24) => z.array(t).max(max).nullable().default(null);
 
@@ -32,7 +39,8 @@ export const GOALS = ['interest', 'debtFree', 'motivation', 'safety', 'retiremen
 
 /** A random outcome: bonus rating or company-performance level. */
 const outcome = z.object({ label, probabilityBps: pct, multiplierBps: bigPct });
-const split = z.object({ debtBps: pct, emergencyBps: pct, spendBps: pct });
+/** Blank parts fall back: a bonus split to the defaults, a refund split to the bonus split. */
+const split = z.object({ debtBps: n(pct), emergencyBps: n(pct), spendBps: n(pct) });
 
 const earnerSchema = z.object({
   userId: id,

@@ -507,9 +507,11 @@ pre {
 .bank + .bank {
   margin-top: 12px;
 }
-/* Same column widths in every bank's table, so they line up down the page. */
+/* Same column widths in every bank's table, so they line up down the page. The minimum width
+   makes narrow screens scroll the table (.table-wrap) rather than clip balances in their cells. */
 .bank table {
   table-layout: fixed;
+  min-width: 560px;
 }
 .bank th:nth-child(1) {
   width: 34%;

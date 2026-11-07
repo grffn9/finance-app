@@ -53,7 +53,7 @@ beforeEach(async () => {
         create: {
           aprBps: 2499, aprsJson: JSON.stringify([{ type: 'purchase_apr', bps: 2499, balanceSubjectCents: 120_000 }]),
           minimumPaymentCents: 4_000, nextPaymentDueDate: '2026-11-20', lastStatementBalanceCents: 110_000,
-          lastStatementDate: '2026-10-25', lastPaymentCents: 4_000,
+          lastStatementDate: '2026-10-25', lastPaymentCents: 4_000, lastPaymentDate: '2026-11-01',
         },
       },
     },

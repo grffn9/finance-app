@@ -73,6 +73,17 @@ describe('emptyForm', () => {
 });
 
 describe('parseForm', () => {
+  it('rejects dates that are not on the calendar', () => {
+    for (const bad of ['2027-02-30', '2027-99-99', '2026-13-01']) {
+      const form = emptyForm(derived());
+      form.debts[0]!.promoEndDate = bad;
+      expect(() => parseForm(form), bad).toThrow();
+    }
+    const ok = emptyForm(derived());
+    ok.debts[0]!.promoEndDate = '2028-02-29';
+    expect(() => parseForm(ok)).not.toThrow();
+  });
+
   it('accepts a blank form and rejects impossible values', () => {
     expect(() => parseForm(emptyForm(derived()))).not.toThrow();
     const bad = emptyForm(derived());
@@ -125,6 +136,38 @@ describe('resolveInputs', () => {
     const d = derived({ debts: [debt({ aprBps: null, aprSource: null, minimumPaymentCents: null, minimumPaymentSource: null })] });
     const form = completeForm();
     expect(resolveInputs(form, d).missing.map((m) => m.path)).toEqual(['debts.acc_card.aprBps', 'debts.acc_card.minimumPaymentCents']);
+  });
+
+  it('keeps student-loan and mortgage answers when the bank sent no loan details', () => {
+    const d = derived({
+      debts: [
+        debt({ accountId: 'acc_loan', type: 'loan', subtype: 'student', mask: null, name: 'Loan', loanDetails: null }),
+        debt({ accountId: 'acc_mtg', type: 'loan', subtype: 'mortgage', mask: null, name: 'Mortgage', loanDetails: null }),
+      ],
+    });
+    const form = completeForm();
+    form.debts = emptyForm(d).debts;
+    Object.assign(form.debts[0]!, { studentLoanType: 'federal', repaymentPlan: 'IBR', pslfPaymentsMade: 40 });
+    Object.assign(form.debts[1]!, { homeValueCents: 50_000_000, pmiMonthlyCents: 12_000, escrowMonthlyCents: 45_000 });
+    const { inputs } = resolveInputs(form, d);
+    expect(inputs.debts[0]!.student).toMatchObject({ federal: true, repaymentPlan: 'IBR', pslfPaymentsMade: 40 });
+    expect(inputs.debts[1]!.mortgage).toMatchObject({ homeValueCents: 50_000_000, pmiMonthlyCents: 12_000, escrowMonthlyCents: 45_000, hasPmi: null });
+  });
+
+  it('fills blank split parts: bonus from defaults, refund from the bonus split', () => {
+    const form = completeForm();
+    form.strategies.bonusSplit = { debtBps: 6000, emergencyBps: 3000, spendBps: 1000 };
+    form.strategies.refundSplit = { debtBps: 6000, emergencyBps: null, spendBps: null };
+    let { inputs, missing } = resolveInputs(form, derived());
+    expect(missing).toEqual([]);
+    expect(inputs.strategies.refundSplit).toEqual({ debtBps: 6000, emergencyBps: 3000, spendBps: 1000 });
+
+    form.strategies.bonusSplit = { debtBps: 7000, emergencyBps: null, spendBps: null };
+    form.strategies.refundSplit = null;
+    ({ inputs, missing } = resolveInputs(form, derived()));
+    // 70 + default 30 + default 20 doesn't add up, and the refund split follows the bonus split.
+    expect(inputs.strategies.bonusSplit).toEqual({ debtBps: 7000, emergencyBps: 3000, spendBps: 2000 });
+    expect(missing.map((m) => m.path)).toEqual(['strategies.bonusSplit', 'strategies.refundSplit']);
   });
 
   it('flags chances and splits that do not add up to 100%', () => {

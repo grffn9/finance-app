@@ -141,12 +141,16 @@ export interface MonthSpending {
 }
 
 export interface SpendingSummary {
+  /** A typical month, with seasonal spikes taken out (they're in `seasonalBills`). */
   essentialMonthlyCents: number;
   discretionaryMonthlyCents: number;
   /** Full months the averages cover (at most 12). */
   monthsOfData: number;
   months: MonthSpending[];
-  /** Calendar months (1–12) that run well above the average month, and by how much. Needs a full year. */
+  /**
+   * Calendar months (1–12) that run well above average, and how much they cost on top of a
+   * typical month. Needs a full year. Baseline × 12 + these extras = the year's spending.
+   */
   seasonalBills: Array<{ month: number; extraCents: number }>;
 }
 
@@ -178,33 +182,46 @@ export function summarizeSpending(txns: DeriveTxn[], today: Date): SpendingSumma
 
   const months = window.filter((k) => k >= earliest!).map((k) => totals.get(k)!);
   const n = months.length;
-  const sum = (f: (x: MonthSpending) => number) => months.reduce((s, x) => s + f(x), 0);
-  const average = sum((x) => x.essentialCents + x.discretionaryCents) / n;
+  const total = (x: MonthSpending) => x.essentialCents + x.discretionaryCents;
+  const average = months.reduce((s, x) => s + total(x), 0) / n;
 
-  const seasonalBills =
-    n < 12
-      ? []
-      : months
-          .map((x) => ({ month: Number(x.month.slice(5)), extraCents: Math.round(x.essentialCents + x.discretionaryCents - average) }))
-          .filter((x) => x.extraCents + average > average * SEASONAL_FACTOR)
-          .sort((a, b) => a.month - b.month);
+  // Spikes only make sense against a full year. The baseline is the typical (non-spike) month, and
+  // each spike month's excess over it becomes a seasonal bill, so nothing is counted twice.
+  const spike = (x: MonthSpending) => n >= 12 && total(x) > average * SEASONAL_FACTOR;
+  const typical = months.filter((x) => !spike(x));
+  const mean = (f: (x: MonthSpending) => number) => typical.reduce((s, x) => s + f(x), 0) / typical.length;
+  const essential = mean((x) => x.essentialCents);
+  const discretionary = mean((x) => x.discretionaryCents);
 
   return {
-    essentialMonthlyCents: Math.round(sum((x) => x.essentialCents) / n),
-    discretionaryMonthlyCents: Math.round(sum((x) => x.discretionaryCents) / n),
+    essentialMonthlyCents: Math.round(essential),
+    discretionaryMonthlyCents: Math.round(discretionary),
     monthsOfData: n,
     months,
-    seasonalBills,
+    seasonalBills: months
+      .filter(spike)
+      .map((x) => ({ month: Number(x.month.slice(5)), extraCents: Math.round(total(x) - essential - discretionary) }))
+      .sort((a, b) => a.month - b.month),
   };
 }
 
 // ─── Debts and accounts ───────────────────────────────────────────────────────
 
-/** Whether a card's last payment covered its last statement. Null when the bank didn't report enough. */
-export function cardPaidInFull(p: { lastStatementBalanceCents: number | null; lastPaymentCents: number | null }): boolean | null {
+/**
+ * Whether a card's latest statement was paid in full. Only a payment made on or after the statement
+ * date counts against it; an earlier payment belongs to the previous cycle, so the answer is
+ * unknown (null), as it is whenever the bank didn't report the amounts and dates.
+ */
+export function cardPaidInFull(p: {
+  lastStatementBalanceCents: number | null;
+  lastStatementDate: string | null;
+  lastPaymentCents: number | null;
+  lastPaymentDate: string | null;
+}): boolean | null {
   if (p.lastStatementBalanceCents === null) return null;
   if (p.lastStatementBalanceCents <= 0) return true;
-  if (p.lastPaymentCents === null) return null;
+  if (p.lastPaymentCents === null || !p.lastPaymentDate || !p.lastStatementDate) return null;
+  if (p.lastPaymentDate < p.lastStatementDate) return null;
   return p.lastPaymentCents >= p.lastStatementBalanceCents;
 }
 

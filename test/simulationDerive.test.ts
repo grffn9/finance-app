@@ -122,17 +122,24 @@ describe('summarizeSpending', () => {
     expect(s).toMatchObject({ monthsOfData: 3, essentialMonthlyCents: 40_000, discretionaryMonthlyCents: 0 });
   });
 
-  it('flags months that run well above average as seasonal bills', () => {
+  it('splits seasonal spikes out of the monthly baseline, so the year adds up once', () => {
     const txns = [];
-    for (let m = 0; m < 12; m++) txns.push(spend(new Date(Date.UTC(2025, 10 + m, 5)).toISOString().slice(0, 10), 100_000, 'RENT_AND_UTILITIES'));
+    for (let m = 0; m < 12; m++) {
+      const d = new Date(Date.UTC(2025, 10 + m, 5)).toISOString().slice(0, 10);
+      txns.push(spend(d, 80_000, 'RENT_AND_UTILITIES'), spend(d, 20_000, 'ENTERTAINMENT'));
+    }
     txns.push(spend('2025-12-10', 120_000, 'GENERAL_MERCHANDISE')); // holidays
     txns.push(spend('2026-04-10', 240_000, 'GENERAL_SERVICES', 'GENERAL_SERVICES_INSURANCE')); // annual premium
     const s = summarizeSpending(txns, today)!;
-    // Average month: (1,200,000 + 120,000 + 240,000) / 12 = 130,000.
+
+    // A normal month is 100,000; the spikes are on top of that, not folded into it.
+    expect(s).toMatchObject({ essentialMonthlyCents: 80_000, discretionaryMonthlyCents: 20_000 });
     expect(s.seasonalBills).toEqual([
-      { month: 4, extraCents: 210_000 },
-      { month: 12, extraCents: 90_000 },
+      { month: 4, extraCents: 240_000 },
+      { month: 12, extraCents: 120_000 },
     ]);
+    const year = 12 * (s.essentialMonthlyCents + s.discretionaryMonthlyCents) + s.seasonalBills.reduce((t, b) => t + b.extraCents, 0);
+    expect(year).toBe(12 * 100_000 + 120_000 + 240_000);
   });
 
   it('returns null with no spending history', () => {
@@ -141,12 +148,32 @@ describe('summarizeSpending', () => {
 });
 
 describe('cardPaidInFull', () => {
-  it('is true when the last payment covered the statement, false when it did not, null when unknown', () => {
-    expect(cardPaidInFull({ lastStatementBalanceCents: 150_000, lastPaymentCents: 150_000 })).toBe(true);
-    expect(cardPaidInFull({ lastStatementBalanceCents: 0, lastPaymentCents: null })).toBe(true);
-    expect(cardPaidInFull({ lastStatementBalanceCents: 150_000, lastPaymentCents: 3_500 })).toBe(false);
-    expect(cardPaidInFull({ lastStatementBalanceCents: null, lastPaymentCents: 3_500 })).toBeNull();
-    expect(cardPaidInFull({ lastStatementBalanceCents: 150_000, lastPaymentCents: null })).toBeNull();
+  const card = (statement: number | null, payment: number | null, statementDate: string | null = '2026-10-25', paymentDate: string | null = '2026-11-01') => ({
+    lastStatementBalanceCents: statement,
+    lastStatementDate: statementDate,
+    lastPaymentCents: payment,
+    lastPaymentDate: paymentDate,
+  });
+
+  it('compares the statement with the payment made after it', () => {
+    expect(cardPaidInFull(card(150_000, 150_000))).toBe(true);
+    expect(cardPaidInFull(card(150_000, 3_500))).toBe(false);
+  });
+
+  it('is true for a zero statement whatever the payments', () => {
+    expect(cardPaidInFull(card(0, null, '2026-10-25', null))).toBe(true);
+  });
+
+  it('is unknown when the last payment was for an earlier statement', () => {
+    // $1,500 paid Oct 20 covers the September statement; the Oct 25 statement isn't paid yet.
+    expect(cardPaidInFull(card(100_000, 150_000, '2026-10-25', '2026-10-20'))).toBeNull();
+  });
+
+  it('is unknown when amounts or dates are missing', () => {
+    expect(cardPaidInFull(card(null, 3_500))).toBeNull();
+    expect(cardPaidInFull(card(150_000, null))).toBeNull();
+    expect(cardPaidInFull(card(150_000, 150_000, null))).toBeNull();
+    expect(cardPaidInFull(card(150_000, 150_000, '2026-10-25', null))).toBeNull();
   });
 });
 
