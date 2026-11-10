@@ -285,6 +285,7 @@ describe('payments made on a debt added by hand', () => {
     expect(view.derived.spending.essentialMonthlyCents).toBe(300_000);
     expect(view.derived.debts.find((d: { accountId: string }) => d.accountId === accountId)).toMatchObject({
       name: 'IRS installment agreement', institutionName: 'Added by hand', balanceCents: 1_500_000, aprBps: 1000, minimumPaymentCents: 110_000, dueDay: 28,
+      dueDateSource: 'manual',
     });
     expect(view.form.debts.map((d: { accountId: string }) => d.accountId)).toContain(accountId);
   });

@@ -249,6 +249,7 @@ export interface DerivedDebt {
   minimumPaymentCents: number | null;
   minimumPaymentSource: TermSource;
   nextPaymentDueDate: string | null;
+  dueDateSource: TermSource;
   statementDay: number | null;
   dueDay: number | null;
   isOverdue: boolean | null;

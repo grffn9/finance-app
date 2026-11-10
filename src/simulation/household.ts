@@ -51,6 +51,8 @@ export interface DerivedDebt {
   minimumPaymentCents: number | null;
   minimumPaymentSource: TermSource;
   nextPaymentDueDate: string | null;
+  /** Where `nextPaymentDueDate` and `dueDay` come from. */
+  dueDateSource: TermSource;
   statementDay: number | null;
   dueDay: number | null;
   isOverdue: boolean | null;
@@ -123,6 +125,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
       minimumPaymentCents: v.minimumPaymentCents,
       minimumPaymentSource: v.minimumPaymentSource,
       nextPaymentDueDate: v.nextPaymentDueDate,
+      dueDateSource: v.dueDateSource,
       statementDay: dayOf(p?.lastStatementDate ?? null),
       dueDay: v.manualPaymentDueDay ?? dayOf(v.nextPaymentDueDate),
       isOverdue: v.isOverdue,
