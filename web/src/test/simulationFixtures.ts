@@ -151,5 +151,31 @@ export const simulationView = (over: Partial<SimulationView> = {}): SimulationVi
     { path: 'earners.u_alex.grossSalaryCents', label: 'Alex: gross salary' },
     { path: 'taxes.state', label: 'State' },
   ],
+  strategies: [
+    {
+      id: 'avalanche',
+      label: 'Avalanche',
+      description: 'Put every spare dollar on the highest-APR debt first. Least interest paid.',
+      steps: ['Extra payments on debts, highest APR first', 'Save or invest the rest'],
+    },
+    {
+      id: 'snowball',
+      label: 'Snowball',
+      description: 'Put every spare dollar on the smallest balance first. Fastest early payoffs.',
+      steps: ['Extra payments on debts, smallest balance first', 'Save or invest the rest'],
+    },
+    {
+      id: 'hybrid',
+      label: 'Hybrid',
+      description: 'Get the match, keep one month of essentials, pay down debts by highest APR, then finish the emergency fund.',
+      steps: [
+        'Get the full employer match',
+        'Emergency fund to 1 month of essentials',
+        'Extra payments on debts, highest APR first',
+        'Emergency fund to 3 months of essentials',
+        'Save or invest the rest',
+      ],
+    },
+  ],
   ...over,
 });

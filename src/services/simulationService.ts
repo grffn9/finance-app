@@ -2,6 +2,7 @@ import type { Db } from '../db.js';
 import { alignForm, emptyForm, parseForm, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
 import { DEFAULTS, type MissingInput, resolveInputs } from '../simulation/resolve.js';
+import { type StrategySummary, summarizeStrategy } from '../simulation/strategies.js';
 import type { DebtService } from './debtService.js';
 
 const FORM_ID = 'household';
@@ -14,6 +15,8 @@ export interface SimulationFormView {
   defaults: typeof DEFAULTS;
   /** Required answers still missing from the form as it stands. */
   missing: MissingInput[];
+  /** The strategies a run compares, resolved against the form as it stands. */
+  strategies: StrategySummary[];
 }
 
 export type RunResult =
@@ -31,7 +34,8 @@ export class SimulationService {
     const derived = await deriveHousehold(this.db, this.debts, today);
     const saved = await this.loadForm();
     const form = saved ? alignForm(saved, derived) : emptyForm(derived);
-    return { derived, form, saved: saved !== null, defaults: DEFAULTS, missing: resolveInputs(form, derived).missing };
+    const { inputs, missing } = resolveInputs(form, derived);
+    return { derived, form, saved: saved !== null, defaults: DEFAULTS, missing, strategies: inputs.strategies.map(summarizeStrategy) };
   }
 
   async saveForm(input: unknown): Promise<SimulationForm> {

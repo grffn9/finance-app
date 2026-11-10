@@ -86,6 +86,9 @@ Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts`
 ### Demo household
 `npm run demo:seed` fills a separate `prisma/demo.db` with a detailed made-up household: 2 earners, 21 debts, 13 months of transactions and a filled-in simulation form. `npm run dev:demo` runs the app on it. Add `-- --blank-form` to seed the bank data only. Your real `dev.db` is never touched. See [docs/demo-household.md](docs/demo-household.md).
 
+### Strategies
+The simulation compares the seven strategies in spec section 2 (minimums only, avalanche, snowball, emergency fund first, match first, invest the spread, hybrid). They're defined as templates in `src/simulation/strategies.ts`: each is a list of steps that monthly leftover money flows through, plus optional overrides of the household's strategy settings. To try another strategy, add one entry to `STRATEGY_TEMPLATES`; to rank debts another way, add one entry to `DEBT_ORDERS`. Both are checked when the module loads, and new strategies show up on the Simulation page and in each run's stored inputs on their own.
+
 Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of every connection, suitable for Task Scheduler), `npm run db:studio` (browse the database).
 
 ## API
@@ -104,7 +107,7 @@ All `/api/*` routes need `Authorization: Bearer $APP_API_KEY`.
 | `GET /api/accounts/:id/transactions?userId&from&to&limit` | Transactions for one account. |
 | `GET /api/accounts/:id/balance-history?userId` | Balance snapshots over time. |
 | `POST /api/connections/:id/sync` · `/reauth-complete` · `DELETE /api/connections/:id?userId` | Sync now, finish re-auth, revoke and delete. |
-| `GET /api/simulation` | Simulation form for the whole household: inputs derived from bank data (paychecks, spending, debt terms, balances), the saved form, assumption defaults, and required answers still `missing[]`. |
+| `GET /api/simulation` | Simulation form for the whole household: inputs derived from bank data (paychecks, spending, debt terms, balances), the saved form, assumption defaults, required answers still `missing[]`, and the `strategies[]` a run compares, described step by step. |
 | `PUT /api/simulation/form` | Save the form as a draft. |
 | `POST /api/simulation/runs` | Save the form and submit it. `422` with `missing[]` until required answers are filled in; otherwise `202` with a `runId`. The engine isn't built yet, so runs stop at `engine_not_implemented`. |
 | `POST /webhooks/plaid` | Verifies the `Plaid-Verification` JWT. Unsigned requests get a 401. |

@@ -205,14 +205,30 @@ describe('resolveInputs', () => {
     form.strategies.refundSplit = { debtBps: 6000, emergencyBps: null, spendBps: null };
     let { inputs, missing } = resolveInputs(form, derived());
     expect(missing).toEqual([]);
-    expect(inputs.strategies.refundSplit).toEqual({ debtBps: 6000, emergencyBps: 3000, spendBps: 1000 });
+    expect(inputs.strategySettings.refundSplit).toEqual({ debtBps: 6000, emergencyBps: 3000, spendBps: 1000 });
 
     form.strategies.bonusSplit = { debtBps: 7000, emergencyBps: null, spendBps: null };
     form.strategies.refundSplit = null;
     ({ inputs, missing } = resolveInputs(form, derived()));
     // 70 + default 30 + default 20 doesn't add up, and the refund split follows the bonus split.
-    expect(inputs.strategies.bonusSplit).toEqual({ debtBps: 7000, emergencyBps: 3000, spendBps: 2000 });
+    expect(inputs.strategySettings.bonusSplit).toEqual({ debtBps: 7000, emergencyBps: 3000, spendBps: 2000 });
     expect(missing.map((m) => m.path)).toEqual(['strategies.bonusSplit', 'strategies.refundSplit']);
+  });
+
+  it('resolves every strategy against the household’s settings', () => {
+    const form = completeForm();
+    form.strategies.emergencyFundMonths = 6;
+    let { inputs } = resolveInputs(form, derived());
+    expect(inputs.strategySettings.emergencyFundMonths).toBe(6);
+    expect(inputs.strategies.map((s) => s.id)).toEqual(['minimums-only', 'avalanche', 'snowball', 'emergency-first', 'match-first', 'invest-spread', 'hybrid']);
+    const hybrid = inputs.strategies.find((s) => s.id === 'hybrid')!;
+    expect(hybrid.steps.at(-2)).toEqual({ kind: 'emergency', months: 6 });
+    // Nobody's plan offers loans unless the form says so.
+    expect(hybrid.shortfallOrder).not.toContain('401k_loan');
+
+    form.earners[1]!.planOffersLoans = true;
+    ({ inputs } = resolveInputs(form, derived()));
+    expect(inputs.strategies[0]!.shortfallOrder).toContain('401k_loan');
   });
 
   it('flags chances and splits that do not add up to 100%', () => {

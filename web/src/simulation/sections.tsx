@@ -839,6 +839,21 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
       <SectionHead id="sim-strategies" title="Strategies">
         Every payoff strategy (avalanche, snowball, emergency fund first, …) runs with these settings, so they compare fairly.
       </SectionHead>
+      <Group legend="Strategies compared" note="Each run tries every one of these with the same income, spending and random events. Only where leftover money goes differs.">
+        <ul className="sim-strategies" aria-label="Strategies compared">
+          {view.strategies.map((s) => (
+            <li key={s.id}>
+              <h4>{s.label}</h4>
+              <p className="sim-strategy-desc">{s.description}</p>
+              <ol aria-label={`${s.label}: where leftover money goes`}>
+                {s.steps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ol>
+            </li>
+          ))}
+        </ul>
+      </Group>
       <Group legend="Strategy settings">
         <Subgroup title="Monthly leftover">
           <TextField {...field('emergencyFundMonths')} label="Emergency fund (months of essentials)" kind="int" range={{ min: 0, max: 24 }} fallback={fallback('default', 'int', d.emergencyFundMonths)} />
