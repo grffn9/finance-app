@@ -79,4 +79,10 @@ describe('static pages', () => {
     app = await buildApp(env, services, { webRoot: builtDashboard() });
     expect((await app.inject({ method: 'GET', url: '/api/users' })).statusCode).toBe(401);
   });
+
+  it('requires the API key however the /api path is encoded', async () => {
+    app = await buildApp(env, services, { webRoot: builtDashboard() });
+    // The router decodes %61 to "a" before matching, so this reaches GET /api/config.
+    expect((await app.inject({ method: 'GET', url: '/%61pi/config' })).statusCode).toBe(401);
+  });
 });

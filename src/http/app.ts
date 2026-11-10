@@ -81,7 +81,8 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
   });
 
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/')) return;
+    // Check the matched route, not the raw URL: the router decodes "/%61pi/…" to "/api/…" before matching.
+    if (!(req.routeOptions.url ?? req.url).startsWith('/api/')) return;
     const header = req.headers.authorization ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
     if (!token || !safeEqual(token, env.APP_API_KEY)) {
