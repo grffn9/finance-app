@@ -243,6 +243,67 @@ describe('resolveInputs', () => {
     ]);
   });
 
+  it('requires the bonus months once a bonus target is set', () => {
+    const form = completeForm();
+    form.earners[0]!.bonusTargetCents = 1_000_000;
+    expect(resolveInputs(form, derived()).missing).toEqual([{ path: 'earners.u_alex.bonusMonths', label: 'Alex: bonus months' }]);
+    form.earners[0]!.bonusMonths = [3];
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+  });
+
+  it('requires a credit score for planned loans or refinancing, and rates for each planned loan type', () => {
+    const scoreNeeded = { path: 'credit.scores', label: 'Credit score (for planned loans and refinancing)' };
+    const form = completeForm();
+    const planned = { amountCents: 2_000_000, month: '2028-04', termMonths: 60 };
+    form.credit.plannedBorrowing = [
+      { type: 'auto', ...planned },
+      { type: 'auto', ...planned },
+      { type: 'personal', ...planned },
+    ];
+    expect(resolveInputs(form, derived()).missing).toEqual([
+      scoreNeeded,
+      { path: 'credit.rateTable.auto', label: 'Loan rates: auto loans' },
+      { path: 'credit.rateTable.personal', label: 'Loan rates: personal loans' },
+    ]);
+    form.credit.scores = [{ userId: null, model: 'FICO 8', score: 700 }];
+    form.credit.rateTable = [
+      { loanType: 'auto', band: 'good', aprBps: 700 },
+      { loanType: 'personal', band: 'fair', aprBps: 1500 },
+    ];
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+
+    // Offers only need a score when the refinance policy might take one.
+    const refi = completeForm();
+    refi.credit.refinanceOffers = [{ label: 'Offer', minScore: 700, feeBps: 300, aprBps: 999, termMonths: 60 }];
+    expect(resolveInputs(refi, derived()).missing).toEqual([]);
+    refi.strategies.refinance = 'when_worth_it';
+    expect(resolveInputs(refi, derived()).missing).toEqual([scoreNeeded]);
+  });
+
+  it('refuses an expected return of −100% or less, which the return model cannot use', () => {
+    const form = completeForm();
+    form.simulation.returnMeanBps = -10_000;
+    expect(resolveInputs(form, derived()).missing).toEqual([{ path: 'simulation.returnMeanBps', label: 'Expected return must be above −100%' }]);
+    form.simulation.returnMeanBps = -9_000;
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+  });
+
+  it('caps the runs so a long horizon stays within the memory and time budget', () => {
+    // Ages 52 to 65: 156 months, so at most 1,500,000 / 156 = 9,615 runs.
+    const form = completeForm();
+    form.simulation.runs = 9_616;
+    expect(resolveInputs(form, derived()).missing).toEqual([{ path: 'simulation.runs', label: 'Runs: at most 9,615 for a 13-year horizon' }]);
+    form.simulation.runs = 9_615;
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+  });
+
+  it('uses a flat state income tax rate, 5% unless one is typed', () => {
+    const form = completeForm();
+    expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(500);
+    form.taxes.stateTaxBps = 715;
+    expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(715);
+  });
+
   it('gives a job a known end only when its month is filled in, with no extension by default', () => {
     const form = completeForm();
     let { inputs } = resolveInputs(form, derived());

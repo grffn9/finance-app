@@ -1,4 +1,5 @@
-import { alignForm, GOALS, type SimulationForm } from './form.js';
+import { horizonMonths } from './engine.js';
+import { alignForm, GOALS, type LOAN_TYPES, type SimulationForm } from './form.js';
 import type { DerivedDebt, DerivedHousehold } from './household.js';
 import { buildStrategies, type StrategySettings } from './strategies.js';
 
@@ -12,6 +13,23 @@ export interface MissingInput {
   path: string;
   label: string;
 }
+
+/**
+ * Work a run may take on: runs × months simulated. Every strategy's runs are held in memory until
+ * the scorecard is built, and the run happens inside the server, so this bounds both memory and
+ * time (about two minutes at the limit).
+ */
+export const MAX_RUNS = 10_000;
+export const MAX_RUN_MONTHS = 1_500_000;
+
+const LOAN_TYPE_PLURALS: Record<(typeof LOAN_TYPES)[number], string> = {
+  auto: 'auto loans',
+  mortgage: 'mortgages',
+  personal: 'personal loans',
+  student: 'student loans',
+  heloc: 'HELOCs',
+  other: 'other loans',
+};
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -34,7 +52,7 @@ export const DEFAULTS = {
   },
   spending: { cuttableBps: 5000, expenseInflationBps: 300 },
   assets: { minimumCheckingCents: 100_000, savingsApyBps: 0 },
-  taxes: { dependents: 0, localTaxBps: 0, deduction: 'auto' as const, retirementTaxRateBps: 1500 },
+  taxes: { dependents: 0, stateTaxBps: 500, localTaxBps: 0, deduction: 'auto' as const, retirementTaxRateBps: 1500 },
   simulation: {
     returnMeanBps: 700,
     returnSdBps: 1500,
@@ -109,6 +127,7 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     const companyFactors = e.companyFactors ?? DEFAULTS.earner.companyFactors;
     if (!sumsTo100(bonusRatings)) missing.push({ path: `${p}.bonusRatings`, label: `${name}: bonus rating chances must add up to 100%` });
     if (!sumsTo100(companyFactors)) missing.push({ path: `${p}.companyFactors`, label: `${name}: company-performance chances must add up to 100%` });
+    if ((e.bonusTargetCents ?? 0) > 0 && !e.bonusMonths?.length) missing.push({ path: `${p}.bonusMonths`, label: `${name}: bonus months` });
 
     return {
       userId: e.userId,
@@ -265,6 +284,7 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     filingStatus: need(t.filingStatus, 'taxes.filingStatus', 'Filing status'),
     dependents: pick(t.dependents, DEFAULTS.taxes.dependents)!,
     state: need(t.state, 'taxes.state', 'State'),
+    stateTaxBps: pick(t.stateTaxBps, DEFAULTS.taxes.stateTaxBps)!,
     localTaxBps: pick(t.localTaxBps, DEFAULTS.taxes.localTaxBps)!,
     deduction: pick(t.deduction, DEFAULTS.taxes.deduction)!,
     retirementTaxRateBps: pick(t.retirementTaxRateBps, DEFAULTS.taxes.retirementTaxRateBps)!,
@@ -329,8 +349,27 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
   /** Every strategy a run compares (strategies.ts), resolved against the settings above. */
   const strategies = buildStrategies({ settings: strategySettings, earners });
 
-  // Required answers are reported earners → spending → debts → taxes, matching the form's order.
-  const order = ['earners.', 'spending.', 'debts.', 'taxes.', 'strategies.'];
+  // Planned loans are priced, and refinance offers qualify, by the estimated score (credit.ts).
+  const refinancing = strategySettings.refinance === 'when_worth_it' && credit.refinanceOffers.length > 0;
+  if (!credit.scores.length && (credit.plannedBorrowing.length > 0 || refinancing)) {
+    missing.push({ path: 'credit.scores', label: 'Credit score (for planned loans and refinancing)' });
+  }
+  for (const type of new Set(credit.plannedBorrowing.map((p) => p.type))) {
+    if (!credit.rateTable.some((r) => r.loanType === type)) {
+      missing.push({ path: `credit.rateTable.${type}`, label: `Loan rates: ${LOAN_TYPE_PLURALS[type]}` });
+    }
+  }
+
+  // The return model takes the log of 1 + the mean return.
+  if (simulation.returnMeanBps <= -10_000) missing.push({ path: 'simulation.returnMeanBps', label: 'Expected return must be above −100%' });
+  const months = horizonMonths(earners);
+  const maxRuns = Math.min(MAX_RUNS, Math.floor(MAX_RUN_MONTHS / months));
+  if (simulation.runs > maxRuns) {
+    missing.push({ path: 'simulation.runs', label: `Runs: at most ${maxRuns.toLocaleString('en-US')} for a ${Math.round(months / 12)}-year horizon` });
+  }
+
+  // Required answers are reported in the form's order.
+  const order = ['earners.', 'spending.', 'debts.', 'taxes.', 'credit.', 'simulation.', 'strategies.'];
   missing.sort((x, y) => order.findIndex((o) => x.path.startsWith(o)) - order.findIndex((o) => y.path.startsWith(o)));
 
   return {

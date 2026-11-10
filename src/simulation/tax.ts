@@ -1,0 +1,73 @@
+import { type Bracket, type FilingStatus, TAX_TABLES, type TaxTable } from './taxTables.js';
+
+/**
+ * Tax math for the engine. Everything here is annual and in cents; the engine annualizes a month's
+ * pay, asks for the year's tax, and withholds a twelfth (spec section 3, INCOME).
+ */
+
+const grow = (cents: number, factor: number) => Math.round(cents * factor);
+
+/**
+ * The table for a calendar year. Years before the first table use it as is; years after the
+ * latest use the latest, with every dollar amount indexed by `inflationBps` a year (the IRS
+ * indexes brackets, deductions, the wage base and plan limits). Rates and the Medicare surtax
+ * threshold, which is set by statute, stay put.
+ */
+export function taxYear(year: number, inflationBps: number): TaxTable {
+  const first = TAX_TABLES[0]!;
+  const latest = TAX_TABLES.at(-1)!;
+  if (year < first.year) return { ...first, year };
+  const exact = TAX_TABLES.find((t) => t.year === year);
+  if (exact) return exact;
+  const f = (1 + inflationBps / 10_000) ** (year - latest.year);
+  const byStatus = <T>(r: Record<FilingStatus, T>, fn: (v: T) => T) =>
+    Object.fromEntries(Object.entries(r).map(([k, v]) => [k, fn(v as T)])) as Record<FilingStatus, T>;
+  return {
+    ...latest,
+    year,
+    standardDeduction: byStatus(latest.standardDeduction, (c) => grow(c, f)),
+    brackets: byStatus(latest.brackets, (rows: Bracket[]) => rows.map((r) => ({ ...r, upToCents: r.upToCents === null ? null : grow(r.upToCents, f) }))),
+    socialSecurity: { ...latest.socialSecurity, wageBaseCents: grow(latest.socialSecurity.wageBaseCents, f) },
+    retirement: {
+      ...latest.retirement,
+      deferralLimitCents: grow(latest.retirement.deferralLimitCents, f),
+      catchUp50Cents: grow(latest.retirement.catchUp50Cents, f),
+      catchUp60to63Cents: grow(latest.retirement.catchUp60to63Cents, f),
+    },
+  };
+}
+
+/** Federal income tax on a year's AGI after the standard deduction, and the bracket the last dollar falls in. */
+export function federalTax(agiCents: number, status: FilingStatus, t: TaxTable): { taxCents: number; marginalBps: number } {
+  const taxable = Math.max(0, agiCents - t.standardDeduction[status]);
+  let tax = 0;
+  let floor = 0;
+  let marginalBps = t.brackets[status][0]!.rateBps;
+  for (const { upToCents, rateBps } of t.brackets[status]) {
+    const top = upToCents ?? Infinity;
+    if (taxable > floor) {
+      tax += ((Math.min(taxable, top) - floor) * rateBps) / 10_000;
+      marginalBps = rateBps;
+    }
+    if (taxable <= top) break;
+    floor = top;
+  }
+  return { taxCents: Math.round(tax), marginalBps };
+}
+
+/** One earner's Social Security and Medicare on a paycheck, given wages already paid this year. */
+export function payrollTax(wagesCents: number, ytdWagesCents: number, t: TaxTable): number {
+  const under = (limit: number) => Math.max(0, Math.min(wagesCents, limit - ytdWagesCents));
+  const ssWages = under(t.socialSecurity.wageBaseCents);
+  const surtaxWages = wagesCents - under(t.medicare.surtaxThresholdCents);
+  return Math.round(
+    (ssWages * t.socialSecurity.rateBps + wagesCents * t.medicare.rateBps + surtaxWages * t.medicare.surtaxRateBps) / 10_000,
+  );
+}
+
+/** The most one earner can defer into a 401(k)/403(b) in the year they turn `age` (a 457(b) has its own). */
+export function deferralLimitCents(age: number, t: TaxTable): number {
+  const r = t.retirement;
+  const catchUp = age >= 60 && age <= 63 ? r.catchUp60to63Cents : age >= 50 ? r.catchUp50Cents : 0;
+  return r.deferralLimitCents + catchUp;
+}

@@ -1,4 +1,4 @@
-import type { RunAccepted, SimulationForm, SimulationView } from './simulation/types';
+import type { RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type { AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, User } from './types';
 
 export class ApiError extends Error {
@@ -74,6 +74,9 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
     getSimulation: () => request<SimulationView>('GET', '/api/simulation'),
     saveSimulationForm: (form: SimulationForm) => request<{ form: SimulationForm }>('PUT', '/api/simulation/form', form),
     runSimulation: (form: SimulationForm) => request<RunAccepted>('POST', '/api/simulation/runs', form),
+    getSimulationRun: (runId: string) => request<RunView>('GET', `/api/simulation/runs/${enc(runId)}`),
+    /** 404 (an ApiError) when nothing has been simulated yet. */
+    getLatestSimulationRun: () => request<RunView>('GET', '/api/simulation/runs/latest'),
     completeReauth: (connectionId: string, userId: string) =>
       request<unknown>('POST', `/api/connections/${enc(connectionId)}/reauth-complete`, { userId }),
   };

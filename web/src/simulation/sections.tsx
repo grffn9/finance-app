@@ -592,7 +592,7 @@ export function TaxesSection({ view, form, update }: SectionProps) {
   return (
     <section className="section" aria-labelledby="sim-taxes">
       <SectionHead id="sim-taxes" title="Taxes">
-        Used to turn gross pay into take-home pay. Federal and state brackets are built in.
+        Used to turn gross pay into take-home pay. Federal brackets are built in; state income tax is one flat rate for now.
       </SectionHead>
       <Group legend="Household taxes">
         <Subgroup>
@@ -609,6 +609,13 @@ export function TaxesSection({ view, form, update }: SectionProps) {
           />
           <TextField {...field('state')} label="State" kind="state" needed hint="Two-letter code, e.g. OH." />
           <TextField {...field('dependents')} label="Dependents" kind="int" range={{ min: 0, max: 20 }} fallback={fallback('default', 'int', d.dependents)} />
+          <TextField
+            {...field('stateTaxBps')}
+            label="State income tax (%)"
+            kind="percent"
+            fallback={fallback('default', 'percent', d.stateTaxBps)}
+            hint="Your state's rate on most of your income."
+          />
           <TextField {...field('localTaxBps')} label="Local income tax (%)" kind="percent" fallback={fallback('default', 'percent', d.localTaxBps)} />
           <ChoiceField
             {...field('deduction')}

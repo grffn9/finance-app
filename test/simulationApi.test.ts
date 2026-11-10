@@ -107,6 +107,18 @@ const get = async () => {
   return res.json();
 };
 
+/** Polls a run until it's no longer running, as the dashboard does. */
+async function waitForRun(runId: string) {
+  for (let i = 0; i < 400; i++) {
+    const res = await app.inject({ method: 'GET', url: `/api/simulation/runs/${runId}`, headers: auth });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    if (body.status !== 'running') return body;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Run ${runId} did not finish`);
+}
+
 function fillRequired(form: any) {
   for (const e of form.earners) Object.assign(e, { grossSalaryCents: 9_000_000, age: 52, retirementAge: 65 });
   Object.assign(form.taxes, { filingStatus: 'married_joint', state: 'OH' });
@@ -172,16 +184,16 @@ describe('POST /api/simulation/runs', () => {
     expect((await get()).form.earners[0].age).toBe(52);
   });
 
-  it('accepts a complete form, stores the resolved inputs, and says the engine is not built yet', async () => {
+  it('accepts a complete form, stores the resolved inputs, and runs the engine in the background', async () => {
     const form = fillRequired((await get()).form);
     form.debts.find((d: any) => d.accountId === ids.card).aprBps = 1999;
+    form.simulation.runs = 5;
     const res = await app.inject({ method: 'POST', url: '/api/simulation/runs', headers: auth, payload: form });
     expect(res.statusCode).toBe(202);
     const body = res.json();
-    expect(body).toMatchObject({ status: 'engine_not_implemented', runId: expect.any(String) });
+    expect(body).toMatchObject({ status: 'running', runId: expect.any(String) });
 
     const run = await db.simulationRun.findUniqueOrThrow({ where: { id: body.runId } });
-    expect(run.status).toBe('engine_not_implemented');
     const inputs = JSON.parse(run.inputsJson);
     expect(inputs.debts.find((d: any) => d.accountId === ids.card)).toMatchObject({ aprBps: 1999, minimumPaymentCents: 4_000 });
     expect(inputs.debts.find((d: any) => d.accountId === ids.loan).student).toMatchObject({ federal: true, repaymentPlan: 'SAVE', pslfPaymentsMade: 60 });
@@ -189,5 +201,98 @@ describe('POST /api/simulation/runs', () => {
     expect(inputs.strategies).toHaveLength(7);
     expect(inputs.strategies[0]).toMatchObject({ id: 'minimums-only', steps: [{ kind: 'invest' }], refinance: { policy: 'never' } });
     expect((await get()).saved).toBe(true);
+
+    const done = await waitForRun(body.runId);
+    expect(done).toMatchObject({ runId: body.runId, status: 'done', error: null, createdAt: expect.any(String) });
+    expect(done.results).toMatchObject({ runs: 5, seed: 42, deterministic: false });
+    // Through the later retirement: 13 years from December 2026.
+    expect(done.results.months).toHaveLength(156);
+    expect(done.results.strategies.map((s: any) => s.id)).toEqual(inputs.strategies.map((s: any) => s.id));
+  });
+
+  it('refuses to run when a bonus target has no months', async () => {
+    const form = fillRequired((await get()).form);
+    form.earners[0].bonusTargetCents = 1_000_000;
+    const res = await app.inject({ method: 'POST', url: '/api/simulation/runs', headers: auth, payload: form });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().missing).toEqual([{ path: `earners.${ids.alex}.bonusMonths`, label: 'Alex: bonus months' }]);
+  });
+});
+
+describe('GET /api/simulation/runs', () => {
+  const start = async () => {
+    const form = fillRequired((await get()).form);
+    form.simulation.runs = 2;
+    return (await app.inject({ method: 'POST', url: '/api/simulation/runs', headers: auth, payload: form })).json().runId as string;
+  };
+
+  it('returns the newest run as the latest, and 404 for a run that does not exist', async () => {
+    const none = await app.inject({ method: 'GET', url: '/api/simulation/runs/latest', headers: auth });
+    expect(none.statusCode).toBe(404);
+
+    const first = await start();
+    await waitForRun(first);
+    vi.setSystemTime(new Date('2026-11-07T12:05:00Z'));
+    const second = await start();
+    await waitForRun(second);
+    const latest = await app.inject({ method: 'GET', url: '/api/simulation/runs/latest', headers: auth });
+    expect(latest.json()).toMatchObject({ runId: second, status: 'done' });
+
+    const missing = await app.inject({ method: 'GET', url: '/api/simulation/runs/nope', headers: auth });
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it('marks a run failed, with the reason, when the engine throws', async () => {
+    await app.close();
+    const failing = async () => {
+      throw new Error('The engine fell over');
+    };
+    app = await buildApp(env, createServices(env, silent, { db, simulationEngine: failing }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
+    const runId = await start();
+    expect(await waitForRun(runId)).toMatchObject({ status: 'failed', error: 'The engine fell over', results: null });
+  });
+
+  it('stops a run in progress when the server shuts down, and marks it failed', async () => {
+    await app.close();
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    // An engine that only finishes when it is told to stop.
+    const endless = (_inputs: unknown, signal: AbortSignal) =>
+      new Promise<never>((_resolve, reject) => {
+        started();
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
+    app = await buildApp(env, createServices(env, silent, { db, simulationEngine: endless }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
+    const runId = await start();
+    await running;
+    await app.close();
+    const run = await db.simulationRun.findUniqueOrThrow({ where: { id: runId } });
+    expect(run.status).toBe('failed');
+    expect(JSON.parse(run.resultsJson!).error).toMatch(/server stopped/i);
+    app = await buildApp(env, createServices(env, silent, { db }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
+  });
+
+  it('retries saving a finished run, then logs it rather than crashing the server', async () => {
+    await app.close();
+    const errors: unknown[] = [];
+    app = await buildApp(env, createServices(env, { ...silent, error: (o) => errors.push(o) }, { db }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
+    await app.ready(); // its startup hook saves too
+    const save = vi.spyOn(db.simulationRun, 'updateMany').mockRejectedValue(new Error('disk full'));
+    try {
+      const runId = await start();
+      await vi.waitFor(() => expect(errors).toHaveLength(1), { timeout: 10_000, interval: 25 });
+      expect(save).toHaveBeenCalledTimes(3);
+      expect(errors[0]).toMatchObject({ runId, err: 'disk full' });
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it('marks runs the server was still working on when it stopped as failed', async () => {
+    const stale = await db.simulationRun.create({ data: { status: 'running', formJson: '{}', inputsJson: '{}' } });
+    await app.close();
+    app = await buildApp(env, createServices(env, silent, { db }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
+    const res = await app.inject({ method: 'GET', url: `/api/simulation/runs/${stale.id}`, headers: auth });
+    expect(res.json()).toMatchObject({ status: 'failed', error: expect.stringMatching(/restarted/i) });
   });
 });

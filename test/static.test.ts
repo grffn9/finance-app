@@ -14,7 +14,8 @@ const env = loadEnv({
   TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
 });
 // Static routes never touch services; API calls in these tests are rejected before reaching them.
-const services = {} as AppServices;
+// Only the simulation runs' startup and shutdown hooks are called.
+const services = { simulation: { failInterruptedRuns: async () => {}, close: async () => {} } } as unknown as AppServices;
 
 let app: FastifyInstance | undefined;
 const dirs: string[] = [];
