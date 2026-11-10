@@ -5,10 +5,13 @@ import { deriveHousehold, type DerivedHousehold } from '../simulation/household.
 import { DEFAULTS, type MissingInput, resolveInputs, type SimulationInputs } from '../simulation/resolve.js';
 import type { SimulationResults } from '../simulation/scorecard.js';
 import type { DebtService } from './debtService.js';
+import type { Logger } from './syncService.js';
 
 const FORM_ID = 'household';
 const INTERRUPTED = 'The server restarted before this run finished. Simulate again.';
 const STOPPED = 'The server stopped before this run finished. Simulate again.';
+/** Waits before each retry of saving a finished run. */
+const SAVE_RETRY_MS = [200, 1000];
 
 export interface SimulationFormView {
   derived: DerivedHousehold;
@@ -46,6 +49,7 @@ export class SimulationService {
   constructor(
     private readonly db: Db,
     private readonly debts: DebtService,
+    private readonly log: Logger,
     private readonly engine: SimulationEngine = (inputs, signal) => simulateAsync(inputs, { signal }),
   ) {}
 
@@ -76,7 +80,10 @@ export class SimulationService {
     const run = await this.db.simulationRun.create({
       data: { status: 'running', formJson: JSON.stringify(form), inputsJson: JSON.stringify(inputs), createdAt: today },
     });
-    const job = this.execute(run.id, inputs).finally(() => this.inFlight.delete(job));
+    // A background job must never reject: nothing would handle it, and it would take the server down.
+    const job = this.execute(run.id, inputs)
+      .catch((err: unknown) => this.log.error({ runId: run.id, err: err instanceof Error ? err.message : String(err) }, 'Simulation run could not be saved'))
+      .finally(() => this.inFlight.delete(job));
     this.inFlight.add(job);
     return { ok: true, runId: run.id, status: 'running' };
   }
@@ -112,8 +119,17 @@ export class SimulationService {
       const error = this.stopping.signal.aborted ? STOPPED : err instanceof Error ? err.message : String(err);
       data = { status: 'failed', resultsJson: JSON.stringify({ error }) };
     }
-    // The run may have been deleted meanwhile; there's nothing left to save it to.
-    await this.db.simulationRun.updateMany({ where: { id: runId }, data });
+    // The run may have been deleted meanwhile; there's nothing left to save it to. A save that keeps
+    // failing leaves the run `running` until the next start marks it failed.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.db.simulationRun.updateMany({ where: { id: runId }, data });
+        return;
+      } catch (err) {
+        if (attempt >= SAVE_RETRY_MS.length) throw err;
+        await new Promise((resolve) => setTimeout(resolve, SAVE_RETRY_MS[attempt]));
+      }
+    }
   }
 
   private async loadForm(): Promise<SimulationForm | null> {

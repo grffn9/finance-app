@@ -346,6 +346,35 @@ function LineChart({
           </div>
         )}
       </div>
+      {/* The tooltip needs a pointer; the same numbers, for keyboards and screen readers. */}
+      <details className="chart-data">
+        <summary>Show the numbers</summary>
+        <div className="table-scroll">
+          <table>
+            <caption>{title}, month by month</caption>
+            <thead>
+              <tr>
+                <th scope="col">Month</th>
+                {series.map((s) => (
+                  <th key={s.id} scope="col">
+                    {s.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {months.map((m, i) => (
+                <tr key={m}>
+                  <th scope="row">{monthName(m)}</th>
+                  {series.map((s) => (
+                    <td key={s.id}>{format(s.values[i] ?? null)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </figure>
   );
 }

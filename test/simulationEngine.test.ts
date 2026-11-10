@@ -140,6 +140,18 @@ describe('deterministic mode: income and taxes', () => {
     expect(m).toMatchObject({ grossPayCents: 1_000_000, taxCents: tax, netPayCents: 1_000_000 - tax });
   });
 
+  it('taxes each earner on their own return unless the household files jointly', () => {
+    const sam = earner({ userId: 'u_sam', name: 'Sam', grossSalaryCents: 6_000_000 });
+    const household = (filingStatus: 'single' | 'married_separate' | 'married_joint', earners = [earner({ grossSalaryCents: 6_000_000 }), sam]) =>
+      makeInputs({ earners, taxes: { filingStatus } });
+    const tax = (inputs: SimulationInputs) => runPath(inputs, 'minimums-only').months[0]!.taxCents;
+    for (const status of ['single', 'married_separate'] as const) {
+      expect(tax(household(status))).toBe(2 * tax(household(status, [earner({ grossSalaryCents: 6_000_000 })])));
+    }
+    // Jointly: one return on the combined income.
+    expect(tax(household('married_joint'))).toBe(Math.round(federalTax(12_000_000, 'married_joint', t).taxCents / 12) + 2 * payrollTax(500_000, 0, t));
+  });
+
   it('takes Traditional deferrals out before income tax, and Roth deferrals after', () => {
     const traditional = runPath(makeInputs({ earners: [earner({ contributionBps: 1000 })], taxes: { stateTaxBps: 500 } }), 'minimums-only').months[0]!;
     const tradTax = Math.round(federalTax(10_800_000, 'single', t).taxCents / 12) + payrollTax(1_000_000, 0, t) + 45_000;
@@ -385,6 +397,11 @@ describe('deterministic mode: shortfalls and missed payments', () => {
     expect(older.traditionalCents).toBe(1_000_000 - 111_112);
   });
 
+  it('takes qualified Roth withdrawals, at 59½ and over, without tax', () => {
+    const older = runPath(broke({ earners: [earner({ grossSalaryCents: 0, age: 60, retirementAge: 63 })], assets: { rothCents: 1_000_000 } }), 'minimums-only').months[0]!;
+    expect(older).toMatchObject({ rothCents: 900_000, events: { tapped401k: true } });
+  });
+
   it('misses a minimum it cannot cover: late fee, penalty APR, and a missed-payment flag', () => {
     const inputs = broke({
       spending: { essentialMonthlyCents: 0 },
@@ -394,6 +411,16 @@ describe('deterministic mode: shortfalls and missed payments', () => {
     expect(m0.events.missedPayments).toEqual(['loan']);
     expect(m0.debts.loan).toMatchObject({ paidCents: 0, balanceCents: 1_000_000 + 5_000 + 3_000 });
     expect(m1.debts.loan!.buckets[0]!.aprBps).toBe(2999);
+  });
+
+  it('pays what it can toward a minimum it cannot cover in full, leaving nothing for the strategy', () => {
+    // $2,000 a year comes to about $154 a month after payroll tax, against a $304 minimum.
+    const inputs = broke({ earners: [earner({ grossSalaryCents: 200_000 })], spending: { essentialMonthlyCents: 0 }, debts: [loan()] });
+    const m0 = runPath(inputs, 'minimums-only').months[0]!;
+    expect(m0.events.missedPayments).toEqual(['loan']);
+    expect(m0.netPayCents).toBeGreaterThan(0);
+    expect(m0.debts.loan!.paidCents).toBe(m0.netPayCents);
+    expect(m0).toMatchObject({ leftoverCents: 0, taxableCents: 0 });
   });
 
   it('puts spending nothing else can cover on a shortfall loan', () => {

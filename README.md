@@ -104,6 +104,8 @@ The simulation compares the seven strategies in spec section 2 (minimums only, a
 
 Planned loans are priced from the rate table at the score band in their month; for the months set before one, leftover money first pays cards under 10% utilization and nothing is refinanced. Under the "when worth it" policy, a refinance offer takes cards and unsecured loans above its APR (not mortgages, secured loans or federal student loans), highest first and only as much as the household can repay from those debts' minimums plus that month's leftover, into one loan with the fee added, when the interest it saves over its term clears the minimum.
 
+A simulation is capped at 10,000 runs and 1.5 million run-months (runs × months to retirement, about two minutes of work); the charts' bands over time come from at most 1,000 of those runs, evenly spaced. Flexibility is scored by the month required payments first fall to 36% of take-home pay. When the household doesn't file jointly, each earner's federal tax is worked out on their own return.
+
 Not modelled yet: variable-rate paths, income-driven student-loan plans, PMI removal, the April tax true-up, and sensitivity runs. A run in progress is lost if the server stops; the next start marks it failed.
 
 Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of every connection, suitable for Task Scheduler), `npm run db:studio` (browse the database).

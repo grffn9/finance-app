@@ -272,6 +272,22 @@ describe('GET /api/simulation/runs', () => {
     app = await buildApp(env, createServices(env, silent, { db }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
   });
 
+  it('retries saving a finished run, then logs it rather than crashing the server', async () => {
+    await app.close();
+    const errors: unknown[] = [];
+    app = await buildApp(env, createServices(env, { ...silent, error: (o) => errors.push(o) }, { db }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
+    await app.ready(); // its startup hook saves too
+    const save = vi.spyOn(db.simulationRun, 'updateMany').mockRejectedValue(new Error('disk full'));
+    try {
+      const runId = await start();
+      await vi.waitFor(() => expect(errors).toHaveLength(1), { timeout: 10_000, interval: 25 });
+      expect(save).toHaveBeenCalledTimes(3);
+      expect(errors[0]).toMatchObject({ runId, err: 'disk full' });
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it('marks runs the server was still working on when it stopped as failed', async () => {
     const stale = await db.simulationRun.create({ data: { status: 'running', formJson: '{}', inputsJson: '{}' } });
     await app.close();

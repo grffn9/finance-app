@@ -369,6 +369,7 @@ export type MetricId =
   | 'netWorth5y'
   | 'netWorth10y'
   | 'netWorthEnd'
+  | 'flexibleMonth'
   | 'monthsOver30Utilization'
   | 'plannedLoanScore'
   | 'plannedLoanInterest';

@@ -34,7 +34,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     sync,
     connections: new ConnectionService(db, providers, cipher, sync),
     debts,
-    simulation: new SimulationService(db, debts, overrides.simulationEngine),
+    simulation: new SimulationService(db, debts, log, overrides.simulationEngine),
   };
 }
 

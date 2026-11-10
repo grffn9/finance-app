@@ -25,7 +25,8 @@ export interface Draws {
  */
 export function deterministicDraws(inputs: SimulationInputs, tl: Timeline): Draws {
   const { returnMeanBps, feesBps } = inputs.simulation;
-  const monthly = (1 + (returnMeanBps - feesBps) / 10_000) ** (1 / 12) - 1;
+  // Fees come off the balance, as on random paths: (1 + mean) × (1 − fees) a year.
+  const monthly = ((1 + returnMeanBps / 10_000) * (1 - feesBps / 10_000)) ** (1 / 12) - 1;
   const years = tl.calendar(tl.months - 1).year - tl.startYear + 1;
   return {
     marketReturns: Array<number>(tl.months).fill(monthly),

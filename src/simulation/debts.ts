@@ -159,6 +159,18 @@ export function amortizedPayment(balanceCents: number, aprBps: number, months: n
   return Math.ceil(r === 0 ? balanceCents / months : (balanceCents * r) / (1 - (1 + r) ** -months));
 }
 
+/**
+ * Interest paid clearing `balanceCents` at `aprBps` with a level monthly `paymentCents` (closed
+ * form, fractional last month); Infinity when the payment never gets past the interest.
+ */
+export function interestToRepay(balanceCents: number, aprBps: number, paymentCents: number): number {
+  if (balanceCents <= 0 || aprBps === 0) return 0;
+  const r = aprBps / 120_000;
+  if (paymentCents <= balanceCents * r) return Infinity;
+  const months = -Math.log(1 - (r * balanceCents) / paymentCents) / Math.log(1 + r);
+  return paymentCents * months - balanceCents;
+}
+
 /** A minimum went unpaid: the late fee is added, and the penalty APR starts. */
 export function missPayment(d: DebtState) {
   const regular = d.buckets.find((b) => !b.promo) ?? d.buckets[0]!;

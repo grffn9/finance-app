@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runPath, simulate } from '../src/simulation/engine.js';
-import { METRICS, type MetricId, percentiles, scoreStrategies, type Stat, summarizePath } from '../src/simulation/scorecard.js';
+import { METRICS, type MetricId, percentiles, Scorecard, scoreStrategies, type Stat, summarizePath } from '../src/simulation/scorecard.js';
 import { earner, loan, makeInputs } from './simulationFixtures.js';
 
 /** $2,000 a month, two loans, 12 years to retirement. */
@@ -37,6 +37,8 @@ describe('summarizePath', () => {
     expect(s.payoffsYear1).toBe(1);
     expect(s.lowestBufferMonths).toBe(Math.min(...months.map((m) => m.bufferMonths!)));
     expect(s).toMatchObject({ missedPayment: false, tapped401k: false, shortfallBorrowingCents: 0, monthsOver30Utilization: 0 });
+    // Flexibility: the first month required payments are at most 36% of take-home pay.
+    expect(s.flexibleMonth).toBe(months.findIndex((m) => m.netPayCents > 0 && m.obligationsCents * 10_000 <= 3600 * m.netPayCents) + 1);
     // Traditional balances after the 20% tax expected in retirement.
     expect(s.retirementCents).toBe(Math.round(end.traditionalCents * 0.8) + end.rothCents + end.taxableCents + end.hsaCents);
     expect([s.netWorth5yCents, s.netWorth10yCents, s.netWorthEndCents]).toEqual([
@@ -107,6 +109,28 @@ describe('scorecard', () => {
     expect(winners.interest).toEqual(['a']);
     expect(winners.retirement).toEqual(['b']);
     expect(winners.netWorth5y).toEqual([]);
+  });
+
+  it('scores the flexibility goal by when obligations fall under 36% of take-home pay', () => {
+    const [a, b] = rows();
+    a!.metrics.flexibleMonth = stat(12);
+    b!.metrics.flexibleMonth = stat(24);
+    expect(scoreStrategies([a!, b!], weights({ flexibility: 10 })).overall).toEqual({ a: 100, b: 0 });
+  });
+
+  it('builds the bands over time from a sample of at most 1,000 runs, and the scorecard from all of them', () => {
+    const inputs = household();
+    const path = runPath(inputs, 'avalanche');
+    const card = new Scorecard(inputs, path.months.map((m) => m.month), 2500);
+    for (let run = 0; run < 2500; run++) {
+      // Each run's debt is its own index, so the true median is 1,249.
+      const months = path.months.map((m) => ({ ...m, totalDebtCents: run, interestCents: m.interestCents + run }));
+      inputs.strategies.forEach((_, i) => card.add(i, run, { ...path, months }));
+    }
+    const results = card.results({ seed: 1, deterministic: false });
+    const median = results.strategies[0]!.series.totalDebt.p50[0]!;
+    expect(Math.abs(median - 1249)).toBeLessThanOrEqual(3);
+    expect(results.strategies[0]!.metrics.interest!.p50).toBe(summarizePath(path, inputs).interestCents + 1249 * path.months.length);
   });
 
   it('combines the goals into a 0–100 overall score by their weights', () => {

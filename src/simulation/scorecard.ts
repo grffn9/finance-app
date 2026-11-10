@@ -40,12 +40,22 @@ export const METRICS = [
   { id: 'netWorth5y', label: 'Net worth at 5 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorth10y', label: 'Net worth at 10 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorthEnd', label: 'Net worth at retirement', unit: 'cents', better: 'higher', goal: 'wealth' },
+  { id: 'flexibleMonth', label: 'Obligations under 36% of take-home pay', unit: 'month', better: 'lower', goal: 'flexibility' },
   { id: 'monthsOver30Utilization', label: 'Months over 30% card utilization', unit: 'months', better: 'lower', goal: 'credit' },
   { id: 'plannedLoanScore', label: 'Credit score at the planned loan', unit: 'score', better: 'higher', goal: 'credit', optional: true },
   { id: 'plannedLoanInterest', label: 'Interest on planned loans', unit: 'cents', better: 'lower', goal: 'credit', optional: true },
 ] as const satisfies readonly MetricDef[];
 
 export type MetricId = (typeof METRICS)[number]['id'];
+
+/**
+ * Flexibility (spec section 4): the month required payments first fall to this share of take-home
+ * pay. An assumption, not on the form: 36% echoes the usual debt-to-income guideline.
+ */
+export const FLEXIBLE_OBLIGATIONS_BPS = 3600;
+
+/** Bands over time come from at most this many runs, evenly spaced, so memory stays bounded. */
+export const BAND_SAMPLE_RUNS = 1000;
 
 /** A metric across runs. null where it never happened within the horizon (a debt never cleared). */
 export interface Stat {
@@ -118,6 +128,8 @@ export interface PathSummary {
   netWorth10yCents: number | null;
   netWorthEndCents: number;
   monthsOver30Utilization: number;
+  /** Month number obligations first fall to FLEXIBLE_OBLIGATIONS_BPS of take-home pay; null if never. */
+  flexibleMonth: number | null;
   /** The score in the month the first planned loan is taken out; null without one. */
   plannedLoanScore: number | null;
   /** Interest on planned loans over the horizon; null without one. */
@@ -133,6 +145,7 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
   let interest = 0;
   let shortfall = 0;
   let debtFreeMonth: number | null = null;
+  let flexibleMonth: number | null = null;
   let lowestBuffer: number | null = null;
   let over30 = 0;
   let plannedInterest = 0;
@@ -143,6 +156,7 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
     interest += rec.interestCents / deflator(m);
     shortfall += rec.events.shortfallBorrowingCents / deflator(m);
     if (debtFreeMonth === null && rec.totalDebtCents - rec.mortgageDebtCents === 0) debtFreeMonth = m + 1;
+    if (flexibleMonth === null && rec.netPayCents > 0 && rec.obligationsCents * 10_000 <= FLEXIBLE_OBLIGATIONS_BPS * rec.netPayCents) flexibleMonth = m + 1;
     if (rec.bufferMonths !== null) lowestBuffer = lowestBuffer === null ? rec.bufferMonths : Math.min(lowestBuffer, rec.bufferMonths);
     if (rec.utilizationBps !== null && rec.utilizationBps > 3000) over30 += 1;
     if (loanMonth < 0 && rec.events.newLoans.length) loanMonth = m;
@@ -170,6 +184,7 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
     netWorth10yCents: netWorthAt(119),
     netWorthEndCents: real(end.netWorthCents, last),
     monthsOver30Utilization: over30,
+    flexibleMonth,
     plannedLoanScore: loanMonth < 0 ? null : months[loanMonth]!.creditScore,
     plannedLoanInterestCents: loanMonth < 0 ? null : Math.round(plannedInterest),
   };
@@ -195,6 +210,7 @@ const SUMMARY_FIELD: Record<Exclude<MetricId, 'missedPaymentRuns' | 'tapped401kR
   netWorth5y: 'netWorth5yCents',
   netWorth10y: 'netWorth10yCents',
   netWorthEnd: 'netWorthEndCents',
+  flexibleMonth: 'flexibleMonth',
   monthsOver30Utilization: 'monthsOver30Utilization',
   plannedLoanScore: 'plannedLoanScore',
   plannedLoanInterest: 'plannedLoanInterestCents',
@@ -271,8 +287,14 @@ export function scoreStrategies(
 /** Collects every strategy's runs as they finish, then summarizes them. */
 export class Scorecard {
   private readonly summaries: PathSummary[][];
-  /** [strategy][series]: runs × months, today's dollars (NaN where a month has no value). */
-  private readonly series: Float64Array[][];
+  /**
+   * [strategy][series]: sampled runs × months, today's dollars (NaN where a month has no value).
+   * Single precision is plenty for charts and halves the memory.
+   */
+  private readonly series: Float32Array[][];
+  /** Every `stride`-th run feeds the bands: at most BAND_SAMPLE_RUNS of them. */
+  private readonly stride: number;
+  private readonly sampled: number;
 
   constructor(
     private readonly inputs: SimulationInputs,
@@ -280,18 +302,21 @@ export class Scorecard {
     private readonly runs: number,
   ) {
     const months = monthLabels.length;
+    this.stride = Math.ceil(runs / BAND_SAMPLE_RUNS);
+    this.sampled = Math.ceil(runs / this.stride);
     this.summaries = inputs.strategies.map(() => []);
-    this.series = inputs.strategies.map(() => SERIES.map(() => new Float64Array(runs * months)));
+    this.series = inputs.strategies.map(() => SERIES.map(() => new Float32Array(this.sampled * months)));
   }
 
   add(strategy: number, run: number, path: PathResult) {
     this.summaries[strategy]!.push(summarizePath(path, this.inputs));
+    if (run % this.stride) return;
     const months = this.monthLabels.length;
     const inflation = 1 + this.inputs.simulation.inflationBps / 10_000;
     const [debt, worth, buffer, obligations, score] = this.series[strategy]!;
     path.months.forEach((rec, m) => {
       const deflator = inflation ** ((m + 1) / 12);
-      const i = run * months + m;
+      const i = (run / this.stride) * months + m;
       debt![i] = rec.totalDebtCents / deflator;
       worth![i] = rec.netWorthCents / deflator;
       buffer![i] = rec.bufferMonths ?? NaN;
@@ -327,15 +352,15 @@ export class Scorecard {
     };
   }
 
-  /** Month-by-month percentiles across runs. */
-  private band(values: Float64Array, fractional: boolean): Band {
+  /** Month-by-month percentiles across the sampled runs. */
+  private band(values: Float32Array, fractional: boolean): Band {
     const months = this.monthLabels.length;
     const round = (v: number) => (fractional ? Math.round(v * 100) / 100 : Math.round(v));
     const band: Band = { p10: [], p50: [], p90: [] };
-    const column = new Float64Array(this.runs);
+    const column = new Float64Array(this.sampled);
     for (let m = 0; m < months; m++) {
       let n = 0;
-      for (let r = 0; r < this.runs; r++) {
+      for (let r = 0; r < this.sampled; r++) {
         const v = values[r * months + m]!;
         if (!Number.isNaN(v)) column[n++] = v;
       }

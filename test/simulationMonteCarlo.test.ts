@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runPath, simulate, simulateAsync, timeline } from '../src/simulation/engine.js';
-import { correlatedNormals, drawPaths, mulberry32 } from '../src/simulation/random.js';
+import { correlatedNormals, deterministicDraws, drawPaths, mulberry32 } from '../src/simulation/random.js';
 import { card, earner, loan, makeInputs } from './simulationFixtures.js';
 
 /** A household with every random part switched on, over 10 years. */
@@ -81,6 +81,14 @@ describe('random draws', () => {
     expect(Math.abs(rate(0) - 0.3)).toBeLessThan(0.03);
     expect(Math.abs(rate(5000) - 0.14)).toBeLessThan(0.03);
     expect(Math.abs(rate(10_000) - 0.56)).toBeLessThan(0.03);
+  });
+
+  it('takes fees the same way on the deterministic path as on random ones', () => {
+    const inputs = makeInputs({ simulation: { returnMeanBps: 700, returnSdBps: 0, feesBps: 100 } });
+    const tl = timeline(inputs);
+    const expected = deterministicDraws(inputs, tl).marketReturns[0]!;
+    expect((1 + expected) ** 12).toBeCloseTo(1.07 * 0.99, 12);
+    expect(drawPaths(inputs, tl, mulberry32(1)).marketReturns[0]!).toBeCloseTo(expected, 12);
   });
 
   it('gives every strategy in a run the same income and spending; only where leftover money goes differs', () => {

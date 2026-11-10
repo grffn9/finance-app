@@ -25,6 +25,8 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
   const [invalid, setInvalid] = useState(false);
   const [run, setRun] = useState<RunView | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  /** Checks on the running run that failed in a row. */
+  const [failedChecks, setFailedChecks] = useState(0);
   /** A run just submitted is checked at once; after that, every POLL_MS. */
   const checkNow = useRef(false);
 
@@ -60,28 +62,35 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
     };
   }, [api, onError]);
 
-  // While a run is going, check on it until it's done or failed.
+  // While a run is going, check on it until it's done or failed. A failed check is retried, waiting
+  // longer each time (up to 30 polls' worth); the error clears once a check gets through.
   useEffect(() => {
     if (run?.status !== 'running') return;
     let discarded = false;
     const timer = setTimeout(
       () =>
         api.getSimulationRun(run.runId).then(
-          (r) => !discarded && setRun(r),
+          (r) => {
+            if (discarded) return;
+            setFailedChecks(0);
+            setRunError(null);
+            setRun(r);
+          },
           (err: unknown) => {
             if (discarded) return;
-            if (err instanceof UnauthorizedError) onError(err);
-            else setRunError(err instanceof Error ? err.message : String(err));
+            if (err instanceof UnauthorizedError) return onError(err);
+            setRunError(`Couldn’t check on the simulation (${err instanceof Error ? err.message : String(err)}). Trying again…`);
+            setFailedChecks((n) => n + 1);
           },
         ),
-      checkNow.current ? 0 : POLL_MS,
+      checkNow.current ? 0 : POLL_MS * Math.min(2 ** failedChecks, 30),
     );
     checkNow.current = false;
     return () => {
       discarded = true;
       clearTimeout(timer);
     };
-  }, [api, run, onError]);
+  }, [api, run, onError, failedChecks]);
 
   const setError = useCallback((name: string, message: string | null) => {
     setErrors((prev) => {
@@ -132,6 +141,7 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
       setMissing([]);
       setNotice({ kind: 'started' });
       setRunError(null);
+      setFailedChecks(0);
       checkNow.current = true;
       setRun({ runId, status: 'running', createdAt: new Date().toISOString(), results: null, error: null });
     });

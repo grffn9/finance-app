@@ -391,6 +391,32 @@ describe('Simulation results', () => {
     await expectNoCreditChart(view);
   });
 
+  it('keeps checking on a run after a check fails, and drops the error once one succeeds', async () => {
+    let polls = 0;
+    await openSimulation({
+      'POST /api/simulation/runs': reply(202, accepted),
+      'GET /api/simulation/runs/run_1': () => (++polls === 1 ? reply(502, { error: 'Bad gateway' }) : runView()),
+    });
+    await fillRequired();
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(await results().findByRole('alert')).toHaveTextContent(/trying again/i);
+    expect(await screen.findByRole('table', { name: /scorecard/i }, { timeout: 5000 })).toBeInTheDocument();
+    expect(polls).toBe(2);
+    expect(results().queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('offers each chart’s numbers as a table, month by month', async () => {
+    await openSimulation({ 'GET /api/simulation/runs/latest': runView() });
+    const figure = (await screen.findByRole('img', { name: /total debt over time/i })).closest('figure')!;
+    await userEvent.click(within(figure).getByText(/show the numbers/i));
+    const table = within(figure).getByRole('table', { name: /total debt over time/i });
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Month', 'Minimums only', 'Avalanche']);
+    const rows = within(table).getAllByRole('row');
+    expect(rows).toHaveLength(25);
+    expect(within(rows[2]!).getByRole('rowheader')).toHaveTextContent('Feb 2027');
+    expect(within(rows[2]!).getAllByRole('cell').map((c) => c.textContent)).toEqual(['$30k', '$28k']);
+  });
+
   it('says why a run failed', async () => {
     await openSimulation({ 'GET /api/simulation/runs/latest': runView({ status: 'failed', results: null, error: 'The engine fell over' }) });
     expect(await results().findByRole('alert')).toHaveTextContent(/the engine fell over/i);

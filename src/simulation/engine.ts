@@ -7,6 +7,7 @@ import {
   createDebt,
   currentAprBps,
   type DebtState,
+  interestToRepay,
   minimumDue,
   missPayment,
   newLoan,
@@ -142,13 +143,17 @@ export interface Timeline {
   calendar: (m: number) => { year: number; month: number };
 }
 
+/** Months simulated: through the later earner's retirement, so every strategy is judged over the same span. */
+export function horizonMonths(earners: Array<{ age: number | null; retirementAge: number | null }>): number {
+  const working = earners.map((e) => Math.max(0, ((e.retirementAge ?? 0) - (e.age ?? 0)) * 12));
+  return Math.min(MAX_HORIZON_MONTHS, Math.max(12, ...working));
+}
+
 export function timeline(inputs: SimulationInputs): Timeline {
   const [y, mo] = inputs.asOf.split('-').map(Number) as [number, number];
   const startYear = mo === 12 ? y + 1 : y;
   const startMonth = mo === 12 ? 1 : mo + 1;
-  // Through the later earner's retirement, so every strategy is judged over the same span.
-  const working = inputs.earners.map((e) => Math.max(0, ((e.retirementAge ?? 0) - (e.age ?? 0)) * 12));
-  const months = Math.min(MAX_HORIZON_MONTHS, Math.max(12, ...working));
+  const months = horizonMonths(inputs.earners);
   const calendar = (m: number) => {
     const total = startMonth - 1 + m;
     return { year: startYear + Math.floor(total / 12), month: (total % 12) + 1 };
@@ -214,8 +219,11 @@ class Household {
   private readonly earners: EarnerState[];
   /** The household's estimated score; null when no score was entered. */
   private readonly credit: CreditScore | null;
-  /** Ids of the planned loans taken out so far. */
-  private readonly plannedIds = new Set<string>();
+  /**
+   * Loans carrying planned borrowing → the share of their interest that counts as planned-loan
+   * interest: 1 for a planned loan, its share of the balance for a refinance loan that took one.
+   */
+  private readonly plannedShare = new Map<string, number>();
   /** Refinance offers already taken, by index; each is used once. */
   private readonly usedOffers = new Set<number>();
   /** Debt id → the refinance loan that took its balance. */
@@ -342,6 +350,17 @@ class Household {
       available -= due;
       minimums += due;
     }
+    // A minimum that can't be met in full still gets whatever is left (it's still late), so no
+    // money reaches the strategy while a required payment goes short.
+    for (const id of this.events.missedPayments) {
+      if (available <= 0) break;
+      const d = this.debts.find((x) => x.id === id)!;
+      const x = payDebt(d, Math.min(available, dues.get(id)!), 'minimum', m);
+      if (d.internal) this.traditional += x;
+      paid.set(id, x);
+      available -= x;
+      minimums += x;
+    }
 
     // LEFTOVER, then the bonus by the bonus rule
     const leftover = available;
@@ -360,7 +379,7 @@ class Household {
     }
     const utilizationBps = this.utilization();
     const creditScore = this.credit?.scoreAt(m, utilizationBps) ?? null;
-    this.refinance(m, creditScore, dues, leftover);
+    this.refinance(m, creditScore, dues, paid, leftover);
     this.borrowPlanned(m, creditScore);
 
     return {
@@ -403,7 +422,7 @@ class Household {
       taxableCents: this.taxable,
       hsaCents: this.hsa,
       collateralCents: sum(this.collateral.map((c) => c.valueCents)),
-      plannedLoanInterestCents: sum([...this.plannedIds].map((id) => interest.get(id) ?? 0)),
+      plannedLoanInterestCents: Math.round(sum([...this.plannedShare].map(([id, s]) => (interest.get(id) ?? 0) * s))),
       netWorthCents: this.netWorth(),
       events: this.events,
     };
@@ -438,7 +457,7 @@ class Household {
       loan.refinanceable = p.type === 'personal' || p.type === 'other';
       borrow(loan, p.amountCents, aprBps);
       this.debts.push(loan);
-      this.plannedIds.add(loan.id);
+      this.plannedShare.set(loan.id, 1);
       if (p.type === 'auto') this.collateral.push({ valueCents: p.amountCents, factor: (1 - CAR_DEPRECIATION_BPS / 10_000) ** (1 / 12) });
       if (p.type === 'mortgage') this.collateral.push({ valueCents: p.amountCents, factor: 1 });
       this.credit?.newLoan(m);
@@ -451,10 +470,12 @@ class Household {
    * unsecured loans whose blended APR is above its own, highest first, into one loan over its term,
    * the fee added. It takes only what the household can repay: the new payment must fit within the
    * minimums of the debts it takes plus this month's leftover, so a debt that would break that is
-   * skipped. It goes when the interest saved over the term, less the fee, clears the minimum; of
-   * several offers, the one that saves most. One refinance a month, and none just before a planned loan.
+   * skipped. It goes when it saves at least the minimum: interest to clear the debts at what the
+   * household pays on them now (this month's payments, at least their minimums), against interest
+   * on the new loan at that payment (or its own, if higher) plus the fee. Of several offers, the one
+   * that saves most. One refinance a month, and none just before a planned loan.
    */
-  private refinance(m: number, score: number | null, dues: Map<string, number>, leftover: number) {
+  private refinance(m: number, score: number | null, dues: Map<string, number>, paid: Map<string, number>, leftover: number) {
     const policy = this.strategy.refinance;
     if (policy.policy === 'never' || score === null || this.beforeLoan(m)) return;
     let best: { index: number; moving: DebtState[]; balance: number; savings: number } | null = null;
@@ -477,9 +498,9 @@ class Household {
       if (!principal) continue;
       const oldAprBps = Math.round(sum(moving.map((d) => balanceOf(d) * blendedAprBps(d, m))) / principal);
       const balance = principal + share(principal, o.feeBps);
-      // Interest (and the fee) to clear the same principal over the offer's term, before and after.
-      const cost = (cents: number, aprBps: number) => amortizedPayment(cents, aprBps, o.termMonths) * o.termMonths - principal;
-      const savings = cost(principal, oldAprBps) - cost(balance, o.aprBps);
+      const current = Math.max(minimums, sum(moving.map((d) => paid.get(d.id) ?? 0)));
+      const after = Math.max(current, amortizedPayment(balance, o.aprBps, o.termMonths));
+      const savings = interestToRepay(principal, oldAprBps, current) - interestToRepay(balance, o.aprBps, after) - (balance - principal);
       if (savings >= policy.minSavingsCents && (!best || savings > best.savings)) best = { index, moving, balance, savings };
     }
     if (!best) return;
@@ -489,6 +510,9 @@ class Household {
     const loan = newLoan(`refi-${index + 1}`, o.label, o.aprBps, minimum, false);
     borrow(loan, balance, o.aprBps);
     this.debts.push(loan);
+    // Planned borrowing it takes keeps counting as planned-loan interest, by its share of the balance.
+    const planned = sum(moving.map((d) => balanceOf(d) * (this.plannedShare.get(d.id) ?? 0))) / sum(moving.map(balanceOf));
+    if (planned > 0) this.plannedShare.set(loan.id, planned);
     // Paid off by the new loan; a card stays open with its limit.
     for (const d of moving) {
       for (const b of d.buckets) Object.assign(b, { balanceCents: 0, deferredCents: 0 });
@@ -514,10 +538,12 @@ class Household {
 
   /** Pays cards down, highest APR first, until utilization is just under 10%. Returns what's left. */
   private payCardsDown(cents: number, m: number, paid: Map<string, number>): number {
-    const cards = this.debts.filter((d) => d.isCard && d.creditLimitCents && balanceOf(d) > 0);
-    const allowed = Math.floor((sum(cards.map((d) => d.creditLimitCents!)) * 999) / 10_000);
-    let over = sum(cards.map(balanceOf)) - allowed;
+    // Every card's limit counts, as in `utilization`, including cards with nothing on them.
+    const withLimits = this.debts.filter((d) => d.isCard && d.creditLimitCents);
+    const allowed = Math.floor((sum(withLimits.map((d) => d.creditLimitCents!)) * 999) / 10_000);
+    let over = sum(withLimits.map(balanceOf)) - allowed;
     let rest = cents;
+    const cards = withLimits.filter((d) => balanceOf(d) > 0);
     for (const d of cards.sort((a, b) => currentAprBps(b, m) - currentAprBps(a, m))) {
       if (over <= 0 || rest <= 0) break;
       const x = payDebt(d, Math.min(rest, over), 'extra', m);
@@ -621,21 +647,31 @@ class Household {
   }
 
   /**
-   * Withdraws from Traditional, then Roth, enough to net `need` after income tax at the marginal
-   * rate and, before 59 1/2, the early-withdrawal penalty. Returns what it netted.
+   * Withdraws from Traditional, then Roth, enough to net `need`. Traditional dollars pay income tax
+   * at the marginal rate and, before 59½, the early-withdrawal penalty. Roth withdrawals from 59½
+   * are qualified and tax-free (the five-year rule is assumed met); before then, with no record of
+   * contributions versus earnings, they're taxed and penalized like Traditional. Returns what it netted.
    */
   private withdraw(need: number, m: number): number {
     const oldest = Math.max(...this.earners.map((e) => (e.input.age ?? 0) + m / 12));
-    const penalty = oldest < 59.5 ? this.table.retirement.earlyWithdrawalPenaltyBps : 0;
-    const keepBps = Math.max(1, 10_000 - penalty - this.pay.marginalBps);
-    const gross = Math.ceil((need * 10_000) / keepBps);
-    const fromTrad = Math.min(gross, Math.max(0, this.traditional));
-    const fromRoth = Math.min(gross - fromTrad, Math.max(0, this.roth));
+    const qualified = oldest >= 59.5;
+    const penalty = qualified ? 0 : this.table.retirement.earlyWithdrawalPenaltyBps;
+    const taxedKeepBps = Math.max(1, 10_000 - penalty - this.pay.marginalBps);
+    let rest = need;
+    /** Takes enough of `balance` to net `rest` at `keepBps`, or all of it; returns the gross taken. */
+    const take = (balance: number, keepBps: number) => {
+      const wanted = Math.ceil((rest * 10_000) / keepBps);
+      const gross = Math.min(wanted, Math.max(0, balance));
+      rest -= gross === wanted ? rest : Math.floor((gross * keepBps) / 10_000);
+      return gross;
+    };
+    const fromTrad = take(this.traditional, taxedKeepBps);
+    const fromRoth = rest > 0 ? take(this.roth, qualified ? 10_000 : taxedKeepBps) : 0;
     if (!fromTrad && !fromRoth) return 0;
     this.traditional -= fromTrad;
     this.roth -= fromRoth;
     this.events.tapped401k = true;
-    return fromTrad + fromRoth === gross ? need : Math.floor(((fromTrad + fromRoth) * keepBps) / 10_000);
+    return need - rest;
   }
 
   /** The last resort for spending nothing else covers. */
@@ -687,8 +723,8 @@ class Household {
 
   /**
    * INCOME: each earner's gross pay, less retirement deferrals (Traditional ones before income tax),
-   * less withholding. Federal tax is the household's annual tax on this month's pay annualized,
-   * a twelfth at a time; state and local tax are flat rates. A bonus is paid in its months as
+   * less withholding. Federal tax is the annual tax on this month's pay annualized, a twelfth at a
+   * time: one return when filing jointly, else one per earner; state and local tax are flat rates. A bonus is paid in its months as
    * target × rating × company factor, withheld at the flat supplemental rate, and kept apart from
    * the monthly budget (spec pitfall: bonuses are lump-sum events).
    */
@@ -697,7 +733,8 @@ class Household {
     const tx = this.inputs.taxes;
     const local = (cents: number) => share(cents, tx.stateTaxBps) + share(cents, tx.localTaxBps);
     let gross = 0;
-    let ordinary = 0;
+    /** Each earner's ordinary income this month: what their own return taxes when not filing jointly. */
+    const ordinary = this.earners.map(() => 0);
     let payroll = 0;
     let contributions = 0;
     let wageDeferrals = 0;
@@ -716,7 +753,7 @@ class Household {
       if (retired && m >= e.socialSecurityAt && e.input.socialSecurityMonthlyCents) {
         // Up to 85% of benefits are federally taxable; states mostly don't tax them.
         gross += e.input.socialSecurityMonthlyCents;
-        ordinary += share(e.input.socialSecurityMonthlyCents, 8500);
+        ordinary[i]! += share(e.input.socialSecurityMonthlyCents, 8500);
       }
       if (out) {
         this.shock = true;
@@ -735,7 +772,7 @@ class Household {
         const benefits = Math.min(e.unemploymentLeftCents, Math.round((weekly * 52) / 12));
         e.unemploymentLeftCents -= benefits;
         gross += benefits;
-        ordinary += benefits;
+        ordinary[i]! += benefits;
       }
       e.wasOut = out;
       if (!wages) return;
@@ -744,7 +781,7 @@ class Household {
       wageDeferrals += d.deferredCents;
       match += d.matchCents;
       gross += wages;
-      ordinary += wages - d.traditionalCents;
+      ordinary[i]! += wages - d.traditionalCents;
       payroll += payrollTax(wages, e.ytdWagesCents, t);
       e.ytdWagesCents += wages;
 
@@ -762,8 +799,16 @@ class Household {
       bonusTax += tax;
       bonusNet += bonus - b.deferredCents - tax;
     });
-    const fed = federalTax(ordinary * 12, tx.filingStatus ?? 'single', t);
-    const tax = Math.round(fed.taxCents / 12) + payroll + local(ordinary) + supplemental;
+    // Filing jointly is one return on the household's income; any other status is one per earner.
+    const status = tx.filingStatus ?? 'single';
+    let federal = 0;
+    let federalMarginalBps = 0;
+    for (const income of status === 'married_joint' ? [sum(ordinary)] : ordinary) {
+      const fed = federalTax(income * 12, status, t);
+      federal += Math.round(fed.taxCents / 12);
+      federalMarginalBps = Math.max(federalMarginalBps, fed.marginalBps);
+    }
+    const tax = federal + payroll + local(sum(ordinary)) + supplemental;
     return {
       grossCents: gross,
       taxCents: tax + bonusTax,
@@ -773,7 +818,7 @@ class Household {
       bonusGrossCents: bonusGross,
       bonusNetCents: bonusNet,
       wagesCents,
-      marginalBps: fed.marginalBps + tx.stateTaxBps + tx.localTaxBps,
+      marginalBps: federalMarginalBps + tx.stateTaxBps + tx.localTaxBps,
     };
   }
 

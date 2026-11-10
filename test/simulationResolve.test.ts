@@ -280,6 +280,23 @@ describe('resolveInputs', () => {
     expect(resolveInputs(refi, derived()).missing).toEqual([scoreNeeded]);
   });
 
+  it('refuses an expected return of −100% or less, which the return model cannot use', () => {
+    const form = completeForm();
+    form.simulation.returnMeanBps = -10_000;
+    expect(resolveInputs(form, derived()).missing).toEqual([{ path: 'simulation.returnMeanBps', label: 'Expected return must be above −100%' }]);
+    form.simulation.returnMeanBps = -9_000;
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+  });
+
+  it('caps the runs so a long horizon stays within the memory and time budget', () => {
+    // Ages 52 to 65: 156 months, so at most 1,500,000 / 156 = 9,615 runs.
+    const form = completeForm();
+    form.simulation.runs = 9_616;
+    expect(resolveInputs(form, derived()).missing).toEqual([{ path: 'simulation.runs', label: 'Runs: at most 9,615 for a 13-year horizon' }]);
+    form.simulation.runs = 9_615;
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+  });
+
   it('uses a flat state income tax rate, 5% unless one is typed', () => {
     const form = completeForm();
     expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(500);

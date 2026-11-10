@@ -104,6 +104,14 @@ describe('before a planned loan', () => {
     expect(months[5]!.creditScore).toBe(730);
   });
 
+  it('counts every card’s limit toward the target, including cards with nothing on them', () => {
+    // Two $10,000 cards, $1,500 on one: already 7.5% overall, so only the minimum is paid.
+    const debts = [card({ balanceCents: 150_000, creditLimitCents: 1_000_000 }), card({ accountId: 'empty', balanceCents: 0, creditLimitCents: 1_000_000 })];
+    const paid = (preBorrowingMonths: number) =>
+      runPath(withLoan({ plannedBorrowing: [{ ...autoLoan, month: '2027-06' }] }, { debts, settings: { preBorrowingMonths } }), 'minimums-only').months[2]!.debts.card!.paidCents;
+    expect(paid(3)).toBe(paid(0));
+  });
+
   it('leaves cards alone when the setting is 0', () => {
     expect(runPath(setup(0), 'minimums-only').months[2]!.utilizationBps).toBeGreaterThan(3000);
   });
@@ -157,6 +165,37 @@ describe('refinancing', () => {
     expect(m0.debts.card!.balanceCents).toBe(0);
     expect(m0.debts.personal!.balanceCents).toBeGreaterThan(900_000);
     expect(m0.debts['refi-1']!.balanceCents).toBeLessThan(450_000);
+  });
+
+  it('judges savings against what the household already pays, not a fresh schedule', () => {
+    // A $6,000 card at 24%: minimums alone would take years, but avalanche clears it within months.
+    const inputs = makeInputs({
+      earners: [earner({ grossSalaryCents: 2_400_000, retirementAge: 50 })],
+      debts: [card({ balanceCents: 600_000, creditLimitCents: 1_000_000 })],
+      credit: { ...score(700), refinanceOffers: [offer] },
+      settings: { refinance: 'when_worth_it', refinanceMinSavingsCents: 50_000 },
+    });
+    const refinanced = (strategy: string) => runPath(inputs, strategy).months.flatMap((m) => m.events.refinanced);
+    expect(refinanced('minimums-only')).toEqual(['Consolidation loan']);
+    expect(refinanced('avalanche')).toEqual([]);
+  });
+
+  it('keeps counting a planned loan’s interest after it is refinanced', () => {
+    const inputs = makeInputs({
+      credit: {
+        ...score(700),
+        rateTable: rates({ good: 1800 }, 'personal'),
+        plannedBorrowing: [{ type: 'personal', amountCents: 1_000_000, month: '2027-02', termMonths: 48 }],
+        refinanceOffers: [offer],
+      },
+      settings: { refinance: 'when_worth_it', preBorrowingMonths: 0 },
+    });
+    const months = runPath(inputs, 'minimums-only').months;
+    const at = months.findIndex((m) => m.events.refinanced.length > 0);
+    expect(at).toBe(2);
+    const next = months[at + 1]!;
+    expect(next.plannedLoanInterestCents).toBeGreaterThan(0);
+    expect(next.plannedLoanInterestCents).toBe(next.debts['refi-1']!.interestCents);
   });
 
   it('waits until the score reaches what the offer needs', () => {

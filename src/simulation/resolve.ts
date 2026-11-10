@@ -1,3 +1,4 @@
+import { horizonMonths } from './engine.js';
 import { alignForm, GOALS, type LOAN_TYPES, type SimulationForm } from './form.js';
 import type { DerivedDebt, DerivedHousehold } from './household.js';
 import { buildStrategies, type StrategySettings } from './strategies.js';
@@ -12,6 +13,14 @@ export interface MissingInput {
   path: string;
   label: string;
 }
+
+/**
+ * Work a run may take on: runs × months simulated. Every strategy's runs are held in memory until
+ * the scorecard is built, and the run happens inside the server, so this bounds both memory and
+ * time (about two minutes at the limit).
+ */
+export const MAX_RUNS = 10_000;
+export const MAX_RUN_MONTHS = 1_500_000;
 
 const LOAN_TYPE_PLURALS: Record<(typeof LOAN_TYPES)[number], string> = {
   auto: 'auto loans',
@@ -351,8 +360,16 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     }
   }
 
+  // The return model takes the log of 1 + the mean return.
+  if (simulation.returnMeanBps <= -10_000) missing.push({ path: 'simulation.returnMeanBps', label: 'Expected return must be above −100%' });
+  const months = horizonMonths(earners);
+  const maxRuns = Math.min(MAX_RUNS, Math.floor(MAX_RUN_MONTHS / months));
+  if (simulation.runs > maxRuns) {
+    missing.push({ path: 'simulation.runs', label: `Runs: at most ${maxRuns.toLocaleString('en-US')} for a ${Math.round(months / 12)}-year horizon` });
+  }
+
   // Required answers are reported in the form's order.
-  const order = ['earners.', 'spending.', 'debts.', 'taxes.', 'credit.', 'strategies.'];
+  const order = ['earners.', 'spending.', 'debts.', 'taxes.', 'credit.', 'simulation.', 'strategies.'];
   missing.sort((x, y) => order.findIndex((o) => x.path.startsWith(o)) - order.findIndex((o) => y.path.startsWith(o)));
 
   return {

@@ -213,6 +213,7 @@ export const simulationResults = (): SimulationResults => {
     netWorth5y: null,
     netWorth10y: null,
     netWorthEnd: stat(10_000_000, 12_000_000, 14_000_000),
+    flexibleMonth: flat(12),
     monthsOver30Utilization: flat(24),
     plannedLoanScore: stat(690, 712, 731),
     plannedLoanInterest: stat(300_000, 320_000, 350_000),
@@ -253,7 +254,7 @@ export const simulationResults = (): SimulationResults => {
     ],
     winners: {
       interest: ['avalanche'], debtFreeMonth: ['avalanche'], firstPayoffMonth: [], payoffsYear1: [], lowestBuffer: [], missedPaymentRuns: [],
-      tapped401kRuns: [], shortfallBorrowing: [], retirement: [], netWorth5y: [], netWorth10y: [], netWorthEnd: [], monthsOver30Utilization: ['avalanche'],
+      tapped401kRuns: [], shortfallBorrowing: [], retirement: [], netWorth5y: [], netWorth10y: [], netWorthEnd: [], flexibleMonth: [], monthsOver30Utilization: ['avalanche'],
       plannedLoanScore: ['avalanche'], plannedLoanInterest: ['avalanche'], overall: ['avalanche'],
     },
     plannedLoans: [{ month: '2028-03', label: 'Auto loan' }],
