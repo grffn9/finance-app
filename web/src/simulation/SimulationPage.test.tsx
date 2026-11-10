@@ -4,10 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { fakeServer, reply } from '../test/fakeServer';
 import { renderApp } from '../test/renderApp';
-import { blankForm, card, derivedHousehold, simulationView } from '../test/simulationFixtures';
+import { blankForm, card, derivedHousehold, runView, simulationView } from '../test/simulationFixtures';
 import type { SimulationForm } from './types';
 
-const accepted = { runId: 'run_1', status: 'engine_not_implemented' };
+const accepted = { runId: 'run_1', status: 'running' };
 
 async function openSimulation(routes = {}) {
   const server = await renderApp({ 'GET /api/simulation': simulationView(), ...routes });
@@ -68,8 +68,7 @@ describe('Simulation tab', () => {
     await userEvent.type(group(/Venture ••9999/).getByLabelText(/^apr/i), '19.99');
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
 
-    expect(await screen.findByRole('status')).toHaveTextContent(/inputs accepted/i);
-    expect(screen.getByRole('status')).toHaveTextContent(/engine isn.t built yet/i);
+    expect(await screen.findByRole('status')).toHaveTextContent(/simulation started/i);
     const form = sentForm(server, '/api/simulation/runs')!;
     expect(form.earners[0]).toMatchObject({ userId: 'u_alex', grossSalaryCents: 9_000_000, age: 52, retirementAge: 65 });
     expect(form.debts[0]).toMatchObject({ accountId: 'acc_venture', aprBps: 1999, minimumPaymentCents: null });
@@ -308,5 +307,67 @@ describe('tab memory', () => {
     fakeServer({ 'GET /api/simulation': simulationView() });
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Income' })).toBeInTheDocument();
+  });
+});
+
+describe('Simulation results', () => {
+  const results = () => within(screen.getByRole('region', { name: 'Results' }));
+
+  it('waits for a run after Simulate, then shows the scorecard with the best value in each row marked', async () => {
+    let polls = 0;
+    await openSimulation({
+      'POST /api/simulation/runs': reply(202, accepted),
+      'GET /api/simulation/runs/run_1': () => (++polls === 1 ? runView({ status: 'running', results: null }) : runView()),
+    });
+    await fillRequired();
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(await screen.findByText(/running the simulation/i)).toBeInTheDocument();
+
+    const scorecard = await screen.findByRole('table', { name: /scorecard/i }, { timeout: 3000 });
+    expect(polls).toBeGreaterThan(1);
+    expect(within(scorecard).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['', 'Minimums only', 'Avalanche']);
+    const row = (name: RegExp) => within(within(scorecard).getByRole('rowheader', { name }).closest('tr')!).getAllByRole('cell');
+    // Median first, then the 10th–90th percentile range.
+    const [minimums, avalanche] = row(/total interest/i);
+    expect(minimums).toHaveTextContent('$28k');
+    expect(minimums).not.toHaveTextContent(/best/i);
+    expect(avalanche).toHaveTextContent('$12k');
+    expect(avalanche).toHaveTextContent('$10k – $15k');
+    expect(avalanche).toHaveTextContent(/best/i);
+    // A debt that is never cleared within the horizon, and a month shown as a date.
+    expect(row(/debt-free/i).map((c) => c.textContent)).toEqual(['Not by retirement', expect.stringContaining('Aug 2028')]);
+    expect(row(/overall/i)[1]).toHaveTextContent(/80.*best/i);
+    expect(results().getByText(/1,000 runs/)).toBeInTheDocument();
+  });
+
+  it('draws total debt and median net worth over time, one line per strategy', async () => {
+    await openSimulation({ 'GET /api/simulation/runs/latest': runView() });
+    const debtChart = await screen.findByRole('img', { name: /total debt over time/i });
+    expect(debtChart.querySelectorAll('[data-series]')).toHaveLength(2);
+    expect(screen.getByRole('img', { name: /median net worth/i })).toBeInTheDocument();
+    const legend = results().getByRole('list', { name: /strategies/i });
+    expect(within(legend).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Minimums only', 'Avalanche']);
+  });
+
+  it('shows the latest run when the page opens, with what this version leaves out', async () => {
+    await openSimulation({ 'GET /api/simulation/runs/latest': runView() });
+    expect(await screen.findByRole('table', { name: /scorecard/i })).toBeInTheDocument();
+    expect(results().getByText(/credit score bands/i)).toBeInTheDocument();
+  });
+
+  it('says why a run failed', async () => {
+    await openSimulation({ 'GET /api/simulation/runs/latest': runView({ status: 'failed', results: null, error: 'The engine fell over' }) });
+    expect(await results().findByRole('alert')).toHaveTextContent(/the engine fell over/i);
+  });
+
+  it('sends a flat state income tax rate', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    await fillRequired();
+    const field = screen.getByLabelText(/state income tax/i);
+    expect(field).toHaveAttribute('placeholder', 'Default: 5%');
+    await userEvent.type(field, '7.15');
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    expect(sentForm(server, '/api/simulation/runs')!.taxes.stateTaxBps).toBe(715);
   });
 });

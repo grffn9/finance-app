@@ -4,7 +4,7 @@ import { TokenCipher } from './lib/crypto.js';
 import { createProviders, type Providers } from './providers/registry.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtService } from './services/debtService.js';
-import { SimulationService } from './services/simulationService.js';
+import { type SimulationEngine, SimulationService } from './services/simulationService.js';
 import { SyncService, type Logger } from './services/syncService.js';
 
 export interface AppServices {
@@ -17,7 +17,12 @@ export interface AppServices {
 }
 
 /** Composition root: the only place that knows how the pieces are wired together. */
-export function createServices(env: Env, log: Logger, overrides: Partial<Pick<AppServices, 'db' | 'providers'>> = {}): AppServices {
+export interface ServiceOverrides extends Partial<Pick<AppServices, 'db' | 'providers'>> {
+  /** Replaces the simulation engine (tests use one that fails). */
+  simulationEngine?: SimulationEngine;
+}
+
+export function createServices(env: Env, log: Logger, overrides: ServiceOverrides = {}): AppServices {
   const db = overrides.db ?? createDb();
   const providers = overrides.providers ?? createProviders(env);
   const cipher = new TokenCipher(env.TOKEN_ENCRYPTION_KEY);
@@ -29,7 +34,7 @@ export function createServices(env: Env, log: Logger, overrides: Partial<Pick<Ap
     sync,
     connections: new ConnectionService(db, providers, cipher, sync),
     debts,
-    simulation: new SimulationService(db, debts),
+    simulation: new SimulationService(db, debts, overrides.simulationEngine),
   };
 }
 

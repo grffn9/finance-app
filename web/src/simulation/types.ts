@@ -178,6 +178,8 @@ export interface SimulationForm {
     filingStatus: FilingStatus | null;
     dependents: number | null;
     state: string | null;
+    /** State income tax as one flat rate. */
+    stateTaxBps: number | null;
     localTaxBps: number | null;
     deduction: 'auto' | 'standard' | 'itemize' | null;
     retirementTaxRateBps: number | null;
@@ -296,7 +298,7 @@ export interface SimulationDefaults {
   };
   spending: { cuttableBps: number; expenseInflationBps: number };
   assets: { minimumCheckingCents: number; savingsApyBps: number };
-  taxes: { dependents: number; localTaxBps: number; deduction: 'auto' | 'standard' | 'itemize'; retirementTaxRateBps: number };
+  taxes: { dependents: number; stateTaxBps: number; localTaxBps: number; deduction: 'auto' | 'standard' | 'itemize'; retirementTaxRateBps: number };
   simulation: {
     returnMeanBps: number;
     returnSdBps: number;
@@ -338,5 +340,82 @@ export interface SimulationView {
 
 export interface RunAccepted {
   runId: string;
-  status: 'engine_not_implemented';
+  status: 'running';
+}
+
+// ─── Results (src/simulation/scorecard.ts, src/services/simulationService.ts) ───
+
+/** `engine_not_implemented` is left on runs submitted before the engine existed. */
+export type RunStatus = 'running' | 'done' | 'failed' | 'engine_not_implemented';
+
+export interface RunView {
+  runId: string;
+  status: RunStatus;
+  createdAt: string;
+  results: SimulationResults | null;
+  error: string | null;
+}
+
+export type MetricId =
+  | 'interest'
+  | 'debtFreeMonth'
+  | 'firstPayoffMonth'
+  | 'payoffsYear1'
+  | 'lowestBuffer'
+  | 'missedPaymentRuns'
+  | 'tapped401kRuns'
+  | 'shortfallBorrowing'
+  | 'retirement'
+  | 'netWorth5y'
+  | 'netWorth10y'
+  | 'netWorthEnd'
+  | 'monthsOver30Utilization';
+
+export interface MetricDef {
+  id: MetricId;
+  label: string;
+  /** month: a month number from the start (1 = the first simulated month); months: a duration. */
+  unit: 'cents' | 'month' | 'months' | 'percent' | 'count';
+  better: 'lower' | 'higher';
+  goal: Goal;
+  /** Share of runs, the same in every percentile. */
+  rate?: true;
+}
+
+/** A metric across runs. null where it never happened within the horizon. */
+export interface Stat {
+  p10: number | null;
+  p50: number | null;
+  p90: number | null;
+}
+
+export type SeriesId = 'totalDebt' | 'netWorth' | 'bufferMonths' | 'obligations';
+
+export interface Band {
+  p10: Array<number | null>;
+  p50: Array<number | null>;
+  p90: Array<number | null>;
+}
+
+export interface StrategyResult {
+  id: string;
+  label: string;
+  description: string;
+  metrics: Record<MetricId, Stat | null>;
+  overallScore: number;
+  series: Record<SeriesId, Band>;
+}
+
+/** Money is in today's dollars (cents). */
+export interface SimulationResults {
+  version: 1;
+  asOf: string;
+  months: string[];
+  runs: number;
+  seed: number;
+  deterministic: boolean;
+  metrics: MetricDef[];
+  strategies: StrategyResult[];
+  winners: Record<MetricId | 'overall', string[]>;
+  notes: string[];
 }

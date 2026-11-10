@@ -1,10 +1,14 @@
 import type { Db } from '../db.js';
+import { simulateAsync } from '../simulation/engine.js';
 import { alignForm, emptyForm, parseForm, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
-import { DEFAULTS, type MissingInput, resolveInputs } from '../simulation/resolve.js';
+import { DEFAULTS, type MissingInput, resolveInputs, type SimulationInputs } from '../simulation/resolve.js';
+import type { SimulationResults } from '../simulation/scorecard.js';
 import type { DebtService } from './debtService.js';
 
 const FORM_ID = 'household';
+const INTERRUPTED = 'The server restarted before this run finished. Simulate again.';
+const STOPPED = 'The server stopped before this run finished. Simulate again.';
 
 export interface SimulationFormView {
   derived: DerivedHousehold;
@@ -16,15 +20,33 @@ export interface SimulationFormView {
   missing: MissingInput[];
 }
 
-export type RunResult =
-  | { ok: true; runId: string; status: 'engine_not_implemented' }
-  | { ok: false; missing: MissingInput[] };
+export type RunResult = { ok: true; runId: string; status: 'running' } | { ok: false; missing: MissingInput[] };
+
+/** Stored run statuses. `engine_not_implemented` is left on runs submitted before the engine existed. */
+export type RunStatus = 'running' | 'done' | 'failed' | 'engine_not_implemented';
+
+export interface RunView {
+  runId: string;
+  status: RunStatus;
+  createdAt: string;
+  results: SimulationResults | null;
+  error: string | null;
+}
+
+/** Runs the engine over resolved inputs, giving up when `signal` aborts. Swappable so tests can make it fail. */
+export type SimulationEngine = (inputs: SimulationInputs, signal: AbortSignal) => Promise<SimulationResults>;
 
 /** The simulation form: derived bank data, what the household typed, and submitted runs. */
 export class SimulationService {
+  /** Runs still working in this process, so shutdown can wait for them to be saved. */
+  private readonly inFlight = new Set<Promise<void>>();
+  /** Aborted on shutdown, so runs in progress stop instead of holding the server open. */
+  private readonly stopping = new AbortController();
+
   constructor(
     private readonly db: Db,
     private readonly debts: DebtService,
+    private readonly engine: SimulationEngine = (inputs, signal) => simulateAsync(inputs, { signal }),
   ) {}
 
   async getForm(today: Date = new Date()): Promise<SimulationFormView> {
@@ -43,7 +65,7 @@ export class SimulationService {
 
   /**
    * Saves the form, then resolves it against current bank data. With every required answer
-   * present, records a run. The engine doesn't exist yet, so the run stops there.
+   * present, records a run and starts the engine on it in the background; poll `getRun`.
    */
   async run(input: unknown, today: Date = new Date()): Promise<RunResult> {
     const form = await this.saveForm(input);
@@ -52,9 +74,46 @@ export class SimulationService {
     if (missing.length) return { ok: false, missing };
 
     const run = await this.db.simulationRun.create({
-      data: { status: 'engine_not_implemented', formJson: JSON.stringify(form), inputsJson: JSON.stringify(inputs) },
+      data: { status: 'running', formJson: JSON.stringify(form), inputsJson: JSON.stringify(inputs), createdAt: today },
     });
-    return { ok: true, runId: run.id, status: 'engine_not_implemented' };
+    const job = this.execute(run.id, inputs).finally(() => this.inFlight.delete(job));
+    this.inFlight.add(job);
+    return { ok: true, runId: run.id, status: 'running' };
+  }
+
+  async getRun(id: string): Promise<RunView | null> {
+    const row = await this.db.simulationRun.findUnique({ where: { id } });
+    return row ? toView(row) : null;
+  }
+
+  async latestRun(): Promise<RunView | null> {
+    const row = await this.db.simulationRun.findFirst({ orderBy: { createdAt: 'desc' } });
+    return row ? toView(row) : null;
+  }
+
+  /** At startup: runs left `running` by a server that stopped will never finish. */
+  async failInterruptedRuns(): Promise<void> {
+    if (this.inFlight.size) return;
+    await this.db.simulationRun.updateMany({ where: { status: 'running' }, data: { status: 'failed', resultsJson: JSON.stringify({ error: INTERRUPTED }) } });
+  }
+
+  /** Stops runs in progress and resolves once each has been saved as failed. */
+  async close(): Promise<void> {
+    this.stopping.abort(new Error(STOPPED));
+    await Promise.all([...this.inFlight]);
+  }
+
+  /** Runs the engine and saves what it returns, or why it failed (in `resultsJson`, as `{error}`). */
+  private async execute(runId: string, inputs: SimulationInputs): Promise<void> {
+    let data: { status: RunStatus; resultsJson: string };
+    try {
+      data = { status: 'done', resultsJson: JSON.stringify(await this.engine(inputs, this.stopping.signal)) };
+    } catch (err) {
+      const error = this.stopping.signal.aborted ? STOPPED : err instanceof Error ? err.message : String(err);
+      data = { status: 'failed', resultsJson: JSON.stringify({ error }) };
+    }
+    // The run may have been deleted meanwhile; there's nothing left to save it to.
+    await this.db.simulationRun.updateMany({ where: { id: runId }, data });
   }
 
   private async loadForm(): Promise<SimulationForm | null> {
@@ -67,4 +126,16 @@ export class SimulationService {
       return null;
     }
   }
+}
+
+function toView(row: { id: string; status: string; createdAt: Date; resultsJson: string | null }): RunView {
+  const stored = row.resultsJson ? (JSON.parse(row.resultsJson) as SimulationResults | { error: string }) : null;
+  const failed = row.status === 'failed';
+  return {
+    runId: row.id,
+    status: row.status as RunStatus,
+    createdAt: row.createdAt.toISOString(),
+    results: !failed && stored && !('error' in stored) ? stored : null,
+    error: failed ? ((stored as { error?: string } | null)?.error ?? 'The run failed.') : null,
+  };
 }

@@ -1,10 +1,14 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Api, ApiError, UnauthorizedError } from '../api';
 import { FormCtx, type FormState } from './controls';
 import { AssetsSection, CreditSection, DebtsSection, IncomeSection, SettingsSection, SpendingSection, StrategiesSection, TaxesSection, type Update } from './sections';
-import type { MissingInput, SimulationForm, SimulationView } from './types';
+import { SimulationResultsPanel } from './Results';
+import type { MissingInput, RunView, SimulationForm, SimulationView } from './types';
 
-type Notice = { kind: 'saved' } | { kind: 'accepted'; runId: string } | null;
+/** How often a running simulation is checked on. */
+const POLL_MS = 1000;
+
+type Notice = { kind: 'saved' } | { kind: 'started' } | null;
 
 /**
  * The simulation input form. Values worked out from bank data show as placeholders; anything
@@ -19,6 +23,10 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [invalid, setInvalid] = useState(false);
+  const [run, setRun] = useState<RunView | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  /** A run just submitted is checked at once; after that, every POLL_MS. */
+  const checkNow = useRef(false);
 
   useEffect(() => {
     let discarded = false;
@@ -35,6 +43,45 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
       discarded = true;
     };
   }, [api, onError]);
+
+  // The latest run's results, if there are any (404 until something has been simulated).
+  useEffect(() => {
+    let discarded = false;
+    api.getLatestSimulationRun().then(
+      (r) => !discarded && setRun((current) => current ?? r),
+      (err: unknown) => {
+        if (discarded || (err instanceof ApiError && err.status === 404)) return;
+        if (err instanceof UnauthorizedError) onError(err);
+        else setRunError(err instanceof Error ? err.message : String(err));
+      },
+    );
+    return () => {
+      discarded = true;
+    };
+  }, [api, onError]);
+
+  // While a run is going, check on it until it's done or failed.
+  useEffect(() => {
+    if (run?.status !== 'running') return;
+    let discarded = false;
+    const timer = setTimeout(
+      () =>
+        api.getSimulationRun(run.runId).then(
+          (r) => !discarded && setRun(r),
+          (err: unknown) => {
+            if (discarded) return;
+            if (err instanceof UnauthorizedError) onError(err);
+            else setRunError(err instanceof Error ? err.message : String(err));
+          },
+        ),
+      checkNow.current ? 0 : POLL_MS,
+    );
+    checkNow.current = false;
+    return () => {
+      discarded = true;
+      clearTimeout(timer);
+    };
+  }, [api, run, onError]);
 
   const setError = useCallback((name: string, message: string | null) => {
     setErrors((prev) => {
@@ -83,7 +130,10 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
     void send(async (f) => {
       const { runId } = await api.runSimulation(f);
       setMissing([]);
-      setNotice({ kind: 'accepted', runId });
+      setNotice({ kind: 'started' });
+      setRunError(null);
+      checkNow.current = true;
+      setRun({ runId, status: 'running', createdAt: new Date().toISOString(), results: null, error: null });
     });
   };
 
@@ -137,9 +187,7 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
           )}
           {notice && (
             <div role="status" className="notice notice-ok">
-              {notice.kind === 'saved'
-                ? 'Draft saved.'
-                : `Inputs accepted (run ${notice.runId}). The simulation engine isn't built yet, so there are no results to show.`}
+              {notice.kind === 'saved' ? 'Draft saved.' : 'Simulation started. Results appear below when it finishes.'}
             </div>
           )}
           <div className="sim-footer-actions">
@@ -153,6 +201,7 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
           </div>
         </div>
       </form>
+      <SimulationResultsPanel run={run} error={runError} />
     </FormCtx.Provider>
   );
 }

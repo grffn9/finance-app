@@ -34,7 +34,7 @@ export const DEFAULTS = {
   },
   spending: { cuttableBps: 5000, expenseInflationBps: 300 },
   assets: { minimumCheckingCents: 100_000, savingsApyBps: 0 },
-  taxes: { dependents: 0, localTaxBps: 0, deduction: 'auto' as const, retirementTaxRateBps: 1500 },
+  taxes: { dependents: 0, stateTaxBps: 500, localTaxBps: 0, deduction: 'auto' as const, retirementTaxRateBps: 1500 },
   simulation: {
     returnMeanBps: 700,
     returnSdBps: 1500,
@@ -109,6 +109,7 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     const companyFactors = e.companyFactors ?? DEFAULTS.earner.companyFactors;
     if (!sumsTo100(bonusRatings)) missing.push({ path: `${p}.bonusRatings`, label: `${name}: bonus rating chances must add up to 100%` });
     if (!sumsTo100(companyFactors)) missing.push({ path: `${p}.companyFactors`, label: `${name}: company-performance chances must add up to 100%` });
+    if ((e.bonusTargetCents ?? 0) > 0 && !e.bonusMonths?.length) missing.push({ path: `${p}.bonusMonths`, label: `${name}: bonus months` });
 
     return {
       userId: e.userId,
@@ -265,6 +266,7 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     filingStatus: need(t.filingStatus, 'taxes.filingStatus', 'Filing status'),
     dependents: pick(t.dependents, DEFAULTS.taxes.dependents)!,
     state: need(t.state, 'taxes.state', 'State'),
+    stateTaxBps: pick(t.stateTaxBps, DEFAULTS.taxes.stateTaxBps)!,
     localTaxBps: pick(t.localTaxBps, DEFAULTS.taxes.localTaxBps)!,
     deduction: pick(t.deduction, DEFAULTS.taxes.deduction)!,
     retirementTaxRateBps: pick(t.retirementTaxRateBps, DEFAULTS.taxes.retirementTaxRateBps)!,

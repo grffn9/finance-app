@@ -166,6 +166,8 @@ export const formSchema = z.object({
     filingStatus: n(z.enum(FILING_STATUSES)),
     dependents: n(int(0, 20)),
     state: n(z.string().regex(/^[A-Z]{2}$/, 'Two-letter state code')),
+    /** State income tax as one flat rate (state brackets aren't built in yet). */
+    stateTaxBps: n(pct),
     localTaxBps: n(pct),
     deduction: n(z.enum(['auto', 'standard', 'itemize'])),
     retirementTaxRateBps: n(pct),

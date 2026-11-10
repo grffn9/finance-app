@@ -1,4 +1,19 @@
-import type { DerivedDebt, DerivedHousehold, EarnerForm, DebtForm, SimulationDefaults, SimulationForm, SimulationView } from '../simulation/types';
+import type {
+  Band,
+  DebtForm,
+  DerivedDebt,
+  DerivedHousehold,
+  EarnerForm,
+  MetricDef,
+  MetricId,
+  RunView,
+  SimulationDefaults,
+  SimulationForm,
+  SimulationResults,
+  SimulationView,
+  Stat,
+  StrategyResult,
+} from '../simulation/types';
 
 const nulls = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map((k) => [k, null])) as Record<K, null>;
 
@@ -115,7 +130,7 @@ export const defaults: SimulationDefaults = {
   },
   spending: { cuttableBps: 5000, expenseInflationBps: 300 },
   assets: { minimumCheckingCents: 100_000, savingsApyBps: 0 },
-  taxes: { dependents: 0, localTaxBps: 0, deduction: 'auto', retirementTaxRateBps: 1500 },
+  taxes: { dependents: 0, stateTaxBps: 500, localTaxBps: 0, deduction: 'auto', retirementTaxRateBps: 1500 },
   simulation: {
     returnMeanBps: 700, returnSdBps: 1500, feesBps: 20, inflationBps: 250, shortfallAprBps: 2500,
     correlationMarketLayoffBps: 3000, correlationMarketBonusBps: 4000, correlationLayoffBonusBps: 3000, runs: 1000, seed: 42, goalWeight: 5,
@@ -134,7 +149,7 @@ export const blankForm = (h: DerivedHousehold = derivedHousehold()): SimulationF
   spending: nulls(['essentialMonthlyCents', 'discretionaryMonthlyCents', 'cuttableBps', 'expenseInflationBps', 'seasonalBills', 'plannedExpenses', 'recurringExpenses', 'healthcareOopMaxCents'] as const),
   debts: h.debts.map((d) => blankDebt(d.accountId)),
   assets: nulls(['cashCents', 'minimumCheckingCents', 'savingsApyBps', 'traditionalCents', 'rothCents', 'taxableCents', 'hsaCents', 'hsaInvested'] as const),
-  taxes: nulls(['filingStatus', 'dependents', 'state', 'localTaxBps', 'deduction', 'retirementTaxRateBps'] as const),
+  taxes: nulls(['filingStatus', 'dependents', 'state', 'stateTaxBps', 'localTaxBps', 'deduction', 'retirementTaxRateBps'] as const),
   credit: nulls(['scores', 'latePayments', 'oldestAccountYears', 'accountCount', 'hardInquiries', 'plannedBorrowing', 'rateTable', 'refinanceOffers'] as const),
   simulation: {
     ...nulls(['returnMeanBps', 'returnSdBps', 'feesBps', 'inflationBps', 'shortfallAprBps', 'correlationMarketLayoffBps', 'correlationMarketBonusBps', 'correlationLayoffBonusBps', 'runs', 'seed'] as const),
@@ -152,5 +167,83 @@ export const simulationView = (over: Partial<SimulationView> = {}): SimulationVi
     { path: 'earners.u_alex.grossSalaryCents', label: 'Alex: gross salary' },
     { path: 'taxes.state', label: 'State' },
   ],
+  ...over,
+});
+
+// ─── Results ─────────────────────────────────────────────────────────────────
+
+const stat = (p10: number | null, p50: number | null, p90: number | null): Stat => ({ p10, p50, p90 });
+const flat = (n: number | null): Stat => stat(n, n, n);
+const band = (values: number[]): Band => ({ p10: values.map((v) => v * 0.9), p50: values, p90: values.map((v) => v * 1.1) });
+
+export const METRIC_DEFS: MetricDef[] = [
+  { id: 'interest', label: 'Total interest', unit: 'cents', better: 'lower', goal: 'interest' },
+  { id: 'debtFreeMonth', label: 'Debt-free (not counting the mortgage)', unit: 'month', better: 'lower', goal: 'debtFree' },
+  { id: 'firstPayoffMonth', label: 'First debt paid off', unit: 'month', better: 'lower', goal: 'motivation' },
+  { id: 'payoffsYear1', label: 'Debts paid off in year 1', unit: 'count', better: 'higher', goal: 'motivation' },
+  { id: 'lowestBuffer', label: 'Lowest cash buffer', unit: 'months', better: 'higher', goal: 'safety' },
+  { id: 'missedPaymentRuns', label: 'Runs with a missed payment', unit: 'percent', better: 'lower', goal: 'safety', rate: true },
+  { id: 'tapped401kRuns', label: 'Runs that tap the 401(k)', unit: 'percent', better: 'lower', goal: 'safety', rate: true },
+  { id: 'shortfallBorrowing', label: 'Shortfall borrowing', unit: 'cents', better: 'lower', goal: 'safety' },
+  { id: 'retirement', label: 'Retirement savings after tax', unit: 'cents', better: 'higher', goal: 'retirement' },
+  { id: 'netWorth5y', label: 'Net worth at 5 years', unit: 'cents', better: 'higher', goal: 'wealth' },
+  { id: 'netWorth10y', label: 'Net worth at 10 years', unit: 'cents', better: 'higher', goal: 'wealth' },
+  { id: 'netWorthEnd', label: 'Net worth at retirement', unit: 'cents', better: 'higher', goal: 'wealth' },
+  { id: 'monthsOver30Utilization', label: 'Months over 30% card utilization', unit: 'months', better: 'lower', goal: 'credit' },
+];
+
+/** Two strategies over two years: avalanche pays less interest, minimums only never clears its debt. */
+export const simulationResults = (): SimulationResults => {
+  const months = Array.from({ length: 24 }, (_, i) => `${2027 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`);
+  const metrics = (over: Partial<Record<MetricId, Stat | null>>): Record<MetricId, Stat | null> => ({
+    interest: stat(1_000_000, 1_200_000, 1_500_000),
+    debtFreeMonth: null,
+    firstPayoffMonth: flat(6),
+    payoffsYear1: flat(1),
+    lowestBuffer: stat(0.8, 1.5, 2.2),
+    missedPaymentRuns: flat(10),
+    tapped401kRuns: flat(4),
+    shortfallBorrowing: flat(0),
+    retirement: stat(20_000_000, 25_000_000, 30_000_000),
+    netWorth5y: null,
+    netWorth10y: null,
+    netWorthEnd: stat(10_000_000, 12_000_000, 14_000_000),
+    monthsOver30Utilization: flat(24),
+    ...over,
+  });
+  const strategy = (id: string, label: string, over: Partial<Record<MetricId, Stat | null>>, debt: number[], score: number): StrategyResult => ({
+    id,
+    label,
+    description: `${label} description`,
+    metrics: metrics(over),
+    overallScore: score,
+    series: { totalDebt: band(debt), netWorth: band(debt.map((d) => 5_000_000 - d)), bufferMonths: band(months.map(() => 1.5)), obligations: band(months.map(() => 40_000)) },
+  });
+  return {
+    version: 1,
+    asOf: '2026-12-15',
+    months,
+    runs: 1000,
+    seed: 42,
+    deterministic: false,
+    metrics: METRIC_DEFS,
+    strategies: [
+      strategy('minimums-only', 'Minimums only', { interest: stat(2_500_000, 2_800_000, 3_300_000) }, months.map((_, i) => 3_000_000 - i * 50_000), 20),
+      strategy('avalanche', 'Avalanche', { debtFreeMonth: stat(18, 20, null), monthsOver30Utilization: flat(12) }, months.map((_, i) => Math.max(0, 3_000_000 - i * 160_000)), 80),
+    ],
+    winners: {
+      interest: ['avalanche'], debtFreeMonth: ['avalanche'], firstPayoffMonth: [], payoffsYear1: [], lowestBuffer: [], missedPaymentRuns: [],
+      tapped401kRuns: [], shortfallBorrowing: [], retirement: [], netWorth5y: [], netWorth10y: [], netWorthEnd: [], monthsOver30Utilization: ['avalanche'], overall: ['avalanche'],
+    },
+    notes: ['Credit score bands, refinancing and planned borrowing are not modelled yet.'],
+  };
+};
+
+export const runView = (over: Partial<RunView> = {}): RunView => ({
+  runId: 'run_1',
+  status: 'done',
+  createdAt: '2026-11-05T12:00:00.000Z',
+  results: simulationResults(),
+  error: null,
   ...over,
 });

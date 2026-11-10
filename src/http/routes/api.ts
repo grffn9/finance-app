@@ -203,6 +203,23 @@ export function registerSimulationRoutes(app: FastifyInstance, s: AppServices) {
     if (!result.ok) return reply.status(422).send({ error: 'Some required answers are missing.', missing: result.missing });
     return reply.status(202).send({ runId: result.runId, status: result.status });
   });
+
+  app.get('/api/simulation/runs/latest', async () => {
+    const run = await s.simulation.latestRun();
+    if (!run) throw new HttpError(404, 'No simulation has been run yet');
+    return run;
+  });
+
+  app.get<{ Params: { id: string } }>('/api/simulation/runs/:id', async (req) => {
+    const run = await s.simulation.getRun(req.params.id);
+    if (!run) throw new HttpError(404, 'Simulation run not found');
+    return run;
+  });
+
+  // Runs run inside this process: any a previous process left unfinished never will finish,
+  // and shutting down stops the ones in progress and saves them as failed.
+  app.addHook('onReady', () => s.simulation.failInterruptedRuns());
+  app.addHook('onClose', () => s.simulation.close());
 }
 
 async function requireOwnership(s: AppServices, connectionId: string, userId: string) {

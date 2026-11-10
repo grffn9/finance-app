@@ -243,6 +243,21 @@ describe('resolveInputs', () => {
     ]);
   });
 
+  it('requires the bonus months once a bonus target is set', () => {
+    const form = completeForm();
+    form.earners[0]!.bonusTargetCents = 1_000_000;
+    expect(resolveInputs(form, derived()).missing).toEqual([{ path: 'earners.u_alex.bonusMonths', label: 'Alex: bonus months' }]);
+    form.earners[0]!.bonusMonths = [3];
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+  });
+
+  it('uses a flat state income tax rate, 5% unless one is typed', () => {
+    const form = completeForm();
+    expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(500);
+    form.taxes.stateTaxBps = 715;
+    expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(715);
+  });
+
   it('gives a job a known end only when its month is filled in, with no extension by default', () => {
     const form = completeForm();
     let { inputs } = resolveInputs(form, derived());
