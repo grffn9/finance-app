@@ -136,13 +136,6 @@ describe('GET /api/simulation', () => {
     expect(body.saved).toBe(false);
     expect(defaults.simulation.runs).toBe(1000);
     expect(body.missing.map((m: any) => m.path)).toContain('taxes.state');
-
-    // The strategies a run will compare, described in words for the page.
-    expect(body.strategies.map((st: any) => st.id)).toEqual(['minimums-only', 'avalanche', 'snowball', 'emergency-first', 'match-first', 'invest-spread', 'hybrid']);
-    expect(body.strategies.find((st: any) => st.id === 'emergency-first')).toMatchObject({
-      label: 'Emergency fund first',
-      steps: ['Emergency fund to 3 months of essentials', 'Extra payments on debts, highest APR first', 'Save or invest the rest'],
-    });
   });
 });
 

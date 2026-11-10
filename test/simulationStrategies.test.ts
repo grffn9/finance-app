@@ -7,7 +7,7 @@ import {
   type StrategySettings,
   STRATEGY_TEMPLATES,
   type StrategyTemplate,
-  summarizeStrategy,
+  summarizeStrategies,
 } from '../src/simulation/strategies.js';
 
 const settings = (over: Partial<StrategySettings> = {}): StrategySettings => ({
@@ -83,6 +83,7 @@ describe('strategy templates', () => {
 
   it('rejects templates the engine could not run', () => {
     expect(() => defineStrategies([template({ steps: [{ kind: 'match' }] })])).toThrow(/test-strategy.*must end with an invest step/);
+    expect(() => defineStrategies([template({ steps: [] })])).toThrow(/must end with an invest step/);
     expect(() => defineStrategies([template({ steps: [{ kind: 'invest' }, { kind: 'match' }] })])).toThrow(/must end with an invest step/);
     expect(() => defineStrategies([template(), template()])).toThrow(/Duplicate strategy id "test-strategy"/);
     expect(() => defineStrategies([template({ steps: [{ kind: 'debts', order: 'alphabetical' } as never, { kind: 'invest' }] })])).toThrow(
@@ -176,11 +177,13 @@ describe('resolving templates against the household', () => {
       preBorrowingMonths: 6,
       shortfallOrder: ['cash', 'emergency_card'],
     });
+    expect(summarizeStrategies(settings(), variants)[0]!.steps[0]).toBe('Emergency fund to 6 months of essentials');
   });
 
   it('describes each strategy in words for the simulation page', () => {
-    const strategies = buildStrategies(context());
-    expect(summarizeStrategy(byId(strategies, 'hybrid'))).toEqual({
+    const summaries = summarizeStrategies(settings());
+    expect(summaries.map((s) => s.id)).toEqual(STRATEGY_TEMPLATES.map((t) => t.id));
+    expect(summaries.find((s) => s.id === 'hybrid')).toEqual({
       id: 'hybrid',
       label: 'Hybrid',
       description: expect.stringContaining('match'),
@@ -192,8 +195,8 @@ describe('resolving templates against the household', () => {
         'Save or invest the rest',
       ],
     });
-    expect(summarizeStrategy(byId(strategies, 'invest-spread')).steps[0]).toBe('Extra payments on debts above 7% APR, highest APR first');
-    expect(summarizeStrategy(byId(buildStrategies(context({ investSpreadThresholdAprBps: 650 })), 'invest-spread')).steps[0]).toBe(
+    expect(summaries.find((s) => s.id === 'invest-spread')!.steps[0]).toBe('Extra payments on debts above 7% APR, highest APR first');
+    expect(summarizeStrategies(settings({ investSpreadThresholdAprBps: 650 })).find((s) => s.id === 'invest-spread')!.steps[0]).toBe(
       'Extra payments on debts above 6.5% APR, highest APR first',
     );
   });

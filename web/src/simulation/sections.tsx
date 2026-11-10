@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { summarizeStrategies } from '../../../src/simulation/strategies';
 import { formatCents } from '../format';
 import { BoolField, ChoiceField, fallback, Group, ListEditor, Subgroup, TextField } from './controls';
 import { formatPercent } from './fields';
@@ -815,6 +816,10 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
     emergencyBps: g.bonusSplit?.emergencyBps ?? d.bonusSplit.emergencyBps,
     spendBps: g.bonusSplit?.spendBps ?? d.bonusSplit.spendBps,
   };
+  const strategies = summarizeStrategies({
+    emergencyFundMonths: g.emergencyFundMonths ?? d.emergencyFundMonths,
+    investSpreadThresholdAprBps: g.investSpreadThresholdAprBps ?? d.investSpreadThresholdAprBps,
+  });
 
   const splitFields = (key: 'bonusSplit' | 'refundSplit', title: string, base: Split) =>
     (['debtBps', 'emergencyBps', 'spendBps'] as const).map((part) => (
@@ -841,7 +846,7 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
       </SectionHead>
       <Group legend="Strategies compared" note="Each run tries every one of these with the same income, spending and random events. Only where leftover money goes differs.">
         <ul className="sim-strategies" aria-label="Strategies compared">
-          {view.strategies.map((s) => (
+          {strategies.map((s) => (
             <li key={s.id}>
               <h4>{s.label}</h4>
               <p className="sim-strategy-desc">{s.description}</p>

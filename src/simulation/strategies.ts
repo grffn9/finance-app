@@ -99,7 +99,7 @@ function checkTemplate(t: StrategyTemplate) {
   if (!KEBAB.test(t.id)) fail('id must be lowercase-kebab');
   if (!t.label.trim() || !t.description.trim()) fail('label and description are required');
   const investAt = t.steps.findIndex((s) => s.kind === 'invest');
-  if (investAt !== t.steps.length - 1) fail('steps must end with an invest step, and have no other');
+  if (investAt < 0 || investAt !== t.steps.length - 1) fail('steps must end with an invest step, and have no other');
   for (const s of t.steps) {
     if (s.kind === 'debts' && !Object.hasOwn(DEBT_ORDERS, s.order)) fail(`unknown debt order "${s.order}"`);
     if (s.kind === 'emergency' && s.months !== undefined && !(Number.isInteger(s.months) && s.months >= 0)) {
@@ -161,7 +161,10 @@ export interface StrategyContext {
   earners: Array<{ planOffersLoans: boolean }>;
 }
 
-function resolveStep(step: StepTemplate, s: StrategySettings): Step {
+/** The household settings that steps read. */
+type StepSettings = Pick<StrategySettings, 'emergencyFundMonths' | 'investSpreadThresholdAprBps'>;
+
+function resolveStep(step: StepTemplate, s: StepSettings): Step {
   switch (step.kind) {
     case 'emergency':
       return { kind: 'emergency', months: step.months ?? s.emergencyFundMonths };
@@ -228,8 +231,15 @@ export interface StrategySummary {
   steps: string[];
 }
 
-export function summarizeStrategy(s: Strategy): StrategySummary {
-  return { id: s.id, label: s.label, description: s.description, steps: s.steps.map(describeStep) };
+/**
+ * Every strategy in words. The simulation page passes the settings as they stand in the form, so
+ * the list follows them as they're typed. Template settings win, as in `buildStrategies`.
+ */
+export function summarizeStrategies(household: StepSettings, templates: StrategyTemplate[] = STRATEGY_TEMPLATES): StrategySummary[] {
+  return templates.map((t) => {
+    const s = { ...household, ...t.settings };
+    return { id: t.id, label: t.label, description: t.description, steps: t.steps.map((step) => describeStep(resolveStep(step, s))) };
+  });
 }
 
 // ─── The strategies every run compares ────────────────────────────────────────

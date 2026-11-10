@@ -253,6 +253,18 @@ describe('strategies', () => {
     ]);
     expect(within(compared).queryByRole('textbox')).not.toBeInTheDocument();
   });
+
+  it('follows the strategy settings as they’re typed, before anything is saved', async () => {
+    await openSimulation();
+    await userEvent.type(screen.getByLabelText('Emergency fund (months of essentials)'), '6');
+    await userEvent.type(screen.getByLabelText('Invest instead below APR (%)'), '8');
+    const steps = (label: string) =>
+      within(screen.getByRole('list', { name: `${label}: where leftover money goes` }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent);
+    expect(steps('Hybrid')[3]).toBe('Emergency fund to 6 months of essentials');
+    expect(steps('Invest the spread')[0]).toBe('Extra payments on debts above 8% APR, highest APR first');
+  });
 });
 
 describe('tab memory', () => {

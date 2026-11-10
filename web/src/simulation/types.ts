@@ -327,22 +327,12 @@ export interface MissingInput {
   label: string;
 }
 
-/** One strategy a run compares (src/simulation/strategies.ts StrategySummary). */
-export interface StrategySummary {
-  id: string;
-  label: string;
-  description: string;
-  /** Where leftover money goes, one line per step, in order. */
-  steps: string[];
-}
-
 export interface SimulationView {
   derived: DerivedHousehold;
   form: SimulationForm;
   saved: boolean;
   defaults: SimulationDefaults;
   missing: MissingInput[];
-  strategies: StrategySummary[];
 }
 
 export interface RunAccepted {
