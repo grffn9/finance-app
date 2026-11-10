@@ -243,6 +243,7 @@ function EarnerFields({
         <ListEditor<Outcome>
           name={`${p}.bonusRatings`}
           legend="Bonus ratings"
+          max={10}
           rows={e.bonusRatings}
           fallbackRows={d.bonusRatings}
           fallbackSource="default"
@@ -255,6 +256,7 @@ function EarnerFields({
         <ListEditor<Outcome>
           name={`${p}.companyFactors`}
           legend="Company performance"
+          max={10}
           rows={e.companyFactors}
           fallbackRows={d.companyFactors}
           fallbackSource="default"
@@ -343,6 +345,7 @@ export function SpendingSection({ view, form, update }: SectionProps) {
           <ListEditor<SeasonalBill>
             name="spending.seasonalBills"
             legend="Seasonal bills"
+            max={24}
             rows={s.seasonalBills}
             fallbackRows={(ds?.seasonalBills ?? []).map((b) => ({ month: b.month, amountCents: b.extraCents }))}
             fallbackSource="transactions"
@@ -358,6 +361,7 @@ export function SpendingSection({ view, form, update }: SectionProps) {
           <ListEditor<PlannedExpense>
             name="spending.plannedExpenses"
             legend="Planned large expenses"
+            max={24}
             rows={s.plannedExpenses}
             fallbackRows={[]}
             fallbackSource="default"
@@ -450,7 +454,7 @@ function DebtFields({ debt: d, form: f, view, set }: { debt: DerivedDebt; form: 
       <Subgroup title="Terms">
         <TextField {...field('aprBps')} label="APR (%)" kind="rate" fallback={bank('rate', d.aprBps, d.aprSource)} needed />
         <TextField {...field('minimumPaymentCents')} label="Minimum payment ($)" kind="money" fallback={bank('money', d.minimumPaymentCents, d.minimumPaymentSource)} needed />
-        <TextField {...field('dueDay')} label="Due day of month" kind="int" range={{ min: 1, max: 31 }} fallback={bank('int', d.dueDay)} />
+        <TextField {...field('dueDay')} label="Due day of month" kind="int" range={{ min: 1, max: 31 }} fallback={bank('int', d.dueDay, d.dueDateSource)} />
         {isCard && <TextField {...field('statementDay')} label="Statement day of month" kind="int" range={{ min: 1, max: 31 }} fallback={bank('int', d.statementDay)} />}
         {!isCard && <TextField {...field('remainingTermMonths')} label="Payments left (months)" kind="int" range={{ min: 0, max: 600 }} fallback={bank('int', d.remainingTermMonths)} />}
         <TextField {...field('lateFeeCents')} label="Late fee ($)" kind="money" />
@@ -651,6 +655,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
           <ListEditor<CreditScore>
             name="credit.scores"
             legend="Credit scores"
+            max={10}
             rows={c.scores}
             fallbackRows={[]}
             fallbackSource="default"
@@ -667,6 +672,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
           <ListEditor<LatePayment>
             name="credit.latePayments"
             legend="Late payments"
+            max={24}
             rows={c.latePayments}
             fallbackRows={[]}
             fallbackSource="default"
@@ -683,6 +689,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
           <ListEditor<PlannedLoan>
             name="credit.plannedBorrowing"
             legend="Planned borrowing"
+            max={24}
             rows={c.plannedBorrowing}
             fallbackRows={[]}
             fallbackSource="default"
@@ -699,6 +706,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
           <ListEditor<RateRow>
             name="credit.rateTable"
             legend="Loan rates by credit score"
+            max={48}
             rows={c.rateTable}
             fallbackRows={[]}
             fallbackSource="default"
@@ -715,6 +723,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
           <ListEditor<RefinanceOffer>
             name="credit.refinanceOffers"
             legend="Refinance and balance-transfer offers"
+            max={24}
             rows={c.refinanceOffers}
             fallbackRows={[]}
             fallbackSource="default"

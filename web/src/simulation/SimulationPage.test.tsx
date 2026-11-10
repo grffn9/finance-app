@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { fakeServer, reply } from '../test/fakeServer';
 import { renderApp } from '../test/renderApp';
-import { blankForm, simulationView } from '../test/simulationFixtures';
+import { blankForm, card, derivedHousehold, simulationView } from '../test/simulationFixtures';
 import type { SimulationForm } from './types';
 
 const accepted = { runId: 'run_1', status: 'engine_not_implemented' };
@@ -191,6 +191,34 @@ describe('Simulation tab', () => {
     expect(plans.getByRole('button', { name: /add a row/i })).toBeEnabled();
   });
 
+  it('stops every other list at the most rows the server accepts', async () => {
+    const form = blankForm();
+    const rows = <T,>(n: number, row: T): T[] => Array.from({ length: n }, () => row);
+    const outcome = { label: 'Meets', probabilityBps: 1000, multiplierBps: 10_000 };
+    const alex = form.earners.find((e) => e.userId === 'u_alex')!;
+    alex.bonusRatings = rows(10, outcome);
+    alex.companyFactors = rows(10, outcome);
+    form.spending.seasonalBills = rows(24, { month: 3, amountCents: 10_000 });
+    form.spending.plannedExpenses = rows(24, { label: 'Roof', amountCents: 10_000, month: '2027-05' });
+    form.credit.scores = rows(10, { userId: null, model: 'FICO 8', score: 700 });
+    form.credit.latePayments = rows(24, { month: '2026-01', description: 'Card' });
+    form.credit.plannedBorrowing = rows(24, { type: 'auto', amountCents: 10_000, month: '2027-05', termMonths: 60 });
+    form.credit.rateTable = rows(48, { loanType: 'auto', band: 'good', aprBps: 699 });
+    form.credit.refinanceOffers = rows(24, { label: 'Offer', minScore: 700, feeBps: 300, aprBps: 999, termMonths: 60 });
+    await openSimulation({ 'GET /api/simulation': simulationView({ form, saved: true }) });
+
+    const addRow = (list: HTMLElement) => within(list).getByRole('button', { name: /add a row/i });
+    for (const name of ['Bonus ratings', 'Company performance']) {
+      expect(addRow(group('Alex').getByRole('group', { name })), name).toBeDisabled();
+    }
+    for (const name of [
+      'Seasonal bills', 'Planned large expenses', 'Credit scores', 'Late payments', 'Planned borrowing', 'Loan rates by credit score',
+      'Refinance and balance-transfer offers',
+    ]) {
+      expect(addRow(screen.getByRole('group', { name })), name).toBeDisabled();
+    }
+  });
+
   it('lets a paycheck be assigned to a different earner', async () => {
     const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
     await userEvent.selectOptions(screen.getByLabelText(/paid to.*ACME PAYROLL/i), 'Sam');
@@ -201,6 +229,12 @@ describe('Simulation tab', () => {
 });
 
 describe('form details', () => {
+  it('labels a due day typed on the Accounts tab as coming from there, not the bank', async () => {
+    const derived = derivedHousehold({ debts: [card({ dueDay: 28, dueDateSource: 'manual' })] });
+    await openSimulation({ 'GET /api/simulation': simulationView({ derived, form: blankForm(derived) }) });
+    expect(group(/Venture ••9999/).getByLabelText(/due day/i)).toHaveAttribute('placeholder', 'Accounts tab: 28');
+  });
+
   it('offers a keyboard with a minus sign and hyphen where answers need one', async () => {
     await openSimulation();
     const venture = group(/Venture ••9999/);

@@ -38,6 +38,7 @@ export const card = (over: Partial<DerivedDebt> = {}): DerivedDebt => ({
   minimumPaymentCents: 4_000,
   minimumPaymentSource: 'provider',
   nextPaymentDueDate: '2026-11-20',
+  dueDateSource: 'provider',
   statementDay: 25,
   dueDay: 20,
   isOverdue: false,
