@@ -91,17 +91,20 @@ Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts`
 The simulation compares the seven strategies in spec section 2 (minimums only, avalanche, snowball, emergency fund first, match first, invest the spread, hybrid). They're defined as templates in `src/simulation/strategies.ts`: each is a list of steps that monthly leftover money flows through, plus optional overrides of the household's strategy settings. To try another strategy, add one entry to `STRATEGY_TEMPLATES`; to rank debts another way, add one entry to `DEBT_ORDERS`. Both are checked when the module loads, and new strategies show up on the Simulation page, in each run's stored inputs and in its results on their own.
 
 ### Simulation engine
-**Simulate** runs every strategy against the same Monte Carlo paths (market returns, job losses, bonus outcomes, correlated as the form sets), month by month to the later earner's retirement. The Simulation page then shows a scorecard (median and 10th–90th percentile of each metric, best per row marked, plus a score from the goal weights) and charts of total debt and net worth over time, all in today's dollars.
+**Simulate** runs every strategy against the same Monte Carlo paths (market returns, job losses, bonus outcomes, correlated as the form sets), month by month to the later earner's retirement. The Simulation page then shows a scorecard (median and 10th–90th percentile of each metric, best per row marked, plus a score from the goal weights) and charts of total debt, net worth and the estimated credit score over time, all in today's dollars.
 
 | File | What's in it |
 |---|---|
 | `src/simulation/engine.ts` | The monthly loop (spec section 3) for one strategy along one path, and `simulate` / `simulateAsync` over many runs |
 | `src/simulation/debts.ts` | Balances split by APR, promo and deferred interest, minimum rules, penalty APR |
+| `src/simulation/credit.ts` | The estimated credit score: rules of thumb (`CREDIT_RULES`) that move the lowest score entered with card utilization, late payments, new loans and payoffs; score bands; planned-loan rates from the rate table |
 | `src/simulation/random.ts` | Seeded random paths, and the deterministic path the tests check against hand-worked numbers |
 | `src/simulation/tax.ts`, `taxTables.ts` | Federal brackets, payroll tax and plan limits as versioned yearly data (2026; later years indexed by inflation). State tax is one flat rate from the form. |
 | `src/simulation/scorecard.ts` | Per-path metrics, percentiles, winners, the weighted score, and the notes on what this version leaves out |
 
-Not modelled yet: credit score bands, refinancing, planned borrowing, variable-rate paths, income-driven student-loan plans, PMI removal, the April tax true-up, and sensitivity runs. A run in progress is lost if the server stops; the next start marks it failed.
+Planned loans are priced from the rate table at the score band in their month; for the months set before one, leftover money first pays cards under 10% utilization and nothing is refinanced. Under the "when worth it" policy, a refinance offer takes cards and unsecured loans above its APR (not mortgages, secured loans or federal student loans), highest first and only as much as the household can repay from those debts' minimums plus that month's leftover, into one loan with the fee added, when the interest it saves over its term clears the minimum.
+
+Not modelled yet: variable-rate paths, income-driven student-loan plans, PMI removal, the April tax true-up, and sensitivity runs. A run in progress is lost if the server stops; the next start marks it failed.
 
 Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of every connection, suitable for Task Scheduler), `npm run db:studio` (browse the database).
 

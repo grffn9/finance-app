@@ -190,9 +190,14 @@ export const METRIC_DEFS: MetricDef[] = [
   { id: 'netWorth10y', label: 'Net worth at 10 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorthEnd', label: 'Net worth at retirement', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'monthsOver30Utilization', label: 'Months over 30% card utilization', unit: 'months', better: 'lower', goal: 'credit' },
+  { id: 'plannedLoanScore', label: 'Credit score at the planned loan', unit: 'score', better: 'higher', goal: 'credit', optional: true },
+  { id: 'plannedLoanInterest', label: 'Interest on planned loans', unit: 'cents', better: 'lower', goal: 'credit', optional: true },
 ];
 
-/** Two strategies over two years: avalanche pays less interest, minimums only never clears its debt. */
+/**
+ * Two strategies over two years: avalanche pays less interest, minimums only never clears its
+ * debt. A car loan in March 2028; avalanche's score climbs faster.
+ */
 export const simulationResults = (): SimulationResults => {
   const months = Array.from({ length: 24 }, (_, i) => `${2027 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`);
   const metrics = (over: Partial<Record<MetricId, Stat | null>>): Record<MetricId, Stat | null> => ({
@@ -209,15 +214,23 @@ export const simulationResults = (): SimulationResults => {
     netWorth10y: null,
     netWorthEnd: stat(10_000_000, 12_000_000, 14_000_000),
     monthsOver30Utilization: flat(24),
+    plannedLoanScore: stat(690, 712, 731),
+    plannedLoanInterest: stat(300_000, 320_000, 350_000),
     ...over,
   });
-  const strategy = (id: string, label: string, over: Partial<Record<MetricId, Stat | null>>, debt: number[], score: number): StrategyResult => ({
+  const strategy = (id: string, label: string, over: Partial<Record<MetricId, Stat | null>>, debt: number[], overall: number, climb: number): StrategyResult => ({
     id,
     label,
     description: `${label} description`,
     metrics: metrics(over),
-    overallScore: score,
-    series: { totalDebt: band(debt), netWorth: band(debt.map((d) => 5_000_000 - d)), bufferMonths: band(months.map(() => 1.5)), obligations: band(months.map(() => 40_000)) },
+    overallScore: overall,
+    series: {
+      totalDebt: band(debt),
+      netWorth: band(debt.map((d) => 5_000_000 - d)),
+      bufferMonths: band(months.map(() => 1.5)),
+      obligations: band(months.map(() => 40_000)),
+      creditScore: band(months.map((_, i) => 690 + Math.round(i * climb))),
+    },
   });
   return {
     version: 1,
@@ -228,14 +241,23 @@ export const simulationResults = (): SimulationResults => {
     deterministic: false,
     metrics: METRIC_DEFS,
     strategies: [
-      strategy('minimums-only', 'Minimums only', { interest: stat(2_500_000, 2_800_000, 3_300_000) }, months.map((_, i) => 3_000_000 - i * 50_000), 20),
-      strategy('avalanche', 'Avalanche', { debtFreeMonth: stat(18, 20, null), monthsOver30Utilization: flat(12) }, months.map((_, i) => Math.max(0, 3_000_000 - i * 160_000)), 80),
+      strategy('minimums-only', 'Minimums only', { interest: stat(2_500_000, 2_800_000, 3_300_000) }, months.map((_, i) => 3_000_000 - i * 50_000), 20, 1),
+      strategy(
+        'avalanche',
+        'Avalanche',
+        { debtFreeMonth: stat(18, 20, null), monthsOver30Utilization: flat(12), plannedLoanScore: flat(745), plannedLoanInterest: stat(250_000, 270_000, 290_000) },
+        months.map((_, i) => Math.max(0, 3_000_000 - i * 160_000)),
+        80,
+        3,
+      ),
     ],
     winners: {
       interest: ['avalanche'], debtFreeMonth: ['avalanche'], firstPayoffMonth: [], payoffsYear1: [], lowestBuffer: [], missedPaymentRuns: [],
-      tapped401kRuns: [], shortfallBorrowing: [], retirement: [], netWorth5y: [], netWorth10y: [], netWorthEnd: [], monthsOver30Utilization: ['avalanche'], overall: ['avalanche'],
+      tapped401kRuns: [], shortfallBorrowing: [], retirement: [], netWorth5y: [], netWorth10y: [], netWorthEnd: [], monthsOver30Utilization: ['avalanche'],
+      plannedLoanScore: ['avalanche'], plannedLoanInterest: ['avalanche'], overall: ['avalanche'],
     },
-    notes: ['Credit score bands, refinancing and planned borrowing are not modelled yet.'],
+    plannedLoans: [{ month: '2028-03', label: 'Auto loan' }],
+    notes: ['Credit scores are estimated from rules of thumb, starting from the lowest score entered.'],
   };
 };
 

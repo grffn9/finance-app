@@ -5,7 +5,7 @@ import { App } from '../App';
 import { fakeServer, reply } from '../test/fakeServer';
 import { renderApp } from '../test/renderApp';
 import { blankForm, card, derivedHousehold, runView, simulationView } from '../test/simulationFixtures';
-import type { SimulationForm } from './types';
+import type { SimulationForm, SimulationResults } from './types';
 
 const accepted = { runId: 'run_1', status: 'running' };
 
@@ -352,7 +352,43 @@ describe('Simulation results', () => {
   it('shows the latest run when the page opens, with what this version leaves out', async () => {
     await openSimulation({ 'GET /api/simulation/runs/latest': runView() });
     expect(await screen.findByRole('table', { name: /scorecard/i })).toBeInTheDocument();
-    expect(results().getByText(/credit score bands/i)).toBeInTheDocument();
+    expect(results().getByText(/lowest score entered/i)).toBeInTheDocument();
+  });
+
+  it('shows the credit score at the planned loan with its band', async () => {
+    await openSimulation({ 'GET /api/simulation/runs/latest': runView() });
+    const scorecard = await screen.findByRole('table', { name: /scorecard/i });
+    const cells = within(within(scorecard).getByRole('rowheader', { name: /credit score at the planned loan/i }).closest('tr')!).getAllByRole('cell');
+    expect(cells[0]).toHaveTextContent('712 (good)');
+    expect(cells[0]).toHaveTextContent('690 – 731');
+    expect(cells[1]).toHaveTextContent(/745 \(excellent\).*best/);
+  });
+
+  it('draws the median credit score with the score bands and the planned loan marked', async () => {
+    await openSimulation({ 'GET /api/simulation/runs/latest': runView() });
+    const chart = await screen.findByRole('img', { name: /median credit score/i });
+    expect(chart.querySelectorAll('[data-series]')).toHaveLength(2);
+    expect(within(chart).getByText('Auto loan')).toBeInTheDocument();
+    expect(within(chart).getByText('Excellent')).toBeInTheDocument();
+  });
+
+  const expectNoCreditChart = async (view: ReturnType<typeof runView>) => {
+    await openSimulation({ 'GET /api/simulation/runs/latest': view });
+    expect(await screen.findByRole('img', { name: /total debt over time/i })).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: /credit score/i })).not.toBeInTheDocument();
+  };
+
+  it('leaves the credit chart out when no score was entered', async () => {
+    const view = runView();
+    for (const s of view.results!.strategies) s.series.creditScore = { p10: [null], p50: [null], p90: [null] };
+    await expectNoCreditChart(view);
+  });
+
+  it('shows runs saved before credit scores were modelled', async () => {
+    const view = runView();
+    for (const s of view.results!.strategies) delete (s.series as Partial<typeof s.series>).creditScore;
+    delete (view.results as Partial<SimulationResults>).plannedLoans;
+    await expectNoCreditChart(view);
   });
 
   it('says why a run failed', async () => {

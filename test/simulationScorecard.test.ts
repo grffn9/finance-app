@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runPath } from '../src/simulation/engine.js';
+import { runPath, simulate } from '../src/simulation/engine.js';
 import { METRICS, type MetricId, percentiles, scoreStrategies, type Stat, summarizePath } from '../src/simulation/scorecard.js';
 import { earner, loan, makeInputs } from './simulationFixtures.js';
 
@@ -16,6 +16,13 @@ const household = (over: Parameters<typeof makeInputs>[0] = {}) =>
     taxes: { retirementTaxRateBps: 2000 },
     ...over,
   });
+
+/** A score, a rate for auto loans, and a car loan in March 2028 (month 15). */
+const credit = {
+  scores: [{ userId: null, model: 'FICO 8', score: 700 }],
+  rateTable: [{ loanType: 'auto' as const, band: 'good' as const, aprBps: 700 }],
+  plannedBorrowing: [{ type: 'auto' as const, amountCents: 2_000_000, month: '2028-03', termMonths: 48 }],
+};
 
 describe('summarizePath', () => {
   it('measures interest, payoffs, safety, retirement savings and net worth along a path', () => {
@@ -58,6 +65,18 @@ describe('summarizePath', () => {
     expect(summarizePath(runPath(neverFree, 'minimums-only'), neverFree).debtFreeMonth).toBeNull();
   });
 
+  it('reports the score and the interest of the planned loan, or nothing without one', () => {
+    const inputs = household({ credit });
+    const path = runPath(inputs, 'avalanche');
+    const s = summarizePath(path, inputs);
+    const at = path.months.findIndex((m) => m.events.newLoans.length > 0);
+    expect(at).toBe(14);
+    expect(s.plannedLoanScore).toBe(path.months[at]!.creditScore);
+    expect(s.plannedLoanInterestCents).toBeGreaterThan(0);
+    expect(s.plannedLoanInterestCents).toBe(path.months.reduce((t, m) => t + m.plannedLoanInterestCents, 0));
+    expect(summarizePath(runPath(household(), 'avalanche'), household())).toMatchObject({ plannedLoanScore: null, plannedLoanInterestCents: null });
+  });
+
   it("reports money in today's dollars, deflated by the inflation setting", () => {
     const inputs = household({ simulation: { inflationBps: 1000 } });
     const path = runPath(inputs, 'avalanche');
@@ -94,5 +113,20 @@ describe('scorecard', () => {
     expect(scoreStrategies(rows(), weights({ interest: 10 })).overall).toEqual({ a: 100, b: 0 });
     expect(scoreStrategies(rows(), weights({ interest: 5, retirement: 5 })).overall).toEqual({ a: 50, b: 50 });
     expect(scoreStrategies(rows(), weights({ interest: 2, retirement: 8 }))).toMatchObject({ overall: { a: 20, b: 80 }, winners: { overall: ['b'] } });
+  });
+
+  it('shows the planned-loan rows only when a planned loan falls in the horizon, and bands the score over time', () => {
+    const plain = simulate(household(), { deterministic: true });
+    expect(plain.metrics.map((m) => m.id)).not.toContain('plannedLoanScore');
+    expect(plain.plannedLoans).toEqual([]);
+    expect(plain.strategies[0]!.series.creditScore.p50.every((v) => v === null)).toBe(true);
+
+    const results = simulate(household({ credit }), { deterministic: true });
+    expect(results.metrics.map((m) => m.id)).toEqual(expect.arrayContaining(['plannedLoanScore', 'plannedLoanInterest']));
+    expect(results.plannedLoans).toEqual([{ month: '2028-03', label: 'Auto loan' }]);
+    const path = runPath(household({ credit }), 'avalanche');
+    const avalanche = results.strategies.find((x) => x.id === 'avalanche')!;
+    expect(avalanche.series.creditScore.p50).toEqual(path.months.map((m) => m.creditScore));
+    expect(avalanche.metrics.plannedLoanScore!.p50).toBe(path.months[14]!.creditScore);
   });
 });

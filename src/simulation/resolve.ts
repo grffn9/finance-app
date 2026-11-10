@@ -1,4 +1,4 @@
-import { alignForm, GOALS, type SimulationForm } from './form.js';
+import { alignForm, GOALS, type LOAN_TYPES, type SimulationForm } from './form.js';
 import type { DerivedDebt, DerivedHousehold } from './household.js';
 import { buildStrategies, type StrategySettings } from './strategies.js';
 
@@ -12,6 +12,15 @@ export interface MissingInput {
   path: string;
   label: string;
 }
+
+const LOAN_TYPE_PLURALS: Record<(typeof LOAN_TYPES)[number], string> = {
+  auto: 'auto loans',
+  mortgage: 'mortgages',
+  personal: 'personal loans',
+  student: 'student loans',
+  heloc: 'HELOCs',
+  other: 'other loans',
+};
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -331,8 +340,19 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
   /** Every strategy a run compares (strategies.ts), resolved against the settings above. */
   const strategies = buildStrategies({ settings: strategySettings, earners });
 
-  // Required answers are reported earners → spending → debts → taxes, matching the form's order.
-  const order = ['earners.', 'spending.', 'debts.', 'taxes.', 'strategies.'];
+  // Planned loans are priced, and refinance offers qualify, by the estimated score (credit.ts).
+  const refinancing = strategySettings.refinance === 'when_worth_it' && credit.refinanceOffers.length > 0;
+  if (!credit.scores.length && (credit.plannedBorrowing.length > 0 || refinancing)) {
+    missing.push({ path: 'credit.scores', label: 'Credit score (for planned loans and refinancing)' });
+  }
+  for (const type of new Set(credit.plannedBorrowing.map((p) => p.type))) {
+    if (!credit.rateTable.some((r) => r.loanType === type)) {
+      missing.push({ path: `credit.rateTable.${type}`, label: `Loan rates: ${LOAN_TYPE_PLURALS[type]}` });
+    }
+  }
+
+  // Required answers are reported in the form's order.
+  const order = ['earners.', 'spending.', 'debts.', 'taxes.', 'credit.', 'strategies.'];
   missing.sort((x, y) => order.findIndex((o) => x.path.startsWith(o)) - order.findIndex((o) => y.path.startsWith(o)));
 
   return {

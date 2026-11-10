@@ -1,3 +1,4 @@
+import { LOAN_NAMES } from './credit.js';
 import type { PathResult } from './engine.js';
 import { GOALS } from './form.js';
 import type { SimulationInputs } from './resolve.js';
@@ -13,12 +14,17 @@ type Goal = (typeof GOALS)[number];
 export interface MetricDef {
   id: string;
   label: string;
-  /** cents; month = a month number from the start (1 = the first simulated month); months = a duration; percent; count. */
-  unit: 'cents' | 'month' | 'months' | 'percent' | 'count';
+  /**
+   * cents; month = a month number from the start (1 = the first simulated month); months = a
+   * duration; percent; count; score = an estimated credit score.
+   */
+  unit: 'cents' | 'month' | 'months' | 'percent' | 'count' | 'score';
   better: 'lower' | 'higher';
   goal: Goal;
   /** Share of runs where something happened, rather than a value per run. */
   rate?: true;
+  /** Left out of the results when no strategy has a value (nothing it measures happened). */
+  optional?: true;
 }
 
 export const METRICS = [
@@ -35,6 +41,8 @@ export const METRICS = [
   { id: 'netWorth10y', label: 'Net worth at 10 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorthEnd', label: 'Net worth at retirement', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'monthsOver30Utilization', label: 'Months over 30% card utilization', unit: 'months', better: 'lower', goal: 'credit' },
+  { id: 'plannedLoanScore', label: 'Credit score at the planned loan', unit: 'score', better: 'higher', goal: 'credit', optional: true },
+  { id: 'plannedLoanInterest', label: 'Interest on planned loans', unit: 'cents', better: 'lower', goal: 'credit', optional: true },
 ] as const satisfies readonly MetricDef[];
 
 export type MetricId = (typeof METRICS)[number]['id'];
@@ -46,7 +54,7 @@ export interface Stat {
   p90: number | null;
 }
 
-export const SERIES = ['totalDebt', 'netWorth', 'bufferMonths', 'obligations'] as const;
+export const SERIES = ['totalDebt', 'netWorth', 'bufferMonths', 'obligations', 'creditScore'] as const;
 export type SeriesId = (typeof SERIES)[number];
 
 /** A series' percentiles across runs, month by month. null where no run has a value. */
@@ -78,12 +86,15 @@ export interface SimulationResults {
   strategies: StrategyResult[];
   /** Strategy ids with the best median in each column; empty where every strategy ties. */
   winners: Record<MetricId | 'overall', string[]>;
+  /** Planned loans taken out within the horizon, for marking charts. */
+  plannedLoans: Array<{ month: string; label: string }>;
   /** What this version of the engine leaves out, for people reading the results. */
   notes: string[];
 }
 
 export const ENGINE_NOTES = [
-  'Credit score bands, refinancing and planned borrowing are not modelled yet.',
+  'Credit scores are estimated from rules of thumb (card utilization, late payments, new loans, payoffs), starting from the lowest score entered.',
+  'A refinance offer takes cards and unsecured loans above its APR into one loan, as much as the minimums they replace plus that month’s leftover can repay; mortgages, secured loans and federal student loans stay.',
   'Variable rates stay at today’s APR; student-loan income-driven plans and PMI removal are not modelled yet.',
   'Taxes are withheld evenly through the year with the standard deduction; there is no April refund or itemizing, and interest is not deducted.',
   'Employer match vests immediately, and there is no year-end true-up.',
@@ -107,6 +118,10 @@ export interface PathSummary {
   netWorth10yCents: number | null;
   netWorthEndCents: number;
   monthsOver30Utilization: number;
+  /** The score in the month the first planned loan is taken out; null without one. */
+  plannedLoanScore: number | null;
+  /** Interest on planned loans over the horizon; null without one. */
+  plannedLoanInterestCents: number | null;
 }
 
 /** What one strategy's path comes to. Money in today's dollars, deflated month by month. */
@@ -120,6 +135,8 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
   let debtFreeMonth: number | null = null;
   let lowestBuffer: number | null = null;
   let over30 = 0;
+  let plannedInterest = 0;
+  let loanMonth = -1;
   let missed = false;
   let tapped = false;
   months.forEach((rec, m) => {
@@ -128,6 +145,8 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
     if (debtFreeMonth === null && rec.totalDebtCents - rec.mortgageDebtCents === 0) debtFreeMonth = m + 1;
     if (rec.bufferMonths !== null) lowestBuffer = lowestBuffer === null ? rec.bufferMonths : Math.min(lowestBuffer, rec.bufferMonths);
     if (rec.utilizationBps !== null && rec.utilizationBps > 3000) over30 += 1;
+    if (loanMonth < 0 && rec.events.newLoans.length) loanMonth = m;
+    plannedInterest += rec.plannedLoanInterestCents / deflator(m);
     missed ||= rec.events.missedPayments.length > 0;
     tapped ||= rec.events.tapped401k;
   });
@@ -151,6 +170,8 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
     netWorth10yCents: netWorthAt(119),
     netWorthEndCents: real(end.netWorthCents, last),
     monthsOver30Utilization: over30,
+    plannedLoanScore: loanMonth < 0 ? null : months[loanMonth]!.creditScore,
+    plannedLoanInterestCents: loanMonth < 0 ? null : Math.round(plannedInterest),
   };
 }
 
@@ -175,6 +196,8 @@ const SUMMARY_FIELD: Record<Exclude<MetricId, 'missedPaymentRuns' | 'tapped401kR
   netWorth10y: 'netWorth10yCents',
   netWorthEnd: 'netWorthEndCents',
   monthsOver30Utilization: 'monthsOver30Utilization',
+  plannedLoanScore: 'plannedLoanScore',
+  plannedLoanInterest: 'plannedLoanInterestCents',
 };
 
 /** Each metric's percentiles over the runs of one strategy. A value that never happened counts as the worst. */
@@ -265,7 +288,7 @@ export class Scorecard {
     this.summaries[strategy]!.push(summarizePath(path, this.inputs));
     const months = this.monthLabels.length;
     const inflation = 1 + this.inputs.simulation.inflationBps / 10_000;
-    const [debt, worth, buffer, obligations] = this.series[strategy]!;
+    const [debt, worth, buffer, obligations, score] = this.series[strategy]!;
     path.months.forEach((rec, m) => {
       const deflator = inflation ** ((m + 1) / 12);
       const i = run * months + m;
@@ -273,6 +296,7 @@ export class Scorecard {
       worth![i] = rec.netWorthCents / deflator;
       buffer![i] = rec.bufferMonths ?? NaN;
       obligations![i] = rec.obligationsCents / deflator;
+      score![i] = rec.creditScore ?? NaN;
     });
   }
 
@@ -286,7 +310,7 @@ export class Scorecard {
       runs: this.runs,
       seed: meta.seed,
       deterministic: meta.deterministic,
-      metrics: [...METRICS],
+      metrics: METRICS.filter((def: MetricDef) => !def.optional || rows.some((r) => r.metrics[def.id as MetricId] !== null)),
       strategies: this.inputs.strategies.map((s, i) => ({
         id: s.id,
         label: s.label,
@@ -296,6 +320,9 @@ export class Scorecard {
         series: Object.fromEntries(SERIES.map((id, k) => [id, this.band(this.series[i]![k]!, id === 'bufferMonths')])) as Record<SeriesId, Band>,
       })),
       winners,
+      plannedLoans: this.inputs.credit.plannedBorrowing
+        .filter((p) => this.monthLabels.includes(p.month))
+        .map((p) => ({ month: p.month, label: LOAN_NAMES[p.type] })),
       notes: ENGINE_NOTES,
     };
   }

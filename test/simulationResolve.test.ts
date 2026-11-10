@@ -251,6 +251,35 @@ describe('resolveInputs', () => {
     expect(resolveInputs(form, derived()).missing).toEqual([]);
   });
 
+  it('requires a credit score for planned loans or refinancing, and rates for each planned loan type', () => {
+    const scoreNeeded = { path: 'credit.scores', label: 'Credit score (for planned loans and refinancing)' };
+    const form = completeForm();
+    const planned = { amountCents: 2_000_000, month: '2028-04', termMonths: 60 };
+    form.credit.plannedBorrowing = [
+      { type: 'auto', ...planned },
+      { type: 'auto', ...planned },
+      { type: 'personal', ...planned },
+    ];
+    expect(resolveInputs(form, derived()).missing).toEqual([
+      scoreNeeded,
+      { path: 'credit.rateTable.auto', label: 'Loan rates: auto loans' },
+      { path: 'credit.rateTable.personal', label: 'Loan rates: personal loans' },
+    ]);
+    form.credit.scores = [{ userId: null, model: 'FICO 8', score: 700 }];
+    form.credit.rateTable = [
+      { loanType: 'auto', band: 'good', aprBps: 700 },
+      { loanType: 'personal', band: 'fair', aprBps: 1500 },
+    ];
+    expect(resolveInputs(form, derived()).missing).toEqual([]);
+
+    // Offers only need a score when the refinance policy might take one.
+    const refi = completeForm();
+    refi.credit.refinanceOffers = [{ label: 'Offer', minScore: 700, feeBps: 300, aprBps: 999, termMonths: 60 }];
+    expect(resolveInputs(refi, derived()).missing).toEqual([]);
+    refi.strategies.refinance = 'when_worth_it';
+    expect(resolveInputs(refi, derived()).missing).toEqual([scoreNeeded]);
+  });
+
   it('uses a flat state income tax rate, 5% unless one is typed', () => {
     const form = completeForm();
     expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(500);

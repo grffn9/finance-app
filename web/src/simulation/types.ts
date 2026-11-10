@@ -369,17 +369,21 @@ export type MetricId =
   | 'netWorth5y'
   | 'netWorth10y'
   | 'netWorthEnd'
-  | 'monthsOver30Utilization';
+  | 'monthsOver30Utilization'
+  | 'plannedLoanScore'
+  | 'plannedLoanInterest';
 
 export interface MetricDef {
   id: MetricId;
   label: string;
-  /** month: a month number from the start (1 = the first simulated month); months: a duration. */
-  unit: 'cents' | 'month' | 'months' | 'percent' | 'count';
+  /** month: a month number from the start (1 = the first simulated month); months: a duration; score: a credit score. */
+  unit: 'cents' | 'month' | 'months' | 'percent' | 'count' | 'score';
   better: 'lower' | 'higher';
   goal: Goal;
   /** Share of runs, the same in every percentile. */
   rate?: true;
+  /** Left out of results when no strategy has a value. */
+  optional?: true;
 }
 
 /** A metric across runs. null where it never happened within the horizon. */
@@ -389,7 +393,7 @@ export interface Stat {
   p90: number | null;
 }
 
-export type SeriesId = 'totalDebt' | 'netWorth' | 'bufferMonths' | 'obligations';
+export type SeriesId = 'totalDebt' | 'netWorth' | 'bufferMonths' | 'obligations' | 'creditScore';
 
 export interface Band {
   p10: Array<number | null>;
@@ -403,7 +407,8 @@ export interface StrategyResult {
   description: string;
   metrics: Record<MetricId, Stat | null>;
   overallScore: number;
-  series: Record<SeriesId, Band>;
+  /** `creditScore` is missing from runs saved before scores were modelled. */
+  series: Record<Exclude<SeriesId, 'creditScore'>, Band> & { creditScore?: Band };
 }
 
 /** Money is in today's dollars (cents). */
@@ -417,5 +422,7 @@ export interface SimulationResults {
   metrics: MetricDef[];
   strategies: StrategyResult[];
   winners: Record<MetricId | 'overall', string[]>;
+  /** Planned loans within the horizon; missing from runs saved before planned borrowing was modelled. */
+  plannedLoans?: Array<{ month: string; label: string }>;
   notes: string[];
 }

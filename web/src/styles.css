@@ -1008,6 +1008,11 @@ tr.closed td {
   fill: var(--muted);
   font-size: 11px;
 }
+.chart line.chart-reference {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
 .chart-crosshair {
   stroke: var(--faint);
   stroke-width: 1;

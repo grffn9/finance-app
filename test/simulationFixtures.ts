@@ -107,6 +107,7 @@ export interface InputsOverrides {
   spending?: Partial<Inputs['spending']>;
   assets?: Partial<Inputs['assets']>;
   taxes?: Partial<Inputs['taxes']>;
+  credit?: Partial<Inputs['credit']>;
   simulation?: Partial<Inputs['simulation']>;
   settings?: Partial<StrategySettings>;
 }
@@ -173,6 +174,7 @@ export function makeInputs(over: InputsOverrides = {}): Inputs {
       plannedBorrowing: [],
       rateTable: [],
       refinanceOffers: [],
+      ...over.credit,
     },
     simulation: {
       returnMeanBps: 0,

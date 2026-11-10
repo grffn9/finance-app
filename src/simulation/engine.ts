@@ -2,6 +2,7 @@ import {
   accrue,
   amortizedPayment,
   balanceOf,
+  blendedAprBps,
   borrow,
   createDebt,
   currentAprBps,
@@ -14,6 +15,7 @@ import {
   rateOf,
   roomOf,
 } from './debts.js';
+import { bandOf, CreditScore, LOAN_NAMES, loanRate, type ScoreBand } from './credit.js';
 import { deterministicDraws, type Draws, drawPaths, mulberry32 } from './random.js';
 import type { SimulationInputs } from './resolve.js';
 import { Scorecard, type SimulationResults } from './scorecard.js';
@@ -51,6 +53,9 @@ export interface MonthRecord {
   obligationsCents: number;
   /** Card balances over card limits; null with no cards. */
   utilizationBps: number | null;
+  /** Estimated household credit score after this month's payments (credit.ts); null when none was entered. */
+  creditScore: number | null;
+  scoreBand: ScoreBand | null;
   grossPayCents: number;
   taxCents: number;
   /** Employee retirement deferrals, Traditional and Roth. */
@@ -73,6 +78,8 @@ export interface MonthRecord {
   hsaCents: number;
   /** Cars and homes securing loans, at today's estimated value. */
   collateralCents: number;
+  /** Interest charged this month on planned loans (part of `interestCents`). */
+  plannedLoanInterestCents: number;
   /** Everything owned (collateral included) less every debt owed to someone else. Nominal dollars. */
   netWorthCents: number;
   events: MonthEvents;
@@ -85,6 +92,10 @@ export interface MonthEvents {
   shortfallBorrowingCents: number;
   /** A 401(k) loan or withdrawal this month. */
   tapped401k: boolean;
+  /** Planned loans taken out this month, by name. */
+  newLoans: string[];
+  /** The refinance offer taken this month, by label. */
+  refinanced: string[];
 }
 
 export interface PathResult {
@@ -111,6 +122,8 @@ const AVALANCHE: Step = { kind: 'debts', order: 'avalanche', minAprBps: null, in
 const INVEST: Step = { kind: 'invest' };
 /** Shortfall loans are repaid like a card: 1% of the balance plus interest, at least $25. */
 const SHORTFALL_LOAN_MINIMUM = { rule: 'percent_plus_interest' as const, fixedCents: 0, percentBps: 100, floorCents: 2_500 };
+/** Assumed (spec tag A): a car bought with a planned loan loses 15% of its value a year. */
+const CAR_DEPRECIATION_BPS = 1500;
 const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
 const share = (cents: number, bps: number) => Math.round((cents * bps) / 10_000);
 const grow = (cents: number, bps: number) => cents + share(cents, bps);
@@ -199,6 +212,14 @@ class Household {
   /** Debts with a balance at the start: the ones payoffs count. */
   private readonly startingDebts: DebtState[];
   private readonly earners: EarnerState[];
+  /** The household's estimated score; null when no score was entered. */
+  private readonly credit: CreditScore | null;
+  /** Ids of the planned loans taken out so far. */
+  private readonly plannedIds = new Set<string>();
+  /** Refinance offers already taken, by index; each is used once. */
+  private readonly usedOffers = new Set<number>();
+  /** Debt id → the refinance loan that took its balance. */
+  private readonly refinancedInto = new Map<string, string>();
   private cash: number;
   private traditional: number;
   private roth: number;
@@ -227,6 +248,16 @@ class Household {
   ) {
     this.debts = inputs.debts.map((d) => createDebt(d, tl.monthIndexOf));
     this.startingDebts = this.debts.filter((d) => balanceOf(d) > 0);
+    // One household score, starting from the lowest one entered.
+    const scores = inputs.credit.scores.map((s) => s.score);
+    this.credit = scores.length
+      ? new CreditScore({
+          score: Math.min(...scores),
+          utilizationBps: this.utilization(),
+          lateMonths: inputs.credit.latePayments.map((l) => tl.monthIndexOf(l.month)),
+          inquiries: inputs.credit.hardInquiries,
+        })
+      : null;
     this.earners = inputs.earners.map((e) => ({
       input: e,
       salaryCents: e.grossSalaryCents ?? 0,
@@ -257,7 +288,13 @@ class Household {
   play(): PathResult {
     const months: MonthRecord[] = [];
     for (let m = 0; m < this.tl.months; m++) months.push(this.month(m));
-    return { strategyId: this.strategy.id, months, payoffs: Object.fromEntries(this.startingDebts.map((d) => [d.id, d.paidOffAt])) };
+    // A debt moved into a refinance loan is paid off when that loan is.
+    const byId = new Map(this.debts.map((d) => [d.id, d]));
+    const paidOffAt = (d: DebtState): number | null => {
+      const into = this.refinancedInto.get(d.id);
+      return into ? paidOffAt(byId.get(into)!) : d.paidOffAt;
+    };
+    return { strategyId: this.strategy.id, months, payoffs: Object.fromEntries(this.startingDebts.map((d) => [d.id, paidOffAt(d)])) };
   }
 
   private month(m: number): MonthRecord {
@@ -268,7 +305,7 @@ class Household {
     this.pay = pay;
     const spending = this.spending(m, month);
 
-    this.events = { missedPayments: [], shortfallBorrowingCents: 0, tapped401k: false };
+    this.events = { missedPayments: [], shortfallBorrowingCents: 0, tapped401k: false, newLoans: [], refinanced: [] };
 
     // ACCRUE
     const interest = new Map<string, number>();
@@ -295,6 +332,7 @@ class Household {
       if (available < due) {
         missPayment(d);
         this.events.missedPayments.push(d.id);
+        this.credit?.latePayment(m);
         continue;
       }
       payDebt(d, due, 'minimum', m);
@@ -307,14 +345,23 @@ class Household {
 
     // LEFTOVER, then the bonus by the bonus rule
     const leftover = available;
-    let rest = leftover;
+    let rest = this.beforeLoan(m) ? this.payCardsDown(leftover, m, paid) : leftover;
     for (const step of this.strategy.steps) {
       if (rest <= 0) break;
       rest = this.allocate(step, rest, m, year, paid);
     }
     if (pay.bonusNetCents > 0) this.allocateLumpSum(this.strategy.bonus, pay.bonusNetCents, m, year, paid);
 
-    for (const d of this.debts) if (d.paidOffAt === null && balanceOf(d) === 0) d.paidOffAt = m;
+    // PAYOFFS, then CREDIT: closing an installment loan dips the score briefly.
+    for (const d of this.debts) {
+      if (d.paidOffAt !== null || balanceOf(d) > 0 || this.refinancedInto.has(d.id)) continue;
+      d.paidOffAt = m;
+      if (!d.isCard && !d.internal) this.credit?.payoff(m);
+    }
+    const utilizationBps = this.utilization();
+    const creditScore = this.credit?.scoreAt(m, utilizationBps) ?? null;
+    this.refinance(m, creditScore, dues, leftover);
+    this.borrowPlanned(m, creditScore);
 
     return {
       month: this.tl.labels[m]!,
@@ -324,8 +371,9 @@ class Household {
           {
             balanceCents: balanceOf(d),
             buckets: d.buckets.map((b) => ({ aprBps: rateOf(d, b, m), balanceCents: b.balanceCents })),
-            interestCents: interest.get(d.id)!,
-            paidCents: paid.get(d.id)!,
+            // A loan taken out this month has neither yet.
+            interestCents: interest.get(d.id) ?? 0,
+            paidCents: paid.get(d.id) ?? 0,
           },
         ]),
       ),
@@ -334,7 +382,9 @@ class Household {
       openDebts: this.external().filter((d) => balanceOf(d) > 0).length,
       interestCents: sum(this.external().map((d) => interest.get(d.id) ?? 0)),
       obligationsCents: sum([...dues.values()]) + sum(this.debts.map((d) => d.escrowCents + (balanceOf(d) > 0 ? d.pmiCents : 0))),
-      utilizationBps: this.utilization(),
+      utilizationBps,
+      creditScore,
+      scoreBand: creditScore === null ? null : bandOf(creditScore),
       grossPayCents: pay.grossCents,
       taxCents: pay.taxCents,
       contributionsCents: this.pay.contributionsCents,
@@ -353,6 +403,7 @@ class Household {
       taxableCents: this.taxable,
       hsaCents: this.hsa,
       collateralCents: sum(this.collateral.map((c) => c.valueCents)),
+      plannedLoanInterestCents: sum([...this.plannedIds].map((id) => interest.get(id) ?? 0)),
       netWorthCents: this.netWorth(),
       events: this.events,
     };
@@ -370,6 +421,111 @@ class Household {
     this.taxable = market(this.taxable);
     this.hsa = this.inputs.assets.hsaInvested ? market(this.hsa) : savings(this.hsa);
     for (const c of this.collateral) c.valueCents = Math.round(c.valueCents * c.factor);
+  }
+
+  /**
+   * BORROW: this month's planned loans, at the rate for this month's score band, repaid from next
+   * month over their term. A car or home loan adds what it buys; other loans' money is spent.
+   */
+  private borrowPlanned(m: number, score: number | null) {
+    this.inputs.credit.plannedBorrowing.forEach((p, i) => {
+      if (this.tl.monthIndexOf(p.month) !== m) return;
+      const aprBps = loanRate(this.inputs.credit.rateTable, p.type, score === null ? null : bandOf(score));
+      const minimum = { rule: 'fixed' as const, fixedCents: amortizedPayment(p.amountCents, aprBps, p.termMonths), percentBps: 0, floorCents: 0 };
+      const loan = newLoan(`planned-${i + 1}`, `${LOAN_NAMES[p.type]} (planned)`, aprBps, minimum, false);
+      loan.isMortgage = p.type === 'mortgage';
+      // Car, home and home-equity loans are secured; a student loan may be federal.
+      loan.refinanceable = p.type === 'personal' || p.type === 'other';
+      borrow(loan, p.amountCents, aprBps);
+      this.debts.push(loan);
+      this.plannedIds.add(loan.id);
+      if (p.type === 'auto') this.collateral.push({ valueCents: p.amountCents, factor: (1 - CAR_DEPRECIATION_BPS / 10_000) ** (1 / 12) });
+      if (p.type === 'mortgage') this.collateral.push({ valueCents: p.amountCents, factor: 1 });
+      this.credit?.newLoan(m);
+      this.events.newLoans.push(loan.name);
+    });
+  }
+
+  /**
+   * REFINANCE, when the strategy's policy says go: an offer the score qualifies for takes cards and
+   * unsecured loans whose blended APR is above its own, highest first, into one loan over its term,
+   * the fee added. It takes only what the household can repay: the new payment must fit within the
+   * minimums of the debts it takes plus this month's leftover, so a debt that would break that is
+   * skipped. It goes when the interest saved over the term, less the fee, clears the minimum; of
+   * several offers, the one that saves most. One refinance a month, and none just before a planned loan.
+   */
+  private refinance(m: number, score: number | null, dues: Map<string, number>, leftover: number) {
+    const policy = this.strategy.refinance;
+    if (policy.policy === 'never' || score === null || this.beforeLoan(m)) return;
+    let best: { index: number; moving: DebtState[]; balance: number; savings: number } | null = null;
+    for (const [index, o] of this.inputs.credit.refinanceOffers.entries()) {
+      if (this.usedOffers.has(index) || score < o.minScore) continue;
+      const candidates = this.debts
+        .filter((d) => d.refinanceable && balanceOf(d) > 0 && blendedAprBps(d, m) > o.aprBps)
+        .sort((a, b) => blendedAprBps(b, m) - blendedAprBps(a, m) || (a.id < b.id ? -1 : 1));
+      const moving: DebtState[] = [];
+      let principal = 0;
+      let minimums = 0;
+      for (const d of candidates) {
+        const p = principal + balanceOf(d);
+        const due = minimums + (dues.get(d.id) ?? 0);
+        if (amortizedPayment(p + share(p, o.feeBps), o.aprBps, o.termMonths) > due + leftover) continue;
+        moving.push(d);
+        principal = p;
+        minimums = due;
+      }
+      if (!principal) continue;
+      const oldAprBps = Math.round(sum(moving.map((d) => balanceOf(d) * blendedAprBps(d, m))) / principal);
+      const balance = principal + share(principal, o.feeBps);
+      // Interest (and the fee) to clear the same principal over the offer's term, before and after.
+      const cost = (cents: number, aprBps: number) => amortizedPayment(cents, aprBps, o.termMonths) * o.termMonths - principal;
+      const savings = cost(principal, oldAprBps) - cost(balance, o.aprBps);
+      if (savings >= policy.minSavingsCents && (!best || savings > best.savings)) best = { index, moving, balance, savings };
+    }
+    if (!best) return;
+    const { index, moving, balance } = best;
+    const o = this.inputs.credit.refinanceOffers[index]!;
+    const minimum = { rule: 'fixed' as const, fixedCents: amortizedPayment(balance, o.aprBps, o.termMonths), percentBps: 0, floorCents: 0 };
+    const loan = newLoan(`refi-${index + 1}`, o.label, o.aprBps, minimum, false);
+    borrow(loan, balance, o.aprBps);
+    this.debts.push(loan);
+    // Paid off by the new loan; a card stays open with its limit.
+    for (const d of moving) {
+      for (const b of d.buckets) Object.assign(b, { balanceCents: 0, deferredCents: 0 });
+      this.refinancedInto.set(d.id, loan.id);
+    }
+    this.usedOffers.add(index);
+    this.credit?.newLoan(m);
+    this.events.refinanced.push(o.label);
+  }
+
+  /**
+   * Pre-borrowing mode (spec section 2): from `preBorrowingMonths` before a planned loan through its
+   * month, card utilization is pushed under 10% and no refinance adds an inquiry.
+   */
+  private beforeLoan(m: number): boolean {
+    const n = this.strategy.preBorrowingMonths;
+    if (n <= 0) return false;
+    return this.inputs.credit.plannedBorrowing.some((p) => {
+      const at = this.tl.monthIndexOf(p.month);
+      return m >= at - n && m <= at;
+    });
+  }
+
+  /** Pays cards down, highest APR first, until utilization is just under 10%. Returns what's left. */
+  private payCardsDown(cents: number, m: number, paid: Map<string, number>): number {
+    const cards = this.debts.filter((d) => d.isCard && d.creditLimitCents && balanceOf(d) > 0);
+    const allowed = Math.floor((sum(cards.map((d) => d.creditLimitCents!)) * 999) / 10_000);
+    let over = sum(cards.map(balanceOf)) - allowed;
+    let rest = cents;
+    for (const d of cards.sort((a, b) => currentAprBps(b, m) - currentAprBps(a, m))) {
+      if (over <= 0 || rest <= 0) break;
+      const x = payDebt(d, Math.min(rest, over), 'extra', m);
+      paid.set(d.id, (paid.get(d.id) ?? 0) + x);
+      rest -= x;
+      over -= x;
+    }
+    return rest;
   }
 
   /** A 401(k) loan is owed to the account itself, so it nets out: the account counts it as an asset. */
@@ -684,7 +840,7 @@ class Household {
    */
   private allocateLumpSum(rule: Strategy['bonus'], cents: number, m: number, year: number, paid: Map<string, number>) {
     if (rule.rule === 'leftover') {
-      let rest = cents;
+      let rest = this.beforeLoan(m) ? this.payCardsDown(cents, m, paid) : cents;
       for (const step of this.strategy.steps) if (step.kind !== 'match' && rest > 0) rest = this.allocate(step, rest, m, year, paid);
       return;
     }

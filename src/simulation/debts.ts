@@ -25,6 +25,8 @@ export interface DebtState {
   isMortgage: boolean;
   /** A 401(k) loan: owed to yourself, so its payments go back into the account. */
   internal: boolean;
+  /** A refinance offer may take it: not secured, not a mortgage, not a federal student loan, not a 401(k) loan. */
+  refinanceable: boolean;
   creditLimitCents: number | null;
   regularAprBps: number;
   penalty: { aprBps: number | null; active: boolean; onTimeStreak: number; lateFeeCents: number };
@@ -71,6 +73,8 @@ export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtSt
     isCard,
     isMortgage: input.mortgage !== null,
     internal: false,
+    // Refinancing federal student loans gives up their protections (income-driven plans, PSLF).
+    refinanceable: !input.secured && input.mortgage === null && !input.student?.federal,
     creditLimitCents: input.creditLimitCents,
     regularAprBps: aprBps,
     penalty: {
@@ -125,7 +129,7 @@ function splitBalance(balanceCents: number, aprBps: number, aprs: DebtInput['apr
  */
 export function newLoan(id: string, name: string, aprBps: number, minimum: DebtState['minimum'], internal: boolean): DebtState {
   return {
-    id, name, isCard: false, isMortgage: false, internal, creditLimitCents: null, regularAprBps: aprBps,
+    id, name, isCard: false, isMortgage: false, internal, refinanceable: !internal, creditLimitCents: null, regularAprBps: aprBps,
     penalty: { aprBps: null, active: false, onTimeStreak: 0, lateFeeCents: 0 },
     promo: null, escrowCents: 0, pmiCents: 0, minimum,
     buckets: [{ aprBps, balanceCents: 0, promo: false, deferredCents: 0 }],
@@ -172,6 +176,13 @@ export function paidOnTime(d: DebtState) {
 export function currentAprBps(d: DebtState, m: number): number {
   const owed = d.buckets.filter((b) => b.balanceCents > 0);
   return owed.length ? Math.max(...owed.map((b) => rateOf(d, b, m))) : d.regularAprBps;
+}
+
+/** The balance-weighted rate across buckets this month: what a refinance compares against. */
+export function blendedAprBps(d: DebtState, m: number): number {
+  const balance = balanceOf(d);
+  if (!balance) return d.regularAprBps;
+  return Math.round(d.buckets.reduce((s, b) => s + b.balanceCents * rateOf(d, b, m), 0) / balance);
 }
 
 /**

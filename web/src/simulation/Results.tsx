@@ -58,6 +58,18 @@ function Done({ results }: { results: SimulationResults }) {
           series={strategies.map((s) => ({ id: s.id, label: s.label, values: s.series.netWorth.p50 }))}
           format={money}
         />
+        {strategies.some((s) => s.series.creditScore?.p50.some((v) => v !== null)) && (
+          <LineChart
+            title="Median credit score"
+            subtitle="Estimated from rules of thumb, with planned loans marked"
+            months={months}
+            series={strategies.map((s) => ({ id: s.id, label: s.label, values: s.series.creditScore?.p50 ?? [] }))}
+            format={(v) => (v === null ? DASH : String(Math.round(v)))}
+            fromZero={false}
+            references={SCORE_BANDS.filter((b) => b.min > 0).map((b) => ({ value: b.min, label: capitalize(b.name) }))}
+            markers={(results.plannedLoans ?? []).map((p) => ({ index: months.indexOf(p.month), label: p.label })).filter((p) => p.index >= 0)}
+          />
+        )}
       </div>
       {results.notes.length > 0 && (
         <div className="sim-results-notes">
@@ -116,7 +128,9 @@ function MetricCell({ def, stat, months, best }: { def: MetricDef; stat: Stat | 
   // No stat at all: it never happened in any run (a debt never cleared), or doesn't apply.
   if (!stat) return <Cell best={false} value={formatMetric(def, null, months)} />;
   const show = (v: number | null) => formatMetric(def, v, months);
-  const range = !def.rate && stat.p10 !== stat.p90 ? `${show(stat.p10)} – ${show(stat.p90)}` : null;
+  // A score's band goes with the median only; the range is plain numbers.
+  const showRange = def.unit === 'score' ? (v: number | null) => (v === null ? DASH : String(v)) : show;
+  const range = !def.rate && stat.p10 !== stat.p90 ? `${showRange(stat.p10)} – ${showRange(stat.p90)}` : null;
   return <Cell best={best} value={show(stat.p50)} range={range} />;
 }
 
@@ -165,8 +179,20 @@ function formatMetric(def: MetricDef, v: number | null, months: string[]): strin
       return `${Math.round(v * 10) / 10}%`;
     case 'count':
       return String(v);
+    case 'score':
+      return `${v} (${SCORE_BANDS.find((b) => v >= b.min)!.name})`;
   }
 }
+
+/** The engine's score bands, best first (src/simulation/credit.ts CREDIT_RULES.bands). */
+const SCORE_BANDS = [
+  { name: 'excellent', min: 740 },
+  { name: 'good', min: 670 },
+  { name: 'fair', min: 580 },
+  { name: 'poor', min: 0 },
+];
+
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ─── Charts ───────────────────────────────────────────────────────────────────
 
@@ -203,25 +229,37 @@ function niceStep(span: number, ticks: number) {
   return ([1, 2, 2.5, 5, 10].find((m) => m * pow >= raw) ?? 10) * pow;
 }
 
-/** One line per strategy over the simulated months, with a crosshair that reads every line at once. */
+/**
+ * One line per strategy over the simulated months, with a crosshair that reads every line at once.
+ * `references` are labelled horizontal lines (drawn when inside the y range); `markers` label months.
+ */
 function LineChart({
   title,
   subtitle,
   months,
   series,
   format,
+  fromZero = true,
+  references = [],
+  markers = [],
 }: {
   title: string;
   subtitle: string;
   months: string[];
   series: LineSeries[];
   format: (v: number | null) => string;
+  /** Keep 0 on the y axis (money); off for values far from zero, like credit scores. */
+  fromZero?: boolean;
+  references?: Array<{ value: number; label: string }>;
+  markers?: Array<{ index: number; label: string }>;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const all = series.flatMap((s) => s.values.filter((v): v is number => v !== null));
-  const step = niceStep(Math.max(...all, 0) - Math.min(...all, 0), 4);
-  const lo = Math.floor(Math.min(...all, 0) / step) * step;
-  const hi = Math.max(Math.ceil(Math.max(...all, 0) / step) * step, lo + step);
+  const [dataLo, dataHi] = fromZero ? [Math.min(...all, 0), Math.max(...all, 0)] : [Math.min(...all), Math.max(...all)];
+  // Away from zero, show at least 60 units so a flat line doesn't fill the chart.
+  const step = niceStep(Math.max(dataHi - dataLo, fromZero ? 0 : 60), 4);
+  const lo = Math.floor(dataLo / step) * step;
+  const hi = Math.max(Math.ceil(dataHi / step) * step, lo + step);
   const n = months.length;
   const x = (i: number) => PAD.left + (n > 1 ? (i / (n - 1)) * (W - PAD.left - PAD.right) : 0);
   const y = (v: number) => PAD.top + ((hi - v) / (hi - lo)) * (H - PAD.top - PAD.bottom);
@@ -263,6 +301,24 @@ function LineChart({
                 {months[i]!.slice(0, 4)}
               </text>
             ))}
+          {references
+            .filter((r) => r.value > lo && r.value < hi)
+            .map((r) => (
+              <g key={r.label}>
+                <line className="chart-reference" x1={PAD.left} x2={W - PAD.right} y1={y(r.value)} y2={y(r.value)} />
+                <text className="chart-axis" x={W - PAD.right - 4} y={y(r.value) - 4} textAnchor="end">
+                  {r.label}
+                </text>
+              </g>
+            ))}
+          {markers.map((mk) => (
+            <g key={`${mk.index}-${mk.label}`}>
+              <line className="chart-reference" x1={x(mk.index)} x2={x(mk.index)} y1={PAD.top} y2={H - PAD.bottom} />
+              <text className="chart-axis" x={x(mk.index) + 4} y={PAD.top + 10}>
+                {mk.label}
+              </text>
+            </g>
+          ))}
           {series.map((s, i) => (
             <path key={s.id} data-series={s.id} d={path(s.values)} fill="none" stroke={seriesColor(i)} strokeWidth={2} strokeLinejoin="round" />
           ))}
