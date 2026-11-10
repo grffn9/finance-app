@@ -1,5 +1,6 @@
 import { alignForm, GOALS, type SimulationForm } from './form.js';
 import type { DerivedDebt, DerivedHousehold } from './household.js';
+import { buildStrategies, type StrategySettings } from './strategies.js';
 
 /**
  * Turns the form plus derived bank data into the simulation engine's inputs. Precedence per field:
@@ -314,7 +315,7 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       missing.push({ path: `strategies.${key}`, label: `${key === 'bonusSplit' ? 'Bonus' : 'Tax refund'} split must add up to 100%` });
     }
   }
-  const strategies = {
+  const strategySettings: StrategySettings = {
     emergencyFundMonths: pick(g.emergencyFundMonths, S.emergencyFundMonths)!,
     investSpreadThresholdAprBps: pick(g.investSpreadThresholdAprBps, S.investSpreadThresholdAprBps)!,
     bonusRule: pick(g.bonusRule, S.bonusRule)!,
@@ -325,13 +326,15 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     refinanceMinSavingsCents: pick(g.refinanceMinSavingsCents, S.refinanceMinSavingsCents)!,
     preBorrowingMonths: pick(g.preBorrowingMonths, S.preBorrowingMonths)!,
   };
+  /** Every strategy a run compares (strategies.ts), resolved against the settings above. */
+  const strategies = buildStrategies({ settings: strategySettings, earners });
 
   // Required answers are reported earners → spending → debts → taxes, matching the form's order.
   const order = ['earners.', 'spending.', 'debts.', 'taxes.', 'strategies.'];
   missing.sort((x, y) => order.findIndex((o) => x.path.startsWith(o)) - order.findIndex((o) => y.path.startsWith(o)));
 
   return {
-    inputs: { asOf: derived.asOf, earners, spending, debts, assets, taxes, credit, simulation, strategies },
+    inputs: { asOf: derived.asOf, earners, spending, debts, assets, taxes, credit, simulation, strategySettings, strategies },
     missing,
   };
 }

@@ -186,6 +186,8 @@ describe('POST /api/simulation/runs', () => {
     expect(inputs.debts.find((d: any) => d.accountId === ids.card)).toMatchObject({ aprBps: 1999, minimumPaymentCents: 4_000 });
     expect(inputs.debts.find((d: any) => d.accountId === ids.loan).student).toMatchObject({ federal: true, repaymentPlan: 'SAVE', pslfPaymentsMade: 60 });
     expect(inputs.earners[0]).toMatchObject({ name: 'Alex', netMonthlyPayCents: 455_000, grossSalaryCents: 9_000_000 });
+    expect(inputs.strategies).toHaveLength(7);
+    expect(inputs.strategies[0]).toMatchObject({ id: 'minimums-only', steps: [{ kind: 'invest' }], refinance: { policy: 'never' } });
     expect((await get()).saved).toBe(true);
   });
 });

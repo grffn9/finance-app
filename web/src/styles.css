@@ -657,6 +657,33 @@ tr.closed td {
 .sim-sub > h4 {
   margin-bottom: 12px;
 }
+.sim-strategies {
+  clear: both;
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 16px;
+}
+.sim-strategies > li {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+.sim-strategies h4 {
+  margin: 0 0 4px;
+}
+.sim-strategy-desc {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sim-strategies ol {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+}
 
 /*
  * Fields line up across a row even when one label wraps to two lines: each field spans three

@@ -237,6 +237,36 @@ describe('form details', () => {
   });
 });
 
+describe('strategies', () => {
+  it('lists the strategies a run compares and where each one sends leftover money, without anything to edit', async () => {
+    await openSimulation();
+    const compared = screen.getByRole('list', { name: 'Strategies compared' });
+    expect(within(compared).getByText('Avalanche')).toBeInTheDocument();
+    expect(within(compared).getByText(/smallest balance first\. fastest early payoffs/i)).toBeInTheDocument();
+    const hybrid = within(screen.getByRole('list', { name: 'Hybrid: where leftover money goes' })).getAllByRole('listitem');
+    expect(hybrid.map((li) => li.textContent)).toEqual([
+      'Get the full employer match',
+      'Emergency fund to 1 month of essentials',
+      'Extra payments on debts, highest APR first',
+      'Emergency fund to 3 months of essentials',
+      'Save or invest the rest',
+    ]);
+    expect(within(compared).queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('follows the strategy settings as they’re typed, before anything is saved', async () => {
+    await openSimulation();
+    await userEvent.type(screen.getByLabelText('Emergency fund (months of essentials)'), '6');
+    await userEvent.type(screen.getByLabelText('Invest instead below APR (%)'), '8');
+    const steps = (label: string) =>
+      within(screen.getByRole('list', { name: `${label}: where leftover money goes` }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent);
+    expect(steps('Hybrid')[3]).toBe('Emergency fund to 6 months of essentials');
+    expect(steps('Invest the spread')[0]).toBe('Extra payments on debts above 8% APR, highest APR first');
+  });
+});
+
 describe('tab memory', () => {
   it('reopens on the Simulation tab', async () => {
     localStorage.setItem('financeApp.apiKey', 'good-key');
