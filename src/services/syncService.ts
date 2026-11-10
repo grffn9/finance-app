@@ -88,13 +88,12 @@ export class SyncService {
     }
     if (!conn.accessTokenCiphertext) return this.handleFailure(conn, new Error('No access token is stored for this connection.'));
 
-    const provider = this.providers.get(conn.provider as ProviderName);
-    const creds = {
-      accessToken: this.cipher.decrypt(conn.accessTokenCiphertext, connectionAad(conn.provider, conn.externalId)),
-      externalId: conn.externalId,
-    };
-
     try {
+      const provider = this.providers.get(conn.provider as ProviderName);
+      const creds = {
+        accessToken: this.cipher.decrypt(conn.accessTokenCiphertext, connectionAad(conn.provider, conn.externalId)),
+        externalId: conn.externalId,
+      };
       // Network first, then one DB transaction. The cursor only advances if every row it
       // covers was written — a crash mid-sync just replays the same delta next time.
       const accounts = await provider.fetchAccounts(creds);

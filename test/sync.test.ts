@@ -179,6 +179,19 @@ describe('SyncService', () => {
     expect(JSON.parse(mtg.debtProfile!.loanDetailsJson!)).toEqual(details);
   });
 
+  it('records a connection whose token cannot be read as failed, and still syncs the others', async () => {
+    const p = new FakeProvider();
+    p.script = [delta([], [], 'c1')];
+    const { conn: good, sync } = await setup(p);
+    const { conn: bad } = await setup(new FakeProvider());
+    await db.connection.update({ where: { id: bad.id }, data: { accessTokenCiphertext: 'not-a-token' } });
+
+    const outcomes = await sync.syncAll();
+    expect(outcomes.find((o) => o.connectionId === good.id)).toMatchObject({ ok: true });
+    expect(outcomes.find((o) => o.connectionId === bad.id)).toMatchObject({ ok: false, status: 'error' });
+    expect(await db.connection.findUniqueOrThrow({ where: { id: bad.id } })).toMatchObject({ status: 'error', lastSyncError: 'Unrecognized token envelope' });
+  });
+
   it('ignores removals for transactions it never stored', async () => {
     const p = new FakeProvider();
     p.script = [delta([txn('a', '2026-10-01')], ['never-seen'], 'c1')];
