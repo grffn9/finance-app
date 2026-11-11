@@ -67,6 +67,49 @@ describe('summarizePath', () => {
     expect(summarizePath(runPath(neverFree, 'minimums-only'), neverFree).debtFreeMonth).toBeNull();
   });
 
+  it('adds a debt-free month that counts the mortgage, shown only when there is a mortgage', () => {
+    const mortgage = loan({
+      accountId: 'mortgage',
+      subtype: 'mortgage',
+      balanceCents: 2_000_000,
+      aprBps: 300,
+      minimumPaymentCents: 30_000,
+      mortgage: { homeValueCents: 30_000_000, hasPmi: false, pmiMonthlyCents: null, pmiDropLtvBps: null, escrowMonthlyCents: null, escrowBalanceCents: null },
+    });
+    const inputs = household();
+    inputs.debts.push(mortgage);
+    const path = runPath(inputs, 'avalanche');
+    const s = summarizePath(path, inputs);
+    expect(s.debtFreeAllMonth).toBe(path.months.findIndex((m) => m.totalDebtCents === 0) + 1);
+    expect(s.debtFreeAllMonth).toBeGreaterThan(s.debtFreeMonth!);
+
+    expect(simulate(inputs, { deterministic: true }).metrics.map((m) => m.id)).toContain('debtFreeAllMonth');
+    expect(simulate(household(), { deterministic: true }).metrics.map((m) => m.id)).not.toContain('debtFreeAllMonth');
+    // A planned mortgage counts too.
+    const planning = household({
+      credit: {
+        scores: [{ userId: null, model: 'FICO 8', score: 700 }],
+        rateTable: [{ loanType: 'mortgage', band: 'good', aprBps: 600 }],
+        plannedBorrowing: [{ type: 'mortgage', amountCents: 20_000_000, month: '2028-03', termMonths: 360 }],
+      },
+    });
+    expect(simulate(planning, { deterministic: true }).metrics.map((m) => m.id)).toContain('debtFreeAllMonth');
+  });
+
+  it('rates retirement readiness: 4% of savings a year plus Social Security, against today’s spending', () => {
+    const inputs = household({
+      earners: [earner({ grossSalaryCents: 2_400_000, age: 40, retirementAge: 52, socialSecurityMonthlyCents: 150_000 })],
+      spending: { essentialMonthlyCents: 50_000, discretionaryMonthlyCents: 50_000 },
+    });
+    const s = summarizePath(runPath(inputs, 'avalanche'), inputs);
+    const income = (s.retirementCents * 0.04) / 12 + 150_000;
+    expect(s.retirementReadinessPct).toBe(Math.round((income / 100_000) * 1000) / 10);
+    expect(METRICS.find((m) => m.id === 'retirementReadiness')).toMatchObject({ unit: 'percent', better: 'higher', goal: 'retirement' });
+
+    const noSpending = household({ spending: { essentialMonthlyCents: 0 } });
+    expect(summarizePath(runPath(noSpending, 'avalanche'), noSpending).retirementReadinessPct).toBeNull();
+  });
+
   it('reports the score and the interest of the planned loan, or nothing without one', () => {
     const inputs = household({ credit });
     const path = runPath(inputs, 'avalanche');
@@ -77,6 +120,24 @@ describe('summarizePath', () => {
     expect(s.plannedLoanInterestCents).toBeGreaterThan(0);
     expect(s.plannedLoanInterestCents).toBe(path.months.reduce((t, m) => t + m.plannedLoanInterestCents, 0));
     expect(summarizePath(runPath(household(), 'avalanche'), household())).toMatchObject({ plannedLoanScore: null, plannedLoanInterestCents: null });
+  });
+
+  it('totals interest after tax, so deductible interest costs less', () => {
+    const student = loan({
+      accountId: 'student',
+      subtype: 'student',
+      balanceCents: 2_000_000,
+      aprBps: 600,
+      minimumPaymentCents: 22_204,
+      taxDeductible: true,
+      student: { federal: true, repaymentPlan: null, loanStatus: null, pslfPaymentsMade: null, pslfPaymentsRemaining: null },
+    });
+    const inputs = household({ debts: [student] });
+    const path = runPath(inputs, 'minimums-only');
+    const s = summarizePath(path, inputs);
+    expect(s.interestCents).toBe(path.months.reduce((t, m) => t + m.interestAfterTaxCents, 0));
+    expect(s.interestCents).toBeLessThan(path.months.reduce((t, m) => t + m.interestCents, 0));
+    expect(METRICS.find((m) => m.id === 'interest')!.label).toBe('Total interest after tax');
   });
 
   it("reports money in today's dollars, deflated by the inflation setting", () => {
@@ -124,7 +185,7 @@ describe('scorecard', () => {
     const card = new Scorecard(inputs, path.months.map((m) => m.month), 2500);
     for (let run = 0; run < 2500; run++) {
       // Each run's debt is its own index, so the true median is 1,249.
-      const months = path.months.map((m) => ({ ...m, totalDebtCents: run, interestCents: m.interestCents + run }));
+      const months = path.months.map((m) => ({ ...m, totalDebtCents: run, interestAfterTaxCents: m.interestAfterTaxCents + run }));
       inputs.strategies.forEach((_, i) => card.add(i, run, { ...path, months }));
     }
     const results = card.results({ seed: 1, deterministic: false });

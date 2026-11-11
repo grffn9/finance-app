@@ -10,8 +10,9 @@ const grow = (cents: number, factor: number) => Math.round(cents * factor);
 /**
  * The table for a calendar year. Years before the first table use it as is; years after the
  * latest use the latest, with every dollar amount indexed by `inflationBps` a year (the IRS
- * indexes brackets, deductions, the wage base and plan limits). Rates and the Medicare surtax
- * threshold, which is set by statute, stay put.
+ * indexes brackets, deductions, the wage base, plan limits and the student-loan interest phase-out).
+ * Rates and amounts set by statute (the Medicare surtax threshold, the $2,500 student-loan interest
+ * cap, the SALT cap) stay put.
  */
 export function taxYear(year: number, inflationBps: number): TaxTable {
   const first = TAX_TABLES[0]!;
@@ -28,6 +29,10 @@ export function taxYear(year: number, inflationBps: number): TaxTable {
     standardDeduction: byStatus(latest.standardDeduction, (c) => grow(c, f)),
     brackets: byStatus(latest.brackets, (rows: Bracket[]) => rows.map((r) => ({ ...r, upToCents: r.upToCents === null ? null : grow(r.upToCents, f) }))),
     socialSecurity: { ...latest.socialSecurity, wageBaseCents: grow(latest.socialSecurity.wageBaseCents, f) },
+    studentLoanInterest: {
+      ...latest.studentLoanInterest,
+      phaseOut: byStatus(latest.studentLoanInterest.phaseOut, (r) => (r ? { fromCents: grow(r.fromCents, f), toCents: grow(r.toCents, f) } : null)),
+    },
     retirement: {
       ...latest.retirement,
       deferralLimitCents: grow(latest.retirement.deferralLimitCents, f),

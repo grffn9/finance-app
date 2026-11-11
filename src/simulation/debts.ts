@@ -28,12 +28,16 @@ export interface DebtState {
   /** A refinance offer may take it: not secured, not a mortgage, not a federal student loan, not a 401(k) loan. */
   refinanceable: boolean;
   creditLimitCents: number | null;
+  /** Which interest deduction its interest can count toward, if it's flagged tax-deductible. */
+  deduction: 'student' | 'mortgage' | null;
   regularAprBps: number;
   penalty: { aprBps: number | null; active: boolean; onTimeStreak: number; lateFeeCents: number };
   promo: { aprBps: number; lastMonth: number; deferredInterest: boolean } | null;
   /** Mortgages: escrow (taxes, insurance) and PMI, paid as spending rather than to the loan. */
   escrowCents: number;
   pmiCents: number;
+  /** When PMI comes off: once the balance falls to `ltvBps` of the home's value as entered. */
+  pmiDrop: { homeValueCents: number; ltvBps: number } | null;
   minimum: { rule: 'fixed' | 'percent' | 'percent_plus_interest'; fixedCents: number; percentBps: number; floorCents: number };
   buckets: Bucket[];
   /** Month index the balance first reached zero. */
@@ -66,6 +70,8 @@ export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtSt
   }
   const escrowCents = input.mortgage?.escrowMonthlyCents ?? 0;
   const pmiCents = input.mortgage?.pmiMonthlyCents ?? 0;
+  const homeValueCents = input.mortgage?.homeValueCents ?? input.collateralValueCents;
+  const ltvBps = input.mortgage?.pmiDropLtvBps;
   const isCard = input.type === 'credit';
   return {
     id: input.accountId,
@@ -76,6 +82,7 @@ export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtSt
     // Refinancing federal student loans gives up their protections (income-driven plans, PSLF).
     refinanceable: !input.secured && input.mortgage === null && !input.student?.federal,
     creditLimitCents: input.creditLimitCents,
+    deduction: deductionOf(input),
     regularAprBps: aprBps,
     penalty: {
       aprBps: input.penaltyAprBps,
@@ -86,6 +93,7 @@ export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtSt
     promo,
     escrowCents,
     pmiCents,
+    pmiDrop: pmiCents > 0 && homeValueCents && ltvBps ? { homeValueCents, ltvBps } : null,
     minimum: {
       rule: input.minimumRule,
       // A mortgage payment includes escrow and PMI; only principal and interest reach the loan.
@@ -96,6 +104,16 @@ export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtSt
     buckets,
     paidOffAt: input.balanceCents > 0 ? null : -1,
   };
+}
+
+const HOME_EQUITY_SUBTYPES = new Set(['home equity', 'home equity loan']);
+
+/** Student loans and home loans flagged tax-deductible; other flagged debts have no deduction modelled. */
+function deductionOf(input: DebtInput): DebtState['deduction'] {
+  if (!input.taxDeductible) return null;
+  if (input.student !== null || input.subtype === 'student') return 'student';
+  if (input.mortgage !== null || HOME_EQUITY_SUBTYPES.has(input.subtype ?? '')) return 'mortgage';
+  return null;
 }
 
 /**
@@ -129,9 +147,9 @@ function splitBalance(balanceCents: number, aprBps: number, aprs: DebtInput['apr
  */
 export function newLoan(id: string, name: string, aprBps: number, minimum: DebtState['minimum'], internal: boolean): DebtState {
   return {
-    id, name, isCard: false, isMortgage: false, internal, refinanceable: !internal, creditLimitCents: null, regularAprBps: aprBps,
+    id, name, isCard: false, isMortgage: false, internal, refinanceable: !internal, creditLimitCents: null, deduction: null, regularAprBps: aprBps,
     penalty: { aprBps: null, active: false, onTimeStreak: 0, lateFeeCents: 0 },
-    promo: null, escrowCents: 0, pmiCents: 0, minimum,
+    promo: null, escrowCents: 0, pmiCents: 0, pmiDrop: null, minimum,
     buckets: [{ aprBps, balanceCents: 0, promo: false, deferredCents: 0 }],
     paidOffAt: null,
   };

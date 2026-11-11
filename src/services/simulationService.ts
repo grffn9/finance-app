@@ -1,5 +1,5 @@
 import type { Db } from '../db.js';
-import { simulateAsync } from '../simulation/engine.js';
+import { type MonthRecord, replayPath, simulateAsync } from '../simulation/engine.js';
 import { alignForm, emptyForm, parseForm, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
 import { DEFAULTS, type MissingInput, resolveInputs, type SimulationInputs } from '../simulation/resolve.js';
@@ -36,6 +36,24 @@ export interface RunView {
   error: string | null;
 }
 
+/** One strategy's path through a saved run, month by month (`GET /api/simulation/runs/:id/paths/:strategyId`). */
+export interface PathView {
+  runId: string;
+  strategyId: string;
+  label: string;
+  /** The Monte Carlo run replayed (1 = the first), or null for the deterministic path. */
+  run: number | null;
+  /** Monte Carlo runs the simulation made. */
+  runs: number;
+  /** Every debt in `months[].debts`, with its name. */
+  debts: Array<{ id: string; name: string }>;
+  /** Money in `months` is in that month's dollars; divide by its deflator for today's dollars. */
+  deflators: number[];
+  months: MonthRecord[];
+}
+
+export type ReplayResult = { ok: true; path: PathView } | { ok: false; status: 400 | 404; error: string };
+
 /** Runs the engine over resolved inputs, giving up when `signal` aborts. Swappable so tests can make it fail. */
 export type SimulationEngine = (inputs: SimulationInputs, signal: AbortSignal) => Promise<SimulationResults>;
 
@@ -50,7 +68,7 @@ export class SimulationService {
     private readonly db: Db,
     private readonly debts: DebtService,
     private readonly log: Logger,
-    private readonly engine: SimulationEngine = (inputs, signal) => simulateAsync(inputs, { signal }),
+    private readonly engine: SimulationEngine = (inputs, signal) => simulateAsync(inputs, { signal, sensitivity: true }),
   ) {}
 
   async getForm(today: Date = new Date()): Promise<SimulationFormView> {
@@ -96,6 +114,36 @@ export class SimulationService {
   async latestRun(): Promise<RunView | null> {
     const row = await this.db.simulationRun.findFirst({ orderBy: { createdAt: 'desc' } });
     return row ? toView(row) : null;
+  }
+
+  /**
+   * Replays one strategy along one path of a saved run, from the inputs it stored: the deterministic
+   * path, or Monte Carlo run `run` (1 = the first). This uses today's engine, so a run saved before
+   * an engine change may replay differently from what its scorecard summarized.
+   */
+  async replay(runId: string, strategyId: string, run: number | null): Promise<ReplayResult> {
+    const row = await this.db.simulationRun.findUnique({ where: { id: runId } });
+    if (!row) return { ok: false, status: 404, error: 'Simulation run not found' };
+    const inputs = JSON.parse(row.inputsJson) as Partial<SimulationInputs>;
+    const strategy = inputs.strategies?.find((s) => s.id === strategyId);
+    if (!strategy || !inputs.simulation) return { ok: false, status: 404, error: 'This run has no such strategy' };
+    const runs = inputs.simulation.runs;
+    if (run !== null && (run < 1 || run > runs)) return { ok: false, status: 400, error: `Run must be from 1 to ${runs}` };
+    const path = replayPath(inputs as SimulationInputs, strategyId, run === null ? null : run - 1);
+    const inflation = 1 + inputs.simulation.inflationBps / 10_000;
+    return {
+      ok: true,
+      path: {
+        runId,
+        strategyId,
+        label: strategy.label,
+        run,
+        runs,
+        debts: path.debtNames,
+        deflators: path.months.map((_, m) => inflation ** ((m + 1) / 12)),
+        months: path.months,
+      },
+    };
   }
 
   /** At startup: runs left `running` by a server that stopped will never finish. */

@@ -6,6 +6,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
 import { buildApp } from '../src/http/app.js';
+import { runPath, timeline } from '../src/simulation/engine.js';
+import { drawPaths, mulberry32 } from '../src/simulation/random.js';
 
 const db = new PrismaClient();
 const env = loadEnv({
@@ -208,6 +210,8 @@ describe('POST /api/simulation/runs', () => {
     // Through the later retirement: 13 years from December 2026.
     expect(done.results.months).toHaveLength(156);
     expect(done.results.strategies.map((s: any) => s.id)).toEqual(inputs.strategies.map((s: any) => s.id));
+    // Sensitivity runs follow the main ones, over the same 5 runs.
+    expect(done.results.sensitivity).toMatchObject({ runs: 5, variants: expect.arrayContaining([expect.objectContaining({ id: 'returnsLow' })]) });
   });
 
   it('refuses to run when a bonus target has no months', async () => {
@@ -294,5 +298,52 @@ describe('GET /api/simulation/runs', () => {
     app = await buildApp(env, createServices(env, silent, { db }), { webRoot: join(tmpdir(), 'finance-app-no-web') });
     const res = await app.inject({ method: 'GET', url: `/api/simulation/runs/${stale.id}`, headers: auth });
     expect(res.json()).toMatchObject({ status: 'failed', error: expect.stringMatching(/restarted/i) });
+  });
+});
+
+describe('GET /api/simulation/runs/:id/paths/:strategyId', () => {
+  const finished = async (runs: number) => {
+    const form = fillRequired((await get()).form);
+    form.simulation.runs = runs;
+    const runId = (await app.inject({ method: 'POST', url: '/api/simulation/runs', headers: auth, payload: form })).json().runId as string;
+    await waitForRun(runId);
+    const inputs = JSON.parse((await db.simulationRun.findUniqueOrThrow({ where: { id: runId } })).inputsJson);
+    return { runId, inputs };
+  };
+  const path = (runId: string, strategyId: string, query = '') =>
+    app.inject({ method: 'GET', url: `/api/simulation/runs/${runId}/paths/${strategyId}${query}`, headers: auth });
+  /** What the API sends: JSON. */
+  const json = (v: unknown) => JSON.parse(JSON.stringify(v));
+
+  it('replays the deterministic path month by month, with each debt, the events and each month’s deflator', async () => {
+    const { runId, inputs } = await finished(3);
+    const res = await path(runId, 'avalanche');
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    const label = inputs.strategies.find((s: any) => s.id === 'avalanche').label;
+    expect(body).toMatchObject({ runId, strategyId: 'avalanche', label, run: null, runs: 3 });
+    expect(body.months).toEqual(json(runPath(inputs, 'avalanche').months));
+    expect(body.months[0].debts[ids.loan]).toMatchObject({ balanceCents: expect.any(Number), interestCents: expect.any(Number) });
+    expect(body.months[0].events).toMatchObject({ missedPayments: [], pmiRemoved: [] });
+    expect(body.debts).toEqual(expect.arrayContaining([{ id: ids.card, name: 'Venture' }, { id: ids.loan, name: 'Direct Loan' }]));
+    // Divide by the deflator for today's dollars: a year in, a year of inflation.
+    expect(body.deflators).toHaveLength(body.months.length);
+    expect(body.deflators[11]).toBeCloseTo(1 + inputs.simulation.inflationBps / 10_000, 10);
+  });
+
+  it('replays Monte Carlo run N exactly as the simulation drew it, and says when the run or strategy does not exist', async () => {
+    const { runId, inputs } = await finished(3);
+    const res = await path(runId, 'snowball', '?run=2');
+    expect(res.statusCode).toBe(200);
+    const tl = timeline(inputs);
+    const rng = mulberry32(inputs.simulation.seed);
+    drawPaths(inputs, tl, rng);
+    const second = drawPaths(inputs, tl, rng);
+    expect(res.json()).toMatchObject({ run: 2, runs: 3 });
+    expect(res.json().months).toEqual(json(runPath(inputs, 'snowball', second).months));
+
+    for (const bad of ['?run=0', '?run=4', '?run=1.5', '?run=x']) expect((await path(runId, 'snowball', bad)).statusCode).toBe(400);
+    expect((await path(runId, 'nope')).statusCode).toBe(404);
+    expect((await path('nope', 'snowball')).statusCode).toBe(404);
   });
 });
