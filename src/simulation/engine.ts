@@ -477,6 +477,10 @@ class Household {
     const creditScore = this.credit?.scoreAt(m, utilizationBps) ?? null;
     this.refinance(m, creditScore, dues, paid, leftover);
     this.borrowPlanned(m, creditScore);
+    // Whoever retires as the simulation ends leaves their job now, so the last balances are what they keep.
+    if (m === this.tl.months - 1) {
+      for (const e of this.earners) if (e.employed && e.retiresAt === this.tl.months) this.leaveJob(e, m + 1, true);
+    }
 
     return {
       month: this.tl.labels[m]!,
@@ -881,7 +885,7 @@ class Household {
     this.earners.forEach((e, i) => {
       const retired = m >= e.retiresAt;
       const out = !retired && this.draws.outOfWork[i]![m]!;
-      this.vest(e, m, !retired && !out, retired);
+      this.vest(e, i, m, !retired && !out, retired);
       const wages = retired || out ? 0 : Math.round(e.salaryCents / 12);
       wagesCents.push(wages);
       if (retired && m >= e.socialSecurityAt && e.input.socialSecurityMonthlyCents) {
@@ -989,20 +993,25 @@ class Household {
   }
 
   /**
-   * VESTING, each month before pay. Leaving the job (a job loss, a contract's end, retirement)
-   * forfeits the match not yet vested, unless retiring at the normal retirement age; the next job
-   * starts service over. Then this month's vested share.
+   * VESTING, each month before pay. A job that ended (a job loss or a contract's end, with or
+   * without time out of work, or retirement) takes its unvested match with it (`leaveJob`); the
+   * next job starts service over. Then this month's vested share.
    */
-  private vest(e: EarnerState, m: number, employed: boolean, retired: boolean) {
-    if (e.employed && !employed) {
-      const keepsAll = retired && (e.input.retirementAge ?? 0) >= NORMAL_RETIREMENT_AGE;
-      const at = e.matchAtRiskCents;
-      if (!keepsAll) this.traditional -= Math.min(this.traditional, at - share(at, this.vestedAt(e, m)));
-      e.matchAtRiskCents = 0;
-    } else if (!e.employed && employed) e.hiredAt = m;
+  private vest(e: EarnerState, i: number, m: number, employed: boolean, retired: boolean) {
+    const left = this.draws.jobEnded[i]![m]! || (e.employed && !employed);
+    if (left) this.leaveJob(e, m, retired);
+    if (employed && (left || !e.employed)) e.hiredAt = m;
     e.employed = employed;
     e.vestedBps = this.vestedAt(e, m);
     if (e.vestedBps === 10_000) e.matchAtRiskCents = 0;
+  }
+
+  /** Leaving a job before month `m` forfeits its match not yet vested, unless retiring at the normal retirement age. */
+  private leaveJob(e: EarnerState, m: number, retiring: boolean) {
+    const at = e.matchAtRiskCents;
+    const keepsAll = retiring && (e.input.retirementAge ?? 0) >= NORMAL_RETIREMENT_AGE;
+    if (!keepsAll) this.traditional -= Math.min(this.traditional, at - share(at, this.vestedAt(e, m)));
+    e.matchAtRiskCents = 0;
   }
 
   /** The share of the current job's match vested at the start of month `m`. */

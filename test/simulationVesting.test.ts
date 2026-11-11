@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runPath, timeline } from '../src/simulation/engine.js';
-import { deterministicDraws, type Draws } from '../src/simulation/random.js';
+import { deterministicDraws, type Draws, drawPaths, mulberry32 } from '../src/simulation/random.js';
 import type { SimulationInputs } from '../src/simulation/resolve.js';
 import { vestedBps } from '../src/simulation/vesting.js';
 import { earner, type EarnerInput, makeInputs } from './simulationFixtures.js';
@@ -111,7 +111,7 @@ describe('unvested match on leaving a job', () => {
     // Back in September 2027 at a new job: three years from then, not from 2025.
     expect(months[8]!.unvestedMatchCents).toBe(MATCH);
     expect(months[12]!.unvestedMatchCents).toBe(5 * MATCH);
-    expect(months[35]!.unvestedMatchCents).toBe(28 * MATCH);
+    expect(months[34]!.unvestedMatchCents).toBe(27 * MATCH);
   });
 
   it('keeps the vested share of graded match on a job loss', () => {
@@ -125,6 +125,40 @@ describe('unvested match on leaving a job', () => {
     const inputs = makeInputs({ earners: [matched({ jobEnd: { month: '2027-03', extensionChanceBps: 0 }, jobLossMonths: 2 })] });
     const months = runPath(inputs, 'minimums-only').months;
     expect(months[3]).toMatchObject({ unvestedMatchCents: 0, traditionalCents: 3 * DEFERRAL });
+  });
+
+  it('forfeits unvested match when a contract ends with no time out of work, and starts service over at the next job', () => {
+    const contract = (extensionChanceBps: number) =>
+      runPath(makeInputs({ earners: [matched({ jobEnd: { month: '2027-03', extensionChanceBps }, jobLossMonths: 0 })] }), 'minimums-only').months;
+    const months = contract(0);
+    // No gap in pay: April 2027 is the first month at the next job.
+    expect(months[3]).toMatchObject({ grossPayCents: 1_000_000, unvestedMatchCents: MATCH, traditionalCents: 4 * DEFERRAL + MATCH });
+    expect(months[12]!.unvestedMatchCents).toBe(10 * MATCH);
+    // Extended: the same job, vested on its anniversary in January 2028.
+    expect(contract(6000)[12]!.unvestedMatchCents).toBe(0);
+  });
+
+  it('marks the month a job ends in random draws, even with no time out of work after it', () => {
+    const inputs = makeInputs({
+      earners: [matched({ jobLossProbabilityBps: 10_000, jobLossMonths: 0 }), matched({ jobEnd: { month: '2027-03', extensionChanceBps: 0 }, jobLossMonths: 0 })],
+    });
+    const draws = drawPaths(inputs, timeline(inputs), mulberry32(7));
+    expect(draws.outOfWork.flat().some(Boolean)).toBe(false);
+    // A job loss every year at a 100% chance.
+    expect(draws.jobEnded[0]!.filter(Boolean)).toHaveLength(3);
+    expect(draws.jobEnded[1]!.flatMap((ended, m) => (ended ? [m] : []))).toEqual([3]);
+  });
+
+  it('settles vesting for whoever retires as the simulation ends, without another month', () => {
+    // One earner, so the simulation ends the month before they retire in January 2030.
+    const run = (age: number) =>
+      runPath(makeInputs({ earners: [matched({ age, retirementAge: age + 3, vestingYears: 5, hireMonth: '2026-01' })] }), 'minimums-only').months;
+    const early = run(61);
+    expect(early).toHaveLength(36);
+    expect(early.at(-1)).toMatchObject({ unvestedMatchCents: 0, traditionalCents: 36 * DEFERRAL });
+    expect(run(62).at(-1)).toMatchObject({ unvestedMatchCents: 0, traditionalCents: 36 * (DEFERRAL + MATCH) });
+    // Earlier months still show it unvested.
+    expect(early.at(-2)!.unvestedMatchCents).toBe(35 * MATCH);
   });
 
   it('vests everything on retiring at 65 or later, and forfeits unvested match on retiring earlier', () => {
