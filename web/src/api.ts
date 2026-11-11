@@ -1,4 +1,4 @@
-import type { RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
+import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type { AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, User } from './types';
 
 export class ApiError extends Error {
@@ -77,6 +77,9 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
     getSimulationRun: (runId: string) => request<RunView>('GET', `/api/simulation/runs/${enc(runId)}`),
     /** 404 (an ApiError) when nothing has been simulated yet. */
     getLatestSimulationRun: () => request<RunView>('GET', '/api/simulation/runs/latest'),
+    /** One strategy's path through a run: the expected path (`run` null) or Monte Carlo run `run` (1 = the first). */
+    getSimulationPath: (runId: string, strategyId: string, run: number | null) =>
+      request<PathView>('GET', `/api/simulation/runs/${enc(runId)}/paths/${enc(strategyId)}${run === null ? '' : `?run=${run}`}`),
     completeReauth: (connectionId: string, userId: string) =>
       request<unknown>('POST', `/api/connections/${enc(connectionId)}/reauth-complete`, { userId }),
   };

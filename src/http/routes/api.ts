@@ -216,6 +216,17 @@ export function registerSimulationRoutes(app: FastifyInstance, s: AppServices) {
     return run;
   });
 
+  app.get<{ Params: { id: string; strategyId: string }; Querystring: { run?: string } }>(
+    '/api/simulation/runs/:id/paths/:strategyId',
+    async (req) => {
+      const raw = req.query.run;
+      if (raw !== undefined && !/^\d+$/.test(raw)) throw new HttpError(400, 'run must be a whole number');
+      const result = await s.simulation.replay(req.params.id, req.params.strategyId, raw === undefined ? null : Number(raw));
+      if (!result.ok) throw new HttpError(result.status, result.error);
+      return result.path;
+    },
+  );
+
   // Runs run inside this process: any a previous process left unfinished never will finish,
   // and shutting down stops the ones in progress and saves them as failed.
   app.addHook('onReady', () => s.simulation.failInterruptedRuns());

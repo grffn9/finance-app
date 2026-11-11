@@ -1093,6 +1093,93 @@ tr.closed td {
   margin: 6px 0 0;
   padding-left: 18px;
 }
+.chart line.chart-danger {
+  stroke: var(--bad);
+  stroke-width: 1.5;
+}
+.chart-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chart-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.chart-grid-small {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  margin-top: var(--gap);
+}
+.sim-results-subhead {
+  margin: 28px 0 8px;
+  font-size: 16px;
+}
+.sim-variant-picker,
+.sim-path-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 12px 0;
+  font-size: 14px;
+}
+.sim-path-controls fieldset {
+  display: flex;
+  gap: 12px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.sim-path-controls fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sim-sensitivity .scorecard small,
+.sim-sensitivity .scorecard td span {
+  display: block;
+}
+.sim-path-table {
+  max-height: 480px;
+  overflow: auto;
+}
+.sim-path-table table {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sim-path-table caption {
+  text-align: left;
+  color: var(--muted);
+  padding-bottom: 6px;
+}
+.sim-path-table th,
+.sim-path-table td {
+  padding: 3px 10px 3px 0;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+.sim-path-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+}
+.sim-path-table th[scope='row'] {
+  text-align: left;
+  font-weight: normal;
+  position: sticky;
+  left: 0;
+  background: var(--card);
+}
+.sim-path-table td:last-child {
+  text-align: left;
+  white-space: normal;
+  min-width: 220px;
+}
 
 @media (max-width: 640px) {
   /* The header wraps to three lines on a phone; let it scroll away instead of covering the form. */

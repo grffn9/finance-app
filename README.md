@@ -91,7 +91,11 @@ Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts`
 The simulation compares the seven strategies in spec section 2 (minimums only, avalanche, snowball, emergency fund first, match first, invest the spread, hybrid). They're defined as templates in `src/simulation/strategies.ts`: each is a list of steps that monthly leftover money flows through, plus optional overrides of the household's strategy settings. To try another strategy, add one entry to `STRATEGY_TEMPLATES`; to rank debts another way, add one entry to `DEBT_ORDERS`. Both are checked when the module loads, and new strategies show up on the Simulation page, in each run's stored inputs and in its results on their own.
 
 ### Simulation engine
-**Simulate** runs every strategy against the same Monte Carlo paths (market returns, job losses, bonus outcomes, correlated as the form sets), month by month to the later earner's retirement. The Simulation page then shows a scorecard (median and 10th–90th percentile of each metric, best per row marked, plus a score from the goal weights) and charts of total debt, net worth and the estimated credit score over time, all in today's dollars.
+**Simulate** runs every strategy against the same Monte Carlo paths (market returns, job losses, bonus outcomes, correlated as the form sets), month by month to the later earner's retirement. The Simulation page then shows (spec section 4), all in today's dollars:
+- **Scorecard:** median and 10th–90th percentile of each metric, best per row marked, plus a score from the goal weights. Interest is after tax; retirement readiness is 4% of after-tax savings a year plus Social Security, against today's spending.
+- **Charts:** total debt, net worth (one strategy's 10th–90th percentile range shaded), cash buffer (danger line at 1 month), required payments as steps, and the estimated credit score, over time; trade-off plots of interest against missed payments and retirement savings against the debt-free month.
+- **Sensitivity:** the scorecard again with one input changed at a time (bonus at 0×, 1× and the top multiplier; returns 2 points either side of the mean; the highest-paid earner out of work from month 1, or no random job losses; planned borrowing a year earlier or later), each over the same seeded runs (at most 200) and compared with the base over those runs. Bonus dependency puts each metric with no bonus next to the target bonus, and small charts show total debt for each bonus outcome.
+- **Month by month:** one strategy replayed along the expected path or any Monte Carlo run (redrawn from the seed), with each debt, pay, cash, savings, credit and events, downloadable as CSV.
 
 | File | What's in it |
 |---|---|
@@ -101,12 +105,14 @@ The simulation compares the seven strategies in spec section 2 (minimums only, a
 | `src/simulation/random.ts` | Seeded random paths, and the deterministic path the tests check against hand-worked numbers |
 | `src/simulation/tax.ts`, `taxTables.ts` | Federal brackets, payroll tax and plan limits as versioned yearly data (2026; later years indexed by inflation). State tax is one flat rate from the form. |
 | `src/simulation/scorecard.ts` | Per-path metrics, percentiles, winners, the weighted score, and the notes on what this version leaves out |
+| `src/simulation/interestDeduction.ts` | Interest after tax: the student-loan and mortgage interest deductions, worked out per year and reported month by month |
+| `src/simulation/sensitivity.ts` | The sensitivity variants: which inputs change and how |
 
 Planned loans are priced from the rate table at the score band in their month; for the months set before one, leftover money first pays cards under 10% utilization and nothing is refinanced. Under the "when worth it" policy, a refinance offer takes cards and unsecured loans above its APR (not mortgages, secured loans or federal student loans), highest first and only as much as the household can repay from those debts' minimums plus that month's leftover, into one loan with the fee added, when the interest it saves over its term clears the minimum.
 
-A simulation is capped at 10,000 runs and 1.5 million run-months (runs × months to retirement, about two minutes of work); the charts' bands over time come from at most 1,000 of those runs, evenly spaced. Flexibility is scored by the month required payments first fall to 36% of take-home pay. When the household doesn't file jointly, each earner's federal tax is worked out on their own return.
+A simulation is capped at 10,000 runs and 1.5 million run-months (runs × months to retirement, about two minutes of work); the sensitivity runs after it add up to nine variants × 200 runs (about a minute and a half more at the longest horizon). The charts' bands over time come from at most 1,000 of the runs, evenly spaced. Flexibility is scored by the month required payments first fall to 36% of take-home pay. When the household doesn't file jointly, each earner's federal tax is worked out on their own return.
 
-Not modelled yet: variable-rate paths, income-driven student-loan plans, PMI removal, the April tax true-up, and sensitivity runs. A run in progress is lost if the server stops; the next start marks it failed.
+Not modelled yet: variable-rate paths, income-driven student-loan plans, match vesting (years of service aren't on the form), and the April tax true-up, so interest after tax is reported but the tax it saves doesn't reach cash. A run in progress is lost if the server stops; the next start marks it failed. Replaying a path uses today's engine, so a run saved before an engine change may replay differently from what its scorecard summarized.
 
 Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of every connection, suitable for Task Scheduler), `npm run db:studio` (browse the database).
 
@@ -129,7 +135,8 @@ All `/api/*` routes need `Authorization: Bearer $APP_API_KEY`.
 | `GET /api/simulation` | Simulation form for the whole household: inputs derived from bank data (paychecks, spending, debt terms, balances), the saved form, assumption defaults, and required answers still `missing[]`. |
 | `PUT /api/simulation/form` | Save the form as a draft. |
 | `POST /api/simulation/runs` | Save the form and submit it. `422` with `missing[]` until required answers are filled in; otherwise `202` with a `runId` and status `running`. The engine runs in the server process, in the background. |
-| `GET /api/simulation/runs/:id` · `GET /api/simulation/runs/latest` | A run's `status` (`running`, `done` or `failed`), its `results` (scorecard, percentile bands over time) once done, or its `error`. `404` if there's no such run, or nothing has been simulated yet. |
+| `GET /api/simulation/runs/:id` · `GET /api/simulation/runs/latest` | A run's `status` (`running`, `done` or `failed`), its `results` (scorecard, percentile bands over time, sensitivity runs) once done, or its `error`. `404` if there's no such run, or nothing has been simulated yet. |
+| `GET /api/simulation/runs/:id/paths/:strategyId?run=N` | One strategy's path month by month (each debt, pay, cash, savings, credit, events), replayed from the run's saved inputs: the expected path, or Monte Carlo run `N` (1 = the first). Money is in each month's dollars; divide by `deflators[i]` for today's. `404` for an unknown run or strategy, `400` for a run number out of range. |
 | `POST /webhooks/plaid` | Verifies the `Plaid-Verification` JWT. Unsigned requests get a 401. |
 
 ---

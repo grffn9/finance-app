@@ -25,11 +25,14 @@ export interface MetricDef {
   rate?: true;
   /** Left out of the results when no strategy has a value (nothing it measures happened). */
   optional?: true;
+  /** Left out of the results unless the household has or plans a mortgage. */
+  mortgageOnly?: true;
 }
 
 export const METRICS = [
-  { id: 'interest', label: 'Total interest', unit: 'cents', better: 'lower', goal: 'interest' },
+  { id: 'interest', label: 'Total interest after tax', unit: 'cents', better: 'lower', goal: 'interest' },
   { id: 'debtFreeMonth', label: 'Debt-free (not counting the mortgage)', unit: 'month', better: 'lower', goal: 'debtFree' },
+  { id: 'debtFreeAllMonth', label: 'Debt-free, mortgage included', unit: 'month', better: 'lower', goal: 'debtFree', mortgageOnly: true },
   { id: 'firstPayoffMonth', label: 'First debt paid off', unit: 'month', better: 'lower', goal: 'motivation' },
   { id: 'payoffsYear1', label: 'Debts paid off in year 1', unit: 'count', better: 'higher', goal: 'motivation' },
   { id: 'lowestBuffer', label: 'Lowest cash buffer', unit: 'months', better: 'higher', goal: 'safety' },
@@ -37,6 +40,7 @@ export const METRICS = [
   { id: 'tapped401kRuns', label: 'Runs that tap the 401(k)', unit: 'percent', better: 'lower', goal: 'safety', rate: true },
   { id: 'shortfallBorrowing', label: 'Shortfall borrowing', unit: 'cents', better: 'lower', goal: 'safety' },
   { id: 'retirement', label: 'Retirement savings after tax', unit: 'cents', better: 'higher', goal: 'retirement' },
+  { id: 'retirementReadiness', label: 'Retirement income vs. today’s spending', unit: 'percent', better: 'higher', goal: 'retirement' },
   { id: 'netWorth5y', label: 'Net worth at 5 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorth10y', label: 'Net worth at 10 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorthEnd', label: 'Net worth at retirement', unit: 'cents', better: 'higher', goal: 'wealth' },
@@ -53,6 +57,13 @@ export type MetricId = (typeof METRICS)[number]['id'];
  * pay. An assumption, not on the form: 36% echoes the usual debt-to-income guideline.
  */
 export const FLEXIBLE_OBLIGATIONS_BPS = 3600;
+
+/**
+ * Retirement readiness (spec section 4): savings are assumed to pay this share of themselves a year
+ * (the usual 4% rule), on top of Social Security, against today's essential and discretionary
+ * spending. An assumption, not on the form.
+ */
+export const SAFE_WITHDRAWAL_BPS = 400;
 
 /** Bands over time come from at most this many runs, evenly spaced, so memory stays bounded. */
 export const BAND_SAMPLE_RUNS = 1000;
@@ -84,6 +95,23 @@ export interface StrategyResult {
   series: Record<SeriesId, Band>;
 }
 
+/** One strategy's scorecard in a sensitivity run. */
+export interface SensitivityStrategy {
+  id: string;
+  metrics: Record<MetricId, Stat | null>;
+  overallScore: number;
+  /** Median total debt over time, in today's dollars; bonus variants only (spec chart 8). */
+  totalDebt?: Array<number | null>;
+}
+
+export interface SensitivityResults {
+  /** Runs behind each variant, and behind `base`. */
+  runs: number;
+  /** The unchanged inputs over the same runs, to compare each variant with. */
+  base: SensitivityStrategy[];
+  variants: Array<{ id: string; group: 'bonus' | 'returns' | 'jobLoss' | 'borrowing'; label: string; strategies: SensitivityStrategy[] }>;
+}
+
 export interface SimulationResults {
   version: 1;
   asOf: string;
@@ -100,23 +128,30 @@ export interface SimulationResults {
   plannedLoans: Array<{ month: string; label: string }>;
   /** What this version of the engine leaves out, for people reading the results. */
   notes: string[];
+  /** Present when sensitivity runs were asked for. */
+  sensitivity?: SensitivityResults;
 }
 
 export const ENGINE_NOTES = [
   'Credit scores are estimated from rules of thumb (card utilization, late payments, new loans, payoffs), starting from the lowest score entered.',
   'A refinance offer takes cards and unsecured loans above its APR into one loan, as much as the minimums they replace plus that month’s leftover can repay; mortgages, secured loans and federal student loans stay.',
-  'Variable rates stay at today’s APR; student-loan income-driven plans and PMI removal are not modelled yet.',
-  'Taxes are withheld evenly through the year with the standard deduction; there is no April refund or itemizing, and interest is not deducted.',
-  'Employer match vests immediately, and there is no year-end true-up.',
+  'Variable rates stay at today’s APR, and student-loan income-driven plans are not modelled yet. PMI comes off once the balance falls to the drop LTV of the home value entered.',
+  'Taxes are withheld evenly through the year with the standard deduction; there is no April refund. Interest after tax counts the student-loan and mortgage interest deductions on interest actually paid, one return per earner unless filing jointly (mortgage interest only as far as itemizing it with state and local income tax, within the SALT cap, beats the standard deduction, and federal only; property tax is left out), but the tax saved is reported, not added to cash.',
+  'Employer match vests immediately, so unvested match shows as $0 (years of service aren’t on the form), and there is no year-end true-up.',
+  'Retirement readiness assumes savings pay out 4% of themselves a year, plus Social Security as entered, against today’s essential and discretionary spending.',
+  'Sensitivity runs repeat at most 200 of the runs, with the same seed, for each input changed.',
   'All spending is paid from cash in the month it happens; card balances only grow from interest and shortfall cash advances.',
 ];
 
 // ─── One path ────────────────────────────────────────────────────────────────
 
 export interface PathSummary {
+  /** After tax (interestDeduction.ts). */
   interestCents: number;
   /** Month number (1 = first simulated month) non-mortgage debt first reaches zero; null if never. */
   debtFreeMonth: number | null;
+  /** The same, counting the mortgage. */
+  debtFreeAllMonth: number | null;
   firstPayoffMonth: number | null;
   payoffsYear1: number;
   lowestBufferMonths: number | null;
@@ -124,6 +159,8 @@ export interface PathSummary {
   tapped401k: boolean;
   shortfallBorrowingCents: number;
   retirementCents: number;
+  /** Retirement income (SAFE_WITHDRAWAL_BPS of savings, plus Social Security) as a % of today's spending; null with no spending. */
+  retirementReadinessPct: number | null;
   netWorth5yCents: number | null;
   netWorth10yCents: number | null;
   netWorthEndCents: number;
@@ -145,6 +182,7 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
   let interest = 0;
   let shortfall = 0;
   let debtFreeMonth: number | null = null;
+  let debtFreeAllMonth: number | null = null;
   let flexibleMonth: number | null = null;
   let lowestBuffer: number | null = null;
   let over30 = 0;
@@ -153,9 +191,10 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
   let missed = false;
   let tapped = false;
   months.forEach((rec, m) => {
-    interest += rec.interestCents / deflator(m);
+    interest += rec.interestAfterTaxCents / deflator(m);
     shortfall += rec.events.shortfallBorrowingCents / deflator(m);
     if (debtFreeMonth === null && rec.totalDebtCents - rec.mortgageDebtCents === 0) debtFreeMonth = m + 1;
+    if (debtFreeAllMonth === null && rec.totalDebtCents === 0) debtFreeAllMonth = m + 1;
     if (flexibleMonth === null && rec.netPayCents > 0 && rec.obligationsCents * 10_000 <= FLEXIBLE_OBLIGATIONS_BPS * rec.netPayCents) flexibleMonth = m + 1;
     if (rec.bufferMonths !== null) lowestBuffer = lowestBuffer === null ? rec.bufferMonths : Math.min(lowestBuffer, rec.bufferMonths);
     if (rec.utilizationBps !== null && rec.utilizationBps > 3000) over30 += 1;
@@ -170,16 +209,23 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
   const end = months[last]!;
   const keepBps = 10_000 - inputs.taxes.retirementTaxRateBps;
   const netWorthAt = (m: number) => (m <= last ? real(months[m]!.netWorthCents, m) : null);
+  const retirementCents = real((end.traditionalCents * keepBps) / 10_000 + end.rothCents + end.taxableCents + end.hsaCents, last);
+  // Social Security as entered (ssa.gov estimates are in today's dollars), against today's spending.
+  const target = (inputs.spending.essentialMonthlyCents ?? 0) + (inputs.spending.discretionaryMonthlyCents ?? 0);
+  const socialSecurity = inputs.earners.reduce((s, e) => s + (e.socialSecurityMonthlyCents ?? 0), 0);
+  const income = (retirementCents * SAFE_WITHDRAWAL_BPS) / 10_000 / 12 + socialSecurity;
   return {
     interestCents: Math.round(interest),
     debtFreeMonth,
+    debtFreeAllMonth,
     firstPayoffMonth: payoffMonths.length ? Math.min(...payoffMonths) + 1 : null,
     payoffsYear1: payoffMonths.filter((m) => m < 12).length,
     lowestBufferMonths: lowestBuffer,
     missedPayment: missed,
     tapped401k: tapped,
     shortfallBorrowingCents: Math.round(shortfall),
-    retirementCents: real((end.traditionalCents * keepBps) / 10_000 + end.rothCents + end.taxableCents + end.hsaCents, last),
+    retirementCents,
+    retirementReadinessPct: target > 0 ? Math.round((income / target) * 1000) / 10 : null,
     netWorth5yCents: netWorthAt(59),
     netWorth10yCents: netWorthAt(119),
     netWorthEndCents: real(end.netWorthCents, last),
@@ -202,11 +248,13 @@ export function percentiles(values: number[]): Stat {
 const SUMMARY_FIELD: Record<Exclude<MetricId, 'missedPaymentRuns' | 'tapped401kRuns'>, keyof PathSummary> = {
   interest: 'interestCents',
   debtFreeMonth: 'debtFreeMonth',
+  debtFreeAllMonth: 'debtFreeAllMonth',
   firstPayoffMonth: 'firstPayoffMonth',
   payoffsYear1: 'payoffsYear1',
   lowestBuffer: 'lowestBufferMonths',
   shortfallBorrowing: 'shortfallBorrowingCents',
   retirement: 'retirementCents',
+  retirementReadiness: 'retirementReadinessPct',
   netWorth5y: 'netWorth5yCents',
   netWorth10y: 'netWorth10yCents',
   netWorthEnd: 'netWorthEndCents',
@@ -284,11 +332,20 @@ export function scoreStrategies(
   return { winners, overall };
 }
 
+/** How each series over time reads a month: today's dollars, or NaN where the month has no value. */
+const SERIES_VALUE: Record<SeriesId, (rec: PathResult['months'][number], deflator: number) => number> = {
+  totalDebt: (rec, deflator) => rec.totalDebtCents / deflator,
+  netWorth: (rec, deflator) => rec.netWorthCents / deflator,
+  bufferMonths: (rec) => rec.bufferMonths ?? NaN,
+  obligations: (rec, deflator) => rec.obligationsCents / deflator,
+  creditScore: (rec) => rec.creditScore ?? NaN,
+};
+
 /** Collects every strategy's runs as they finish, then summarizes them. */
 export class Scorecard {
   private readonly summaries: PathSummary[][];
   /**
-   * [strategy][series]: sampled runs × months, today's dollars (NaN where a month has no value).
+   * [strategy][kept series]: sampled runs × months, today's dollars (NaN where a month has no value).
    * Single precision is plenty for charts and halves the memory.
    */
   private readonly series: Float32Array[][];
@@ -300,34 +357,31 @@ export class Scorecard {
     private readonly inputs: SimulationInputs,
     private readonly monthLabels: string[],
     private readonly runs: number,
+    /** The series over time to keep bands for. */
+    private readonly kept: readonly SeriesId[] = SERIES,
   ) {
     const months = monthLabels.length;
     this.stride = Math.ceil(runs / BAND_SAMPLE_RUNS);
     this.sampled = Math.ceil(runs / this.stride);
     this.summaries = inputs.strategies.map(() => []);
-    this.series = inputs.strategies.map(() => SERIES.map(() => new Float32Array(this.sampled * months)));
+    this.series = inputs.strategies.map(() => kept.map(() => new Float32Array(this.sampled * months)));
   }
 
   add(strategy: number, run: number, path: PathResult) {
     this.summaries[strategy]!.push(summarizePath(path, this.inputs));
-    if (run % this.stride) return;
+    if (run % this.stride || !this.kept.length) return;
     const months = this.monthLabels.length;
     const inflation = 1 + this.inputs.simulation.inflationBps / 10_000;
-    const [debt, worth, buffer, obligations, score] = this.series[strategy]!;
+    const arrays = this.series[strategy]!;
     path.months.forEach((rec, m) => {
       const deflator = inflation ** ((m + 1) / 12);
       const i = (run / this.stride) * months + m;
-      debt![i] = rec.totalDebtCents / deflator;
-      worth![i] = rec.netWorthCents / deflator;
-      buffer![i] = rec.bufferMonths ?? NaN;
-      obligations![i] = rec.obligationsCents / deflator;
-      score![i] = rec.creditScore ?? NaN;
+      this.kept.forEach((id, k) => (arrays[k]![i] = SERIES_VALUE[id](rec, deflator)));
     });
   }
 
-  results(meta: { seed: number; deterministic: boolean }): SimulationResults {
-    const rows = this.inputs.strategies.map((s, i) => ({ id: s.id, metrics: metricStats(this.summaries[i]!) }));
-    const { winners, overall } = scoreStrategies(rows, this.inputs.simulation.goalWeights);
+  results(meta: { seed: number; deterministic: boolean; sensitivity?: SensitivityResults }): SimulationResults {
+    const { rows, winners, overall } = this.score();
     return {
       version: 1,
       asOf: this.inputs.asOf,
@@ -335,21 +389,50 @@ export class Scorecard {
       runs: this.runs,
       seed: meta.seed,
       deterministic: meta.deterministic,
-      metrics: METRICS.filter((def: MetricDef) => !def.optional || rows.some((r) => r.metrics[def.id as MetricId] !== null)),
+      metrics: METRICS.filter(
+        (def: MetricDef) => (!def.optional || rows.some((r) => r.metrics[def.id as MetricId] !== null)) && (!def.mortgageOnly || this.hasMortgage()),
+      ),
       strategies: this.inputs.strategies.map((s, i) => ({
         id: s.id,
         label: s.label,
         description: s.description,
         metrics: rows[i]!.metrics,
         overallScore: overall[s.id]!,
-        series: Object.fromEntries(SERIES.map((id, k) => [id, this.band(this.series[i]![k]!, id === 'bufferMonths')])) as Record<SeriesId, Band>,
+        series: Object.fromEntries(this.kept.map((id, k) => [id, this.band(this.series[i]![k]!, id === 'bufferMonths')])) as Record<SeriesId, Band>,
       })),
       winners,
       plannedLoans: this.inputs.credit.plannedBorrowing
         .filter((p) => this.monthLabels.includes(p.month))
         .map((p) => ({ month: p.month, label: LOAN_NAMES[p.type] })),
       notes: ENGINE_NOTES,
+      ...(meta.sensitivity ? { sensitivity: meta.sensitivity } : {}),
     };
+  }
+
+  /** Each strategy's metrics and overall score, plus median total debt when that series is kept. */
+  sensitivityRows(): SensitivityStrategy[] {
+    const { rows, overall } = this.score();
+    const debt = this.kept.indexOf('totalDebt');
+    return this.inputs.strategies.map((s, i) => ({
+      id: s.id,
+      metrics: rows[i]!.metrics,
+      overallScore: overall[s.id]!,
+      ...(debt >= 0 ? { totalDebt: this.band(this.series[i]![debt]!, false).p50 } : {}),
+    }));
+  }
+
+  private score() {
+    const rows = this.inputs.strategies.map((s, i) => ({ id: s.id, metrics: metricStats(this.summaries[i]!) }));
+    return { rows, ...scoreStrategies(rows, this.inputs.simulation.goalWeights) };
+  }
+
+  /** A mortgage owed now, or one planned within the horizon. */
+  private hasMortgage(): boolean {
+    const { debts, credit } = this.inputs;
+    return (
+      debts.some((d) => d.mortgage !== null && d.balanceCents > 0) ||
+      credit.plannedBorrowing.some((p) => p.type === 'mortgage' && this.monthLabels.includes(p.month))
+    );
   }
 
   /** Month-by-month percentiles across the sampled runs. */

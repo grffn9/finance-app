@@ -1,12 +1,28 @@
-import { type PointerEvent, useState } from 'react';
+import { useState } from 'react';
+import type { Api } from '../api';
 import { DASH } from '../format';
-import type { MetricDef, RunView, SimulationResults, Stat, StrategyResult } from './types';
+import { LineChart, Legend, ScatterChart } from './charts';
+import { capitalize, formatMetric, money, monthName, monthsText, SCORE_BANDS } from './display';
+import { MonthByMonth } from './MonthByMonth';
+import { Sensitivity } from './Sensitivity';
+import type { MetricDef, MetricId, RunView, SimulationResults, Stat } from './types';
 
 /**
- * The results of the latest simulation run: a scorecard (median and 10th–90th percentile range of
- * every metric, best value marked) and two charts over time. Money is in today's dollars.
+ * The results of the latest simulation run (spec section 4): a scorecard (median and 10th–90th
+ * percentile range of every metric, best value marked), charts over time, and trade-off plots.
+ * Money is in today's dollars.
  */
-export function SimulationResultsPanel({ run, error }: { run: RunView | null; error: string | null }) {
+export function SimulationResultsPanel({
+  run,
+  error,
+  api,
+  onError,
+}: {
+  run: RunView | null;
+  error: string | null;
+  api: Api;
+  onError: (err: unknown) => void;
+}) {
   if (!run && !error) return null;
   return (
     <section className="section sim-results" aria-labelledby="sim-results">
@@ -24,7 +40,7 @@ export function SimulationResultsPanel({ run, error }: { run: RunView | null; er
           The simulation failed: {run!.error}
         </p>
       ) : run!.results ? (
-        <Done results={run!.results} />
+        <Done results={run!.results} runId={run!.runId} api={api} onError={onError} />
       ) : (
         <p className="muted">This run was submitted before the simulation engine was built. Simulate again to see results.</p>
       )}
@@ -32,9 +48,11 @@ export function SimulationResultsPanel({ run, error }: { run: RunView | null; er
   );
 }
 
-function Done({ results }: { results: SimulationResults }) {
+function Done({ results, runId, api, onError }: { results: SimulationResults; runId: string; api: Api; onError: (err: unknown) => void }) {
   const { strategies, months } = results;
   const span = `${monthName(months[0]!)} – ${monthName(months.at(-1)!)}`;
+  const lines = (pick: (s: SimulationResults['strategies'][number]) => Array<number | null>) =>
+    strategies.map((s) => ({ id: s.id, label: s.label, values: pick(s) }));
   return (
     <>
       <p className="muted sim-results-meta">
@@ -44,26 +62,30 @@ function Done({ results }: { results: SimulationResults }) {
       <Scorecard results={results} />
       <Legend strategies={strategies} />
       <div className="chart-grid">
+        <LineChart title="Total debt over time" subtitle="Median across runs" months={months} series={lines((s) => s.series.totalDebt.p50)} format={money} />
+        <NetWorthChart results={results} />
         <LineChart
-          title="Total debt over time"
-          subtitle="Median across runs"
+          title="Cash buffer"
+          subtitle="Median months of essential spending held in cash; under 1 month is the danger zone"
           months={months}
-          series={strategies.map((s) => ({ id: s.id, label: s.label, values: s.series.totalDebt.p50 }))}
-          format={money}
+          series={lines((s) => s.series.bufferMonths.p50)}
+          format={monthsText}
+          references={[{ value: 1, label: '1 month', danger: true }]}
         />
         <LineChart
-          title="Median net worth"
-          subtitle="Everything owned less everything owed"
+          title="Required payments"
+          subtitle="Median minimums, escrow and PMI each month"
           months={months}
-          series={strategies.map((s) => ({ id: s.id, label: s.label, values: s.series.netWorth.p50 }))}
+          series={lines((s) => s.series.obligations.p50)}
           format={money}
+          step
         />
         {strategies.some((s) => s.series.creditScore?.p50.some((v) => v !== null)) && (
           <LineChart
             title="Median credit score"
             subtitle="Estimated from rules of thumb, with planned loans marked"
             months={months}
-            series={strategies.map((s) => ({ id: s.id, label: s.label, values: s.series.creditScore?.p50 ?? [] }))}
+            series={lines((s) => s.series.creditScore?.p50 ?? [])}
             format={(v) => (v === null ? DASH : String(Math.round(v)))}
             fromZero={false}
             references={SCORE_BANDS.filter((b) => b.min > 0).map((b) => ({ value: b.min, label: capitalize(b.name) }))}
@@ -71,6 +93,9 @@ function Done({ results }: { results: SimulationResults }) {
           />
         )}
       </div>
+      <TradeOffs results={results} />
+      {results.sensitivity && <Sensitivity results={results} sensitivity={results.sensitivity} />}
+      <MonthByMonth api={api} runId={runId} results={results} onError={onError} />
       {results.notes.length > 0 && (
         <div className="sim-results-notes">
           <h3>What this version leaves out</h3>
@@ -114,7 +139,7 @@ function Scorecard({ results }: { results: SimulationResults }) {
             <tr key={def.id}>
               <th scope="row">{def.label}</th>
               {strategies.map((s) => (
-                <MetricCell key={s.id} def={def} stat={s.metrics[def.id]} months={results.months} best={winners[def.id].includes(s.id)} />
+                <MetricCell key={s.id} def={def} stat={s.metrics[def.id] ?? null} months={results.months} best={winners[def.id]?.includes(s.id) ?? false} />
               ))}
             </tr>
           ))}
@@ -134,7 +159,7 @@ function MetricCell({ def, stat, months, best }: { def: MetricDef; stat: Stat | 
   return <Cell best={best} value={show(stat.p50)} range={range} />;
 }
 
-function Cell({ value, range, best }: { value: string; range?: string | null; best: boolean }) {
+export function Cell({ value, range, best }: { value: string; range?: string | null; best: boolean }) {
   return (
     <td className={best ? 'best' : undefined}>
       <span className="scorecard-value">
@@ -151,231 +176,83 @@ function Cell({ value, range, best }: { value: string; range?: string | null; be
   );
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** "2028-08" → "Aug 2028". */
-const monthName = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
-
-/** Compact dollars from cents: $940, $12k, $1.84M. */
-export function money(cents: number | null): string {
-  if (cents === null) return DASH;
-  const d = cents / 100;
-  const sign = d < 0 ? '−' : '';
-  const a = Math.abs(d);
-  if (a >= 1_000_000) return `${sign}$${(a / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
-  if (a >= 10_000) return `${sign}$${Math.round(a / 1000)}k`;
-  return `${sign}$${Math.round(a).toLocaleString('en-US')}`;
-}
-
-function formatMetric(def: MetricDef, v: number | null, months: string[]): string {
-  if (v === null) return def.unit === 'month' ? 'Not by retirement' : DASH;
-  switch (def.unit) {
-    case 'cents':
-      return money(v);
-    case 'month':
-      return months[v - 1] ? monthName(months[v - 1]!) : `month ${v}`;
-    case 'months':
-      return `${Number.isInteger(v) ? v : v.toFixed(1)} mo`;
-    case 'percent':
-      return `${Math.round(v * 10) / 10}%`;
-    case 'count':
-      return String(v);
-    case 'score':
-      return `${v} (${SCORE_BANDS.find((b) => v >= b.min)!.name})`;
-  }
-}
-
-/** The engine's score bands, best first (src/simulation/credit.ts CREDIT_RULES.bands). */
-const SCORE_BANDS = [
-  { name: 'excellent', min: 740 },
-  { name: 'good', min: 670 },
-  { name: 'fair', min: 580 },
-  { name: 'poor', min: 0 },
-];
-
-const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
 // ─── Charts ───────────────────────────────────────────────────────────────────
 
-/** Strategies keep their color in every chart: slot n for the nth strategy, never re-assigned. */
-const seriesColor = (i: number) => (i < 8 ? `var(--series-${i + 1})` : 'var(--muted)');
-
-function Legend({ strategies }: { strategies: StrategyResult[] }) {
+/** Median net worth for every strategy, with one strategy's 10th–90th percentile range shaded (the overall winner's, until another is picked). */
+function NetWorthChart({ results }: { results: SimulationResults }) {
+  const { strategies, months, winners } = results;
+  const [picked, setPicked] = useState(winners.overall[0] ?? strategies[0]!.id);
+  const index = Math.max(0, strategies.findIndex((s) => s.id === picked));
+  const shaded = strategies[index]!;
   return (
-    <ul className="chart-legend" aria-label="Strategies">
-      {strategies.map((s, i) => (
-        <li key={s.id}>
-          <span className="line-key" style={{ background: seriesColor(i) }} aria-hidden="true" />
-          {s.label}
-        </li>
-      ))}
-    </ul>
+    <LineChart
+      title="Net worth over time"
+      subtitle="Median, with one strategy’s 10th–90th percentile range shaded"
+      months={months}
+      series={strategies.map((s) => ({ id: s.id, label: s.label, values: s.series.netWorth.p50 }))}
+      format={money}
+      band={{ id: shaded.id, label: shaded.label, index, p10: shaded.series.netWorth.p10, p90: shaded.series.netWorth.p90 }}
+      controls={
+        <label className="chart-control">
+          Shade the range for{' '}
+          <select value={shaded.id} onChange={(e) => setPicked(e.target.value)}>
+            {strategies.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      }
+    />
   );
 }
 
-interface LineSeries {
-  id: string;
-  label: string;
-  values: Array<number | null>;
-}
-
-const W = 640;
-const H = 240;
-const PAD = { left: 56, right: 12, top: 12, bottom: 26 };
-
-/** 1, 2, 2.5 or 5 × a power of ten: a round gridline step for roughly `ticks` gaps. */
-function niceStep(span: number, ticks: number) {
-  const raw = span / ticks || 1;
-  const pow = 10 ** Math.floor(Math.log10(raw));
-  return ([1, 2, 2.5, 5, 10].find((m) => m * pow >= raw) ?? 10) * pow;
-}
-
-/**
- * One line per strategy over the simulated months, with a crosshair that reads every line at once.
- * `references` are labelled horizontal lines (drawn when inside the y range); `markers` label months.
- */
-function LineChart({
-  title,
-  subtitle,
-  months,
-  series,
-  format,
-  fromZero = true,
-  references = [],
-  markers = [],
-}: {
-  title: string;
-  subtitle: string;
-  months: string[];
-  series: LineSeries[];
-  format: (v: number | null) => string;
-  /** Keep 0 on the y axis (money); off for values far from zero, like credit scores. */
-  fromZero?: boolean;
-  references?: Array<{ value: number; label: string }>;
-  markers?: Array<{ index: number; label: string }>;
-}) {
-  const [hover, setHover] = useState<number | null>(null);
-  const all = series.flatMap((s) => s.values.filter((v): v is number => v !== null));
-  const [dataLo, dataHi] = fromZero ? [Math.min(...all, 0), Math.max(...all, 0)] : [Math.min(...all), Math.max(...all)];
-  // Away from zero, show at least 60 units so a flat line doesn't fill the chart.
-  const step = niceStep(Math.max(dataHi - dataLo, fromZero ? 0 : 60), 4);
-  const lo = Math.floor(dataLo / step) * step;
-  const hi = Math.max(Math.ceil(dataHi / step) * step, lo + step);
-  const n = months.length;
-  const x = (i: number) => PAD.left + (n > 1 ? (i / (n - 1)) * (W - PAD.left - PAD.right) : 0);
-  const y = (v: number) => PAD.top + ((hi - v) / (hi - lo)) * (H - PAD.top - PAD.bottom);
-  const ticks = Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, k) => lo + k * step);
-  // A year label every January, thinned to at most about eight.
-  const januaries = months.flatMap((m, i) => (m.endsWith('-01') ? [i] : []));
-  const every = Math.max(1, Math.ceil(januaries.length / 8));
-
-  const path = (values: Array<number | null>) =>
-    values.reduce((d, v, i) => (v === null ? d : `${d}${d && values[i - 1] !== null ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`), '');
-
-  const onMove = (e: PointerEvent<SVGRectElement>) => {
-    const box = e.currentTarget.ownerSVGElement!.getBoundingClientRect();
-    const px = ((e.clientX - box.left) / box.width) * W;
-    setHover(Math.max(0, Math.min(n - 1, Math.round(((px - PAD.left) / (W - PAD.left - PAD.right)) * (n - 1)))));
+/** Spec chart 7: interest against safety, and retirement savings against getting debt-free, one point per strategy at its medians. */
+function TradeOffs({ results }: { results: SimulationResults }) {
+  const def = (id: MetricId) => results.metrics.find((m) => m.id === id);
+  const plot = (xId: MetricId, yId: MetricId) => {
+    const [x, y] = [def(xId), def(yId)];
+    if (!x || !y) return null;
+    const points = results.strategies.map((s, index) => ({
+      id: s.id,
+      label: s.label,
+      index,
+      x: s.metrics[xId]?.p50 ?? null,
+      y: s.metrics[yId]?.p50 ?? null,
+    }));
+    const axis = (m: MetricDef) => ({
+      label: m.label,
+      format: (v: number | null) => formatMetric(m, v, results.months),
+      fromZero: m.unit !== 'month',
+      integer: m.unit === 'month',
+    });
+    return { x: axis(x), y: axis(y), points };
   };
-
+  const risk = plot('missedPaymentRuns', 'interest');
+  const payoff = plot('debtFreeMonth', 'retirement');
+  if (!risk && !payoff) return null;
   return (
-    <figure className="chart">
-      <figcaption>
-        <strong>{title}</strong>
-        <span className="muted">{subtitle}</span>
-      </figcaption>
-      <div className="chart-frame">
-        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title}>
-          <title>{title}</title>
-          {ticks.map((t) => (
-            <g key={t}>
-              <line className={t === 0 ? 'chart-zero' : 'chart-gridline'} x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} />
-              <text className="chart-axis" x={PAD.left - 6} y={y(t)} textAnchor="end" dominantBaseline="middle">
-                {format(t)}
-              </text>
-            </g>
-          ))}
-          {januaries
-            .filter((_, k) => k % every === 0)
-            .map((i) => (
-              <text key={i} className="chart-axis" x={x(i)} y={H - 6} textAnchor="middle">
-                {months[i]!.slice(0, 4)}
-              </text>
-            ))}
-          {references
-            .filter((r) => r.value > lo && r.value < hi)
-            .map((r) => (
-              <g key={r.label}>
-                <line className="chart-reference" x1={PAD.left} x2={W - PAD.right} y1={y(r.value)} y2={y(r.value)} />
-                <text className="chart-axis" x={W - PAD.right - 4} y={y(r.value) - 4} textAnchor="end">
-                  {r.label}
-                </text>
-              </g>
-            ))}
-          {markers.map((mk) => (
-            <g key={`${mk.index}-${mk.label}`}>
-              <line className="chart-reference" x1={x(mk.index)} x2={x(mk.index)} y1={PAD.top} y2={H - PAD.bottom} />
-              <text className="chart-axis" x={x(mk.index) + 4} y={PAD.top + 10}>
-                {mk.label}
-              </text>
-            </g>
-          ))}
-          {series.map((s, i) => (
-            <path key={s.id} data-series={s.id} d={path(s.values)} fill="none" stroke={seriesColor(i)} strokeWidth={2} strokeLinejoin="round" />
-          ))}
-          {hover !== null && <line className="chart-crosshair" x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={H - PAD.bottom} />}
-          <rect
-            x={PAD.left}
-            y={0}
-            width={W - PAD.left - PAD.right}
-            height={H}
-            fill="transparent"
-            onPointerMove={onMove}
-            onPointerLeave={() => setHover(null)}
+    <>
+      <h3 className="sim-results-subhead">Trade-offs</h3>
+      <div className="chart-grid">
+        {risk && (
+          <ScatterChart
+            title="Interest vs. missed payments"
+            subtitle="Each strategy at its medians; lower left is better"
+            {...risk}
+            missingLabel="No value"
           />
-        </svg>
-        {hover !== null && (
-          <div className="chart-tip" style={{ left: `${(x(hover) / W) * 100}%` }} data-flip={x(hover) > W / 2 ? '' : undefined}>
-            <div className="chart-tip-month">{monthName(months[hover]!)}</div>
-            {series.map((s, i) => (
-              <div key={s.id} className="chart-tip-row">
-                <span className="line-key" style={{ background: seriesColor(i) }} aria-hidden="true" />
-                <strong>{format(s.values[hover] ?? null)}</strong>
-                <span>{s.label}</span>
-              </div>
-            ))}
-          </div>
+        )}
+        {payoff && (
+          <ScatterChart
+            title="Retirement savings vs. debt-free month"
+            subtitle="Each strategy at its medians; upper left is better"
+            {...payoff}
+            missingLabel="Not debt-free by retirement"
+          />
         )}
       </div>
-      {/* The tooltip needs a pointer; the same numbers, for keyboards and screen readers. */}
-      <details className="chart-data">
-        <summary>Show the numbers</summary>
-        <div className="table-scroll">
-          <table>
-            <caption>{title}, month by month</caption>
-            <thead>
-              <tr>
-                <th scope="col">Month</th>
-                {series.map((s) => (
-                  <th key={s.id} scope="col">
-                    {s.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {months.map((m, i) => (
-                <tr key={m}>
-                  <th scope="row">{monthName(m)}</th>
-                  {series.map((s) => (
-                    <td key={s.id}>{format(s.values[i] ?? null)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </figure>
+    </>
   );
 }
-

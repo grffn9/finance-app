@@ -17,9 +17,11 @@ import {
   roomOf,
 } from './debts.js';
 import { bandOf, CreditScore, LOAN_NAMES, loanRate, type ScoreBand } from './credit.js';
+import { type DeductionMonth, type DeductionReturn, interestTaxSavings } from './interestDeduction.js';
 import { deterministicDraws, type Draws, drawPaths, mulberry32 } from './random.js';
 import type { SimulationInputs } from './resolve.js';
-import { Scorecard, type SimulationResults } from './scorecard.js';
+import { Scorecard, type SensitivityResults, type SimulationResults } from './scorecard.js';
+import { SENSITIVITY_RUNS, sensitivityVariants } from './sensitivity.js';
 import { orderDebtsForExtra, type Step, type Strategy } from './strategies.js';
 import { deferralLimitCents, federalTax, payrollTax, taxYear } from './tax.js';
 import type { TaxTable } from './taxTables.js';
@@ -50,6 +52,11 @@ export interface MonthRecord {
   /** Debts owed to someone else with a balance left. */
   openDebts: number;
   interestCents: number;
+  /** `interestCents` less what deducting it saves in tax (interestDeduction.ts). Reported only: the saving doesn't reach cash. */
+  interestAfterTaxCents: number;
+  /** Interest from the first simulated month through this one, before and after tax. */
+  cumulativeInterestCents: number;
+  cumulativeInterestAfterTaxCents: number;
   /** Minimums due plus escrow and PMI: what the month requires before any choice. */
   obligationsCents: number;
   /** Card balances over card limits; null with no cards. */
@@ -62,6 +69,8 @@ export interface MonthRecord {
   /** Employee retirement deferrals, Traditional and Roth. */
   contributionsCents: number;
   matchCents: number;
+  /** Employer match not yet vested. Always 0 for now: vesting isn't modelled (years of service aren't on the form). */
+  unvestedMatchCents: number;
   netPayCents: number;
   spendingCents: number;
   minimumsCents: number;
@@ -97,6 +106,8 @@ export interface MonthEvents {
   newLoans: string[];
   /** The refinance offer taken this month, by label. */
   refinanced: string[];
+  /** Mortgages whose PMI came off this month, by debt id. */
+  pmiRemoved: string[];
 }
 
 export interface PathResult {
@@ -105,6 +116,8 @@ export interface PathResult {
   months: MonthRecord[];
   /** Each debt owed at the start: the month index it was first paid off, or null. */
   payoffs: Record<string, number | null>;
+  /** Every debt the path saw, including loans taken out along the way, with its name. */
+  debtNames: Array<{ id: string; name: string }>;
 }
 
 // ─── Setup ────────────────────────────────────────────────────────────────────
@@ -179,6 +192,40 @@ export function runPath(inputs: SimulationInputs, strategyId: string, draws?: Dr
   return new Household(inputs, strategy, tl, draws ?? deterministicDraws(inputs, tl)).play();
 }
 
+/**
+ * One strategy's path as a simulation saw it: the deterministic path (`run` null), or Monte Carlo
+ * run `run` (0-based), redrawn from the inputs' seed exactly as `simulate` drew it.
+ */
+export function replayPath(inputs: SimulationInputs, strategyId: string, run: number | null): PathResult {
+  if (run === null) return runPath(inputs, strategyId);
+  const tl = timeline(inputs);
+  const rng = mulberry32(inputs.simulation.seed);
+  let draws = drawPaths(inputs, tl, rng);
+  for (let r = 0; r < run; r++) draws = drawPaths(inputs, tl, rng);
+  return runPath(inputs, strategyId, draws);
+}
+
+/**
+ * `replayPath`, handing the event loop back every `yieldEvery` redrawn runs, so a server stays
+ * responsive while it redraws the runs before the one asked for.
+ */
+export async function replayPathAsync(
+  inputs: SimulationInputs,
+  strategyId: string,
+  run: number | null,
+  opts: { yieldEvery?: number } = {},
+): Promise<PathResult> {
+  if (run === null) return runPath(inputs, strategyId);
+  const tl = timeline(inputs);
+  const rng = mulberry32(inputs.simulation.seed);
+  let draws = drawPaths(inputs, tl, rng);
+  for (let r = 1; r <= run; r++) {
+    draws = drawPaths(inputs, tl, rng);
+    if (r % (opts.yieldEvery ?? 50) === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return runPath(inputs, strategyId, draws);
+}
+
 interface EarnerState {
   input: EarnerInput;
   salaryCents: number;
@@ -206,6 +253,11 @@ interface Pay {
   wagesCents: number[];
   /** Federal bracket plus state and local rate on the next dollar of ordinary income. */
   marginalBps: number;
+  /**
+   * Each earner's income this month that counts toward AGI: wages after Traditional deferrals,
+   * bonuses, severance, benefits, taxable Social Security. The match step lowers it as it defers more.
+   */
+  agiByEarnerCents: number[];
   bonusGrossCents: number;
   /** The bonus after deferrals and withholding, set aside for the bonus rule. */
   bonusNetCents: number;
@@ -228,6 +280,8 @@ class Household {
   private readonly usedOffers = new Set<number>();
   /** Debt id → the refinance loan that took its balance. */
   private readonly refinancedInto = new Map<string, string>();
+  /** Each month's deductible interest and income, for interest after tax once the path is done. */
+  private readonly deductions: DeductionMonth[] = [];
   private cash: number;
   private traditional: number;
   private roth: number;
@@ -296,13 +350,29 @@ class Household {
   play(): PathResult {
     const months: MonthRecord[] = [];
     for (let m = 0; m < this.tl.months; m++) months.push(this.month(m));
+    const { taxes, simulation } = this.inputs;
+    const savings = interestTaxSavings(this.deductions, taxes, simulation.inflationBps);
+    let before = 0;
+    let after = 0;
+    for (const [m, rec] of months.entries()) {
+      rec.interestAfterTaxCents = rec.interestCents - savings[m]!;
+      before += rec.interestCents;
+      after += rec.interestAfterTaxCents;
+      rec.cumulativeInterestCents = before;
+      rec.cumulativeInterestAfterTaxCents = after;
+    }
     // A debt moved into a refinance loan is paid off when that loan is.
     const byId = new Map(this.debts.map((d) => [d.id, d]));
     const paidOffAt = (d: DebtState): number | null => {
       const into = this.refinancedInto.get(d.id);
       return into ? paidOffAt(byId.get(into)!) : d.paidOffAt;
     };
-    return { strategyId: this.strategy.id, months, payoffs: Object.fromEntries(this.startingDebts.map((d) => [d.id, paidOffAt(d)])) };
+    return {
+      strategyId: this.strategy.id,
+      months,
+      payoffs: Object.fromEntries(this.startingDebts.map((d) => [d.id, paidOffAt(d)])),
+      debtNames: this.debts.map((d) => ({ id: d.id, name: d.name })),
+    };
   }
 
   private month(m: number): MonthRecord {
@@ -312,8 +382,10 @@ class Household {
     const pay = this.income(m, year, month);
     this.pay = pay;
     const spending = this.spending(m, month);
+    // Escrow and PMI as charged this month (in `spending`), for this month's obligations.
+    const escrowAndPmi = sum(this.debts.map((d) => d.escrowCents + (balanceOf(d) > 0 ? d.pmiCents : 0)));
 
-    this.events = { missedPayments: [], shortfallBorrowingCents: 0, tapped401k: false, newLoans: [], refinanced: [] };
+    this.events = { missedPayments: [], shortfallBorrowingCents: 0, tapped401k: false, newLoans: [], refinanced: [], pmiRemoved: [] };
 
     // ACCRUE
     const interest = new Map<string, number>();
@@ -370,8 +442,16 @@ class Household {
       rest = this.allocate(step, rest, m, year, paid);
     }
     if (pay.bonusNetCents > 0) this.allocateLumpSum(this.strategy.bonus, pay.bonusNetCents, m, year, paid);
+    this.recordDeductions(year, interest, paid);
 
-    // PAYOFFS, then CREDIT: closing an installment loan dips the score briefly.
+    // PAYOFFS, then CREDIT: closing an installment loan dips the score briefly. PMI comes off once
+    // the balance falls to the drop LTV; it's no longer owed from next month.
+    for (const d of this.debts) {
+      if (d.pmiCents > 0 && d.pmiDrop && balanceOf(d) * 10_000 <= d.pmiDrop.ltvBps * d.pmiDrop.homeValueCents) {
+        d.pmiCents = 0;
+        this.events.pmiRemoved.push(d.id);
+      }
+    }
     for (const d of this.debts) {
       if (d.paidOffAt !== null || balanceOf(d) > 0 || this.refinancedInto.has(d.id)) continue;
       d.paidOffAt = m;
@@ -400,7 +480,11 @@ class Household {
       mortgageDebtCents: sum(this.debts.filter((d) => d.isMortgage).map(balanceOf)),
       openDebts: this.external().filter((d) => balanceOf(d) > 0).length,
       interestCents: sum(this.external().map((d) => interest.get(d.id) ?? 0)),
-      obligationsCents: sum([...dues.values()]) + sum(this.debts.map((d) => d.escrowCents + (balanceOf(d) > 0 ? d.pmiCents : 0))),
+      // Filled in once the whole path is known (`play`).
+      interestAfterTaxCents: 0,
+      cumulativeInterestCents: 0,
+      cumulativeInterestAfterTaxCents: 0,
+      obligationsCents: sum([...dues.values()]) + escrowAndPmi,
       utilizationBps,
       creditScore,
       scoreBand: creditScore === null ? null : bandOf(creditScore),
@@ -408,6 +492,7 @@ class Household {
       taxCents: pay.taxCents,
       contributionsCents: this.pay.contributionsCents,
       matchCents: this.pay.matchCents,
+      unvestedMatchCents: 0,
       netPayCents: pay.netCents,
       spendingCents: spending,
       minimumsCents: minimums,
@@ -426,6 +511,29 @@ class Household {
       netWorthCents: this.netWorth(),
       events: this.events,
     };
+  }
+
+  /**
+   * This month's deductible interest and income, for interest after tax once the path is done.
+   * Payments go to unpaid interest first; only interest paid counts. One return when filing
+   * jointly, else one per earner, each loan on its owner's (the first earner's when unknown).
+   */
+  private recordDeductions(year: number, interest: Map<string, number>, paid: Map<string, number>) {
+    const joint = this.inputs.taxes.filingStatus === 'married_joint';
+    const agi = this.pay.agiByEarnerCents;
+    const returns: DeductionReturn[] = (joint ? [sum(agi)] : agi).map((agiCents) => ({ agiCents, studentInterestCents: 0, mortgageInterestCents: 0 }));
+    for (const d of this.debts) {
+      if (!d.deduction) continue;
+      d.unpaidInterestCents += interest.get(d.id) ?? 0;
+      const paidInterest = Math.min(paid.get(d.id) ?? 0, d.unpaidInterestCents);
+      d.unpaidInterestCents -= paidInterest;
+      const owner = Math.max(0, this.earners.findIndex((e) => e.input.userId === d.ownerUserId));
+      const r = returns[joint ? 0 : owner];
+      if (!r) continue;
+      if (d.deduction === 'student') r.studentInterestCents += paidInterest;
+      else r.mortgageInterestCents += paidInterest;
+    }
+    this.deductions.push({ year, returns });
   }
 
   /** ACCRUE, for what the household owns: market returns, savings interest, collateral value. */
@@ -453,6 +561,8 @@ class Household {
       const minimum = { rule: 'fixed' as const, fixedCents: amortizedPayment(p.amountCents, aprBps, p.termMonths), percentBps: 0, floorCents: 0 };
       const loan = newLoan(`planned-${i + 1}`, `${LOAN_NAMES[p.type]} (planned)`, aprBps, minimum, false);
       loan.isMortgage = p.type === 'mortgage';
+      // A HELOC's interest is deductible only for some uses, so only home and student loans count.
+      loan.deduction = p.type === 'mortgage' ? 'mortgage' : p.type === 'student' ? 'student' : null;
       // Car, home and home-equity loans are secured; a student loan may be federal.
       loan.refinanceable = p.type === 'personal' || p.type === 'other';
       borrow(loan, p.amountCents, aprBps);
@@ -743,6 +853,8 @@ class Household {
     let bonusTax = 0;
     let bonusNet = 0;
     let supplemental = 0;
+    /** Each earner's taxable income withheld at the supplemental rate (severance, bonuses), for AGI. */
+    const supplementalIncome = this.earners.map(() => 0);
     const wagesCents: number[] = [];
     this.shock = false;
     this.earners.forEach((e, i) => {
@@ -766,6 +878,7 @@ class Household {
             e.ytdWagesCents += severance;
             gross += severance;
             supplemental += tax;
+            supplementalIncome[i]! += severance;
           }
         }
         // Benefits are federally and state taxable, without payroll tax.
@@ -796,6 +909,7 @@ class Household {
       contributions += b.deferredCents;
       match += b.matchCents;
       bonusGross += bonus;
+      supplementalIncome[i]! += taxed;
       bonusTax += tax;
       bonusNet += bonus - b.deferredCents - tax;
     });
@@ -819,6 +933,7 @@ class Household {
       bonusNetCents: bonusNet,
       wagesCents,
       marginalBps: federalMarginalBps + tx.stateTaxBps + tx.localTaxBps,
+      agiByEarnerCents: ordinary.map((o, i) => o + supplementalIncome[i]!),
     };
   }
 
@@ -872,6 +987,7 @@ class Household {
       e.ytdDeferralCents += deferral;
       this.traditional += trad + matched;
       this.roth += deferral - trad;
+      this.pay.agiByEarnerCents[i]! -= trad;
       this.pay.contributionsCents += deferral;
       this.pay.matchCents += matched;
       rest -= Math.min(rest, share(deferral, costBps));
@@ -942,6 +1058,11 @@ export interface SimulateOptions {
   seed?: number;
   /** One run along the deterministic path instead of random draws. */
   deterministic?: boolean;
+  /**
+   * Sensitivity runs after the main ones (spec section 4): `true` for up to SENSITIVITY_RUNS runs
+   * per variant, or a smaller count. Off by default.
+   */
+  sensitivity?: boolean | { runs: number };
 }
 
 /**
@@ -955,12 +1076,42 @@ function* runAll(inputs: SimulationInputs, opts: SimulateOptions): Generator<voi
   const seed = opts.seed ?? inputs.simulation.seed;
   const rng = mulberry32(seed);
   const card = new Scorecard(inputs, tl.labels, runs);
+  const sensitivityRuns = opts.sensitivity ? Math.min(opts.sensitivity === true ? SENSITIVITY_RUNS : opts.sensitivity.runs, runs) : 0;
+  // The base over the runs the variants repeat, to compare them with.
+  const base = sensitivityRuns ? new Scorecard(inputs, tl.labels, sensitivityRuns, []) : null;
   for (let run = 0; run < runs; run++) {
     const draws = deterministic ? deterministicDraws(inputs, tl) : drawPaths(inputs, tl, rng);
-    inputs.strategies.forEach((s, i) => card.add(i, run, new Household(inputs, s, tl, draws, false).play()));
+    inputs.strategies.forEach((s, i) => {
+      const path = new Household(inputs, s, tl, draws, false).play();
+      card.add(i, run, path);
+      if (base && run < sensitivityRuns) base.add(i, run, path);
+    });
     yield;
   }
-  return card.results({ seed, deterministic });
+  const sensitivity = base ? yield* runSensitivity(inputs, tl, { runs: sensitivityRuns, seed, deterministic }, base) : undefined;
+  return card.results({ seed, deterministic, sensitivity });
+}
+
+/** Every sensitivity variant over the same seeded runs (sensitivity.ts), yielding after each run. */
+function* runSensitivity(
+  inputs: SimulationInputs,
+  tl: Timeline,
+  o: { runs: number; seed: number; deterministic: boolean },
+  base: Scorecard,
+): Generator<void, SensitivityResults> {
+  const variants: SensitivityResults['variants'] = [];
+  for (const v of sensitivityVariants(inputs, tl)) {
+    const rng = mulberry32(o.seed);
+    const card = new Scorecard(v.inputs, tl.labels, o.runs, v.group === 'bonus' ? ['totalDebt'] : []);
+    for (let run = 0; run < o.runs; run++) {
+      const drawn = o.deterministic ? deterministicDraws(v.inputs, tl) : drawPaths(v.inputs, tl, rng);
+      const draws = v.draws ? v.draws(drawn) : drawn;
+      v.inputs.strategies.forEach((s, i) => card.add(i, run, new Household(v.inputs, s, tl, draws, false).play()));
+      yield;
+    }
+    variants.push({ id: v.id, group: v.group, label: v.label, strategies: card.sensitivityRows() });
+  }
+  return { runs: o.runs, base: base.sensitivityRows(), variants };
 }
 
 export function simulate(inputs: SimulationInputs, opts: SimulateOptions = {}): SimulationResults {
