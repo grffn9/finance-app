@@ -45,6 +45,9 @@ export function pathColumns(path: PathView): PathColumn[] {
     dollars('Taxes (bonus included)', (m) => m.taxCents),
     dollars('Take-home pay', (m) => m.netPayCents),
     dollars('Bonus take-home', (m) => m.bonusNetCents),
+    // Last year's tax, settled each April: an amount owed is paid before leftover.
+    dollars('Tax refund', (m) => m.taxRefundCents),
+    dollars('Tax owed', (m) => m.taxOwedCents),
     dollars('Leftover after minimums', (m) => m.leftoverCents),
     dollars('Cash', (m) => m.cashCents),
     { label: 'Cash buffer (months)', kind: 'months', value: (m) => (m.bufferMonths === null ? null : Math.round(m.bufferMonths * 100) / 100) },

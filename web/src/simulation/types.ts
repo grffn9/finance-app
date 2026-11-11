@@ -477,6 +477,9 @@ export interface PathMonth {
   /** A bonus paid this month, before and after deferrals and withholding; kept apart from `netPayCents`. */
   bonusGrossCents: number;
   bonusNetCents: number;
+  /** April: last year's income tax settled. A refund goes by the refund rule; an amount owed comes out of `leftoverCents`. */
+  taxRefundCents: number;
+  taxOwedCents: number;
   leftoverCents: number;
   matchCents: number;
   unvestedMatchCents: number;

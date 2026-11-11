@@ -17,7 +17,7 @@ import {
   roomOf,
 } from './debts.js';
 import { bandOf, CreditScore, LOAN_NAMES, loanRate, type ScoreBand } from './credit.js';
-import { type DeductionMonth, type DeductionReturn, interestTaxSavings } from './interestDeduction.js';
+import { type DeductionMonth, type DeductionReturn, interestTaxSavings, yearIncomeTax } from './interestDeduction.js';
 import { deterministicDraws, type Draws, drawPaths, mulberry32 } from './random.js';
 import type { SimulationInputs } from './resolve.js';
 import { Scorecard, type SensitivityResults, type SimulationResults } from './scorecard.js';
@@ -52,7 +52,7 @@ export interface MonthRecord {
   /** Debts owed to someone else with a balance left. */
   openDebts: number;
   interestCents: number;
-  /** `interestCents` less what deducting it saves in tax (interestDeduction.ts). Reported only: the saving doesn't reach cash. */
+  /** `interestCents` less what deducting it saves in tax (interestDeduction.ts); the saving reaches cash in the next April's true-up. */
   interestAfterTaxCents: number;
   /** Interest from the first simulated month through this one, before and after tax. */
   cumulativeInterestCents: number;
@@ -77,6 +77,13 @@ export interface MonthRecord {
   leftoverCents: number;
   bonusGrossCents: number;
   bonusNetCents: number;
+  /**
+   * April: last year's income tax settled against what was withheld, in whole dollars. A refund
+   * goes by the strategy's refund rule; an amount owed is paid like spending, from take-home pay
+   * and then the shortfall order, so it comes out of `leftoverCents`.
+   */
+  taxRefundCents: number;
+  taxOwedCents: number;
   cashCents: number;
   /** Cash as months of essential spending; null when essentials are zero. */
   bufferMonths: number | null;
@@ -246,6 +253,11 @@ interface EarnerState {
 interface Pay {
   grossCents: number;
   taxCents: number;
+  /**
+   * The federal, state and local income tax in `taxCents` (payroll tax is the rest), for the April
+   * true-up. The match step lowers it by the tax its deferrals save, as a paycheck's withholding would.
+   */
+  incomeTaxCents: number;
   contributionsCents: number;
   matchCents: number;
   netCents: number;
@@ -280,8 +292,10 @@ class Household {
   private readonly usedOffers = new Set<number>();
   /** Debt id → the refinance loan that took its balance. */
   private readonly refinancedInto = new Map<string, string>();
-  /** Each month's deductible interest and income, for interest after tax once the path is done. */
+  /** Each month's deductible interest and income, for the April true-up and for interest after tax once the path is done. */
   private readonly deductions: DeductionMonth[] = [];
+  /** Income tax withheld each calendar year (`Pay.incomeTaxCents`), for the April true-up. */
+  private readonly withheld = new Map<number, number>();
   private cash: number;
   private traditional: number;
   private roth: number;
@@ -378,6 +392,9 @@ class Household {
   private month(m: number): MonthRecord {
     const { year, month } = this.tl.calendar(m);
     if (m === 0 || month === 1) this.newYear(year, m);
+    const settled = month === 4 ? this.trueUp(m, year - 1) : 0;
+    const refund = Math.max(0, settled);
+    const owed = Math.max(0, -settled);
 
     const pay = this.income(m, year, month);
     this.pay = pay;
@@ -392,15 +409,16 @@ class Household {
     for (const d of this.debts) interest.set(d.id, accrue(d, m));
     this.grow(m);
 
-    // MINIMUMS: cover any shortfall in the strategy's order, then spending, then each minimum.
+    // MINIMUMS: cover any shortfall in the strategy's order, then spending and any tax owed, then each minimum.
     const dues = new Map(this.debts.map((d) => [d.id, minimumDue(d, interest.get(d.id)!)]));
+    const bills = spending + owed;
     let available = pay.netCents;
-    const need = spending + sum([...dues.values()]) - available;
+    const need = bills + sum([...dues.values()]) - available;
     if (need > 0) available += this.coverShortfall(need, m);
-    if (available < spending) {
-      this.shortfallLoan(spending - available);
+    if (available < bills) {
+      this.shortfallLoan(bills - available);
       available = 0;
-    } else available -= spending;
+    } else available -= bills;
 
     const paid = new Map<string, number>();
     let minimums = 0;
@@ -442,7 +460,9 @@ class Household {
       rest = this.allocate(step, rest, m, year, paid);
     }
     if (pay.bonusNetCents > 0) this.allocateLumpSum(this.strategy.bonus, pay.bonusNetCents, m, year, paid);
+    if (refund > 0) this.allocateLumpSum(this.strategy.refund, refund, m, year, paid);
     this.recordDeductions(year, interest, paid);
+    this.withheld.set(year, (this.withheld.get(year) ?? 0) + this.pay.incomeTaxCents);
 
     // PAYOFFS, then CREDIT: closing an installment loan dips the score briefly. PMI comes off once
     // the balance falls to the drop LTV; it's no longer owed from next month.
@@ -499,6 +519,8 @@ class Household {
       leftoverCents: leftover,
       bonusGrossCents: pay.bonusGrossCents,
       bonusNetCents: pay.bonusNetCents,
+      taxRefundCents: refund,
+      taxOwedCents: owed,
       cashCents: this.cash,
       bufferMonths: this.essential > 0 ? this.cash / this.essential : null,
       traditionalCents: this.traditional + this.retirementLoanBalance(),
@@ -796,6 +818,21 @@ class Household {
   }
 
   /**
+   * YEARLY, in April: `year`'s income tax (interestDeduction.ts, interest deductions included)
+   * settled against what was withheld, in whole dollars as on a return. Positive is a refund,
+   * negative an amount owed; 0 for a year before the first simulated month.
+   */
+  private trueUp(m: number, year: number): number {
+    // `year`'s months are the ones before this January (index m − 3), back to its own January.
+    const rows = this.deductions.slice(Math.max(0, m - 15), Math.max(0, m - 3));
+    if (!rows.length) return 0;
+    const { taxCents } = yearIncomeTax(rows, this.inputs.taxes, this.inputs.simulation.inflationBps);
+    const cents = (this.withheld.get(year) ?? 0) - taxCents;
+    const dollars = Math.round(Math.abs(cents) / 100) * 100;
+    return cents < 0 ? -dollars : dollars;
+  }
+
+  /**
    * YEARLY, in January (and the first month): this year's tax table and fresh year-to-date
    * counters. After the first year, raises and spending inflation too.
    */
@@ -853,6 +890,8 @@ class Household {
     let bonusTax = 0;
     let bonusNet = 0;
     let supplemental = 0;
+    /** The income tax (not payroll tax) withheld at the supplemental rate, on severance and bonuses. */
+    let supplementalIncomeTax = 0;
     /** Each earner's taxable income withheld at the supplemental rate (severance, bonuses), for AGI. */
     const supplementalIncome = this.earners.map(() => 0);
     const wagesCents: number[] = [];
@@ -874,10 +913,12 @@ class Household {
           e.unemploymentLeftCents = weekly * (e.input.unemploymentMaxWeeks ?? 0);
           const severance = Math.round(((e.input.severanceWeeks ?? 0) * e.salaryCents) / 52);
           if (severance) {
-            const tax = share(severance, t.supplementalRateBps) + payrollTax(severance, e.ytdWagesCents, t) + local(severance);
+            const incomeTax = share(severance, t.supplementalRateBps) + local(severance);
+            const tax = incomeTax + payrollTax(severance, e.ytdWagesCents, t);
             e.ytdWagesCents += severance;
             gross += severance;
             supplemental += tax;
+            supplementalIncomeTax += incomeTax;
             supplementalIncome[i]! += severance;
           }
         }
@@ -904,7 +945,9 @@ class Household {
       const bonus = Math.round((bonusTargetCents * multiplier) / 10_000 / bonusMonths.length);
       const b = this.defer(e, bonus, year, matchOnBonus);
       const taxed = bonus - b.traditionalCents;
-      const tax = share(taxed, t.supplementalRateBps) + payrollTax(bonus, e.ytdWagesCents, t) + local(taxed);
+      const incomeTax = share(taxed, t.supplementalRateBps) + local(taxed);
+      const tax = incomeTax + payrollTax(bonus, e.ytdWagesCents, t);
+      supplementalIncomeTax += incomeTax;
       e.ytdWagesCents += bonus;
       contributions += b.deferredCents;
       match += b.matchCents;
@@ -926,6 +969,7 @@ class Household {
     return {
       grossCents: gross,
       taxCents: tax + bonusTax,
+      incomeTaxCents: federal + local(sum(ordinary)) + supplementalIncomeTax,
       contributionsCents: contributions,
       matchCents: match,
       netCents: gross - wageDeferrals - tax,
@@ -984,20 +1028,23 @@ class Household {
       if (!deferral) return;
       const trad = share(deferral, traditionalShareBps);
       const matched = share(deferral, matchBps);
+      const cost = Math.min(rest, share(deferral, costBps));
       e.ytdDeferralCents += deferral;
       this.traditional += trad + matched;
       this.roth += deferral - trad;
       this.pay.agiByEarnerCents[i]! -= trad;
       this.pay.contributionsCents += deferral;
       this.pay.matchCents += matched;
-      rest -= Math.min(rest, share(deferral, costBps));
+      // The rest of the deferral is tax not withheld; the true-up mustn't hand it back again.
+      this.pay.incomeTaxCents -= deferral - cost;
+      rest -= cost;
     });
     return rest;
   }
 
   /**
-   * A bonus (or, later, a tax refund): through the leftover steps, skipping the match step (a lump
-   * sum can't raise payroll deferrals), or split between debt, the emergency fund and spending.
+   * A bonus or a tax refund: through the leftover steps, skipping the match step (a lump sum can't
+   * raise payroll deferrals), or split between debt, the emergency fund and spending.
    */
   private allocateLumpSum(rule: Strategy['bonus'], cents: number, m: number, year: number, paid: Map<string, number>) {
     if (rule.rule === 'leftover') {
