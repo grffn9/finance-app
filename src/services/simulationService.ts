@@ -1,5 +1,5 @@
 import type { Db } from '../db.js';
-import { type MonthRecord, replayPath, simulateAsync } from '../simulation/engine.js';
+import { type MonthRecord, replayPathAsync, simulateAsync } from '../simulation/engine.js';
 import { alignForm, emptyForm, parseForm, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
 import { DEFAULTS, type MissingInput, resolveInputs, type SimulationInputs } from '../simulation/resolve.js';
@@ -129,7 +129,7 @@ export class SimulationService {
     if (!strategy || !inputs.simulation) return { ok: false, status: 404, error: 'This run has no such strategy' };
     const runs = inputs.simulation.runs;
     if (run !== null && (run < 1 || run > runs)) return { ok: false, status: 400, error: `Run must be from 1 to ${runs}` };
-    const path = replayPath(inputs as SimulationInputs, strategyId, run === null ? null : run - 1);
+    const path = await replayPathAsync(inputs as SimulationInputs, strategyId, run === null ? null : run - 1);
     const inflation = 1 + inputs.simulation.inflationBps / 10_000;
     return {
       ok: true,

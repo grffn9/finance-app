@@ -471,8 +471,12 @@ export interface PathMonth {
   creditScore: number | null;
   scoreBand: ScoreBand | null;
   grossPayCents: number;
+  /** Withholding on pay and on any bonus. */
   taxCents: number;
   netPayCents: number;
+  /** A bonus paid this month, before and after deferrals and withholding; kept apart from `netPayCents`. */
+  bonusGrossCents: number;
+  bonusNetCents: number;
   leftoverCents: number;
   matchCents: number;
   unvestedMatchCents: number;

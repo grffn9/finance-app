@@ -79,6 +79,7 @@ export const loan = (over: Partial<DebtInput> = {}): DebtInput => ({
   taxDeductible: false,
   student: null,
   mortgage: null,
+  ownerUserId: null,
   ...over,
 });
 

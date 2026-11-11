@@ -21,8 +21,10 @@ describe('pathTable', () => {
         'Interest so far',
         'Interest after tax so far',
         'Gross pay',
-        'Taxes',
+        'Bonus',
+        'Taxes (bonus included)',
         'Take-home pay',
+        'Bonus take-home',
         'Leftover after minimums',
         'Cash',
         'Cash buffer (months)',
@@ -49,5 +51,23 @@ describe('pathTable', () => {
     expect(rows[1]![col('Cash buffer (months)')]).toBe(2.5);
     expect(rows[1]![col('Events')]).toBe('Missed payment: Venture; Shortfall borrowing: $1,000; 401(k) tapped; PMI removed: Direct Loan');
     expect(rows[0]![col('Events')]).toBe('');
+  });
+
+  it('adds up each month’s interest in that month’s today’s dollars, so the running totals never fall', () => {
+    const { header, rows } = pathTable(pathView());
+    const col = (name: string) => header.indexOf(name);
+    // $110 a month of interest, deflated by 1, 1.25 and 1.5: $110 + $88 + $73.33.
+    expect(rows.map((r) => r[col('Interest so far')])).toEqual([110, 198, 271.33]);
+    // $100 a month after tax: $100 + $80 + $66.67.
+    expect(rows.map((r) => r[col('Interest after tax so far')])).toEqual([100, 180, 246.67]);
+  });
+
+  it('shows a bonus month’s bonus beside the tax that includes it', () => {
+    const path = pathView();
+    path.months[1] = { ...path.months[1]!, bonusGrossCents: 250_000, bonusNetCents: 150_000 };
+    const { header, rows } = pathTable(path);
+    expect(rows[1]![header.indexOf('Bonus')]).toBe(2_000);
+    expect(rows[1]![header.indexOf('Bonus take-home')]).toBe(1_200);
+    expect(rows[0]![header.indexOf('Bonus')]).toBe(0);
   });
 });

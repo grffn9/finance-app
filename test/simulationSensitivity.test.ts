@@ -165,4 +165,19 @@ describe('sensitivity runs', () => {
     }
     expect(results.sensitivity!.variants.map((v) => v.id)).toEqual(['bonus0', 'bonus1', 'bonusMax', 'returnsLow', 'returnsHigh', 'jobLossOn', 'jobLossOff']);
   });
+
+  it('takes the top bonus multiplier from the outcomes entered, even when every one is under 1×', () => {
+    const inputs = risky({
+      bonusRatings: [{ label: 'Low', probabilityBps: 10_000, multiplierBps: 8000 }],
+      companyFactors: [{ label: 'Strong', probabilityBps: 10_000, multiplierBps: 12_000 }],
+    });
+    expect(variantOf(inputs, 'bonusMax')!.label).toBe('Bonus at 0.96× every year');
+  });
+
+  it('leaves out the lower-returns variant when 2 points lower would reach −100%', () => {
+    const inputs = risky();
+    inputs.simulation.returnMeanBps = -9900;
+    expect(variantOf(inputs, 'returnsLow')).toBeUndefined();
+    expect(variantOf(inputs, 'returnsHigh')).toBeDefined();
+  });
 });

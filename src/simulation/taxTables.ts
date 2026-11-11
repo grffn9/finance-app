@@ -33,8 +33,6 @@ export interface TaxTable {
     maxDeductionCents: number;
     phaseOut: Record<FilingStatus, { fromCents: number; toCents: number } | null>;
   };
-  /** Cap on the state and local tax deduction when itemizing. Set by statute, so not indexed. */
-  saltCapCents: Record<FilingStatus, number>;
   retirement: {
     /** Employee deferral limit for a 401(k)/403(b), and separately for a 457(b). */
     deferralLimitCents: number;
@@ -44,6 +42,25 @@ export interface TaxTable {
     earlyWithdrawalPenaltyBps: number;
   };
 }
+
+/**
+ * The cap on deducting state and local tax when itemizing (P.L. 119-21). Set by statute, so not
+ * indexed by inflation: it rises 1% a year through 2029, then returns to the floor in 2030. Above
+ * `phaseDownFromCents` of income the cap shrinks by `phaseDownBps` of the excess, but not below the
+ * floor. Married filing separately gets half of every amount. Verify before relying on them.
+ */
+export const SALT_CAP = {
+  byYear: [
+    { year: 2026, capCents: 4_040_000, phaseDownFromCents: 50_500_000 },
+    { year: 2027, capCents: 4_080_400, phaseDownFromCents: 51_005_000 },
+    { year: 2028, capCents: 4_121_200, phaseDownFromCents: 51_515_100 },
+    { year: 2029, capCents: 4_162_400, phaseDownFromCents: 52_030_200 },
+  ],
+  floorCents: 1_000_000,
+  phaseDownBps: 3000,
+  /** From this year on, the cap is the floor for everyone. */
+  floorFromYear: 2030,
+};
 
 const b = (...rows: Array<[number | null, number]>): Bracket[] => rows.map(([upToCents, rateBps]) => ({ upToCents, rateBps }));
 
@@ -71,7 +88,6 @@ export const TAX_TABLES: TaxTable[] = [
         head_of_household: { fromCents: 8_500_000, toCents: 10_000_000 },
       },
     },
-    saltCapCents: { single: 4_040_000, married_joint: 4_040_000, married_separate: 2_020_000, head_of_household: 4_040_000 },
     retirement: { deferralLimitCents: 2_450_000, catchUp50Cents: 800_000, catchUp60to63Cents: 1_125_000, earlyWithdrawalPenaltyBps: 1000 },
   },
 ];

@@ -1,4 +1,4 @@
-import { type Bracket, type FilingStatus, TAX_TABLES, type TaxTable } from './taxTables.js';
+import { type Bracket, type FilingStatus, SALT_CAP, TAX_TABLES, type TaxTable } from './taxTables.js';
 
 /**
  * Tax math for the engine. Everything here is annual and in cents; the engine annualizes a month's
@@ -12,7 +12,7 @@ const grow = (cents: number, factor: number) => Math.round(cents * factor);
  * latest use the latest, with every dollar amount indexed by `inflationBps` a year (the IRS
  * indexes brackets, deductions, the wage base, plan limits and the student-loan interest phase-out).
  * Rates and amounts set by statute (the Medicare surtax threshold, the $2,500 student-loan interest
- * cap, the SALT cap) stay put.
+ * cap) stay put; the SALT cap follows its own statutory schedule (SALT_CAP).
  */
 export function taxYear(year: number, inflationBps: number): TaxTable {
   const first = TAX_TABLES[0]!;
@@ -58,6 +58,16 @@ export function federalTax(agiCents: number, status: FilingStatus, t: TaxTable):
     floor = top;
   }
   return { taxCents: Math.round(tax), marginalBps };
+}
+
+/** The SALT cap for a year, filing status and income (SALT_CAP in taxTables.ts). */
+export function saltCapCents(year: number, status: FilingStatus, agiCents: number): number {
+  const share = status === 'married_separate' ? 2 : 1;
+  const floor = SALT_CAP.floorCents / share;
+  if (year >= SALT_CAP.floorFromYear) return floor;
+  const row = SALT_CAP.byYear.find((r) => r.year === year) ?? SALT_CAP.byYear[0]!;
+  const over = Math.max(0, agiCents - row.phaseDownFromCents / share);
+  return Math.max(floor, row.capCents / share - Math.round((over * SALT_CAP.phaseDownBps) / 10_000));
 }
 
 /** One earner's Social Security and Medicare on a paycheck, given wages already paid this year. */

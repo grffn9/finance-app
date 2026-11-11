@@ -213,6 +213,8 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       accountId: d.accountId,
       name: d.name,
       institutionName: d.institutionName,
+      /** Whose return its interest deduction goes on when not filing jointly. */
+      ownerUserId: d.ownerUserId || null,
       type: d.type,
       subtype: d.subtype,
       balanceCents: d.balanceCents,

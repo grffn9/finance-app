@@ -17,7 +17,7 @@ import {
   roomOf,
 } from './debts.js';
 import { bandOf, CreditScore, LOAN_NAMES, loanRate, type ScoreBand } from './credit.js';
-import { type DeductionMonth, interestTaxSavings } from './interestDeduction.js';
+import { type DeductionMonth, type DeductionReturn, interestTaxSavings } from './interestDeduction.js';
 import { deterministicDraws, type Draws, drawPaths, mulberry32 } from './random.js';
 import type { SimulationInputs } from './resolve.js';
 import { Scorecard, type SensitivityResults, type SimulationResults } from './scorecard.js';
@@ -205,6 +205,27 @@ export function replayPath(inputs: SimulationInputs, strategyId: string, run: nu
   return runPath(inputs, strategyId, draws);
 }
 
+/**
+ * `replayPath`, handing the event loop back every `yieldEvery` redrawn runs, so a server stays
+ * responsive while it redraws the runs before the one asked for.
+ */
+export async function replayPathAsync(
+  inputs: SimulationInputs,
+  strategyId: string,
+  run: number | null,
+  opts: { yieldEvery?: number } = {},
+): Promise<PathResult> {
+  if (run === null) return runPath(inputs, strategyId);
+  const tl = timeline(inputs);
+  const rng = mulberry32(inputs.simulation.seed);
+  let draws = drawPaths(inputs, tl, rng);
+  for (let r = 1; r <= run; r++) {
+    draws = drawPaths(inputs, tl, rng);
+    if (r % (opts.yieldEvery ?? 50) === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return runPath(inputs, strategyId, draws);
+}
+
 interface EarnerState {
   input: EarnerInput;
   salaryCents: number;
@@ -232,8 +253,11 @@ interface Pay {
   wagesCents: number[];
   /** Federal bracket plus state and local rate on the next dollar of ordinary income. */
   marginalBps: number;
-  /** Income this month that counts toward AGI: wages after Traditional deferrals, bonuses, severance, benefits, taxable Social Security. */
-  agiCents: number;
+  /**
+   * Each earner's income this month that counts toward AGI: wages after Traditional deferrals,
+   * bonuses, severance, benefits, taxable Social Security. The match step lowers it as it defers more.
+   */
+  agiByEarnerCents: number[];
   bonusGrossCents: number;
   /** The bonus after deferrals and withholding, set aside for the bonus rule. */
   bonusNetCents: number;
@@ -358,6 +382,8 @@ class Household {
     const pay = this.income(m, year, month);
     this.pay = pay;
     const spending = this.spending(m, month);
+    // Escrow and PMI as charged this month (in `spending`), for this month's obligations.
+    const escrowAndPmi = sum(this.debts.map((d) => d.escrowCents + (balanceOf(d) > 0 ? d.pmiCents : 0)));
 
     this.events = { missedPayments: [], shortfallBorrowingCents: 0, tapped401k: false, newLoans: [], refinanced: [], pmiRemoved: [] };
 
@@ -365,14 +391,6 @@ class Household {
     const interest = new Map<string, number>();
     for (const d of this.debts) interest.set(d.id, accrue(d, m));
     this.grow(m);
-    const deductible = (kind: 'student' | 'mortgage') => sum(this.debts.filter((d) => d.deduction === kind).map((d) => interest.get(d.id)!));
-    this.deductions.push({
-      year,
-      studentInterestCents: deductible('student'),
-      mortgageInterestCents: deductible('mortgage'),
-      agiCents: pay.agiCents,
-      marginalBps: pay.marginalBps,
-    });
 
     // MINIMUMS: cover any shortfall in the strategy's order, then spending, then each minimum.
     const dues = new Map(this.debts.map((d) => [d.id, minimumDue(d, interest.get(d.id)!)]));
@@ -424,6 +442,7 @@ class Household {
       rest = this.allocate(step, rest, m, year, paid);
     }
     if (pay.bonusNetCents > 0) this.allocateLumpSum(this.strategy.bonus, pay.bonusNetCents, m, year, paid);
+    this.recordDeductions(year, interest, paid);
 
     // PAYOFFS, then CREDIT: closing an installment loan dips the score briefly. PMI comes off once
     // the balance falls to the drop LTV; it's no longer owed from next month.
@@ -465,7 +484,7 @@ class Household {
       interestAfterTaxCents: 0,
       cumulativeInterestCents: 0,
       cumulativeInterestAfterTaxCents: 0,
-      obligationsCents: sum([...dues.values()]) + sum(this.debts.map((d) => d.escrowCents + (balanceOf(d) > 0 ? d.pmiCents : 0))),
+      obligationsCents: sum([...dues.values()]) + escrowAndPmi,
       utilizationBps,
       creditScore,
       scoreBand: creditScore === null ? null : bandOf(creditScore),
@@ -492,6 +511,29 @@ class Household {
       netWorthCents: this.netWorth(),
       events: this.events,
     };
+  }
+
+  /**
+   * This month's deductible interest and income, for interest after tax once the path is done.
+   * Payments go to unpaid interest first; only interest paid counts. One return when filing
+   * jointly, else one per earner, each loan on its owner's (the first earner's when unknown).
+   */
+  private recordDeductions(year: number, interest: Map<string, number>, paid: Map<string, number>) {
+    const joint = this.inputs.taxes.filingStatus === 'married_joint';
+    const agi = this.pay.agiByEarnerCents;
+    const returns: DeductionReturn[] = (joint ? [sum(agi)] : agi).map((agiCents) => ({ agiCents, studentInterestCents: 0, mortgageInterestCents: 0 }));
+    for (const d of this.debts) {
+      if (!d.deduction) continue;
+      d.unpaidInterestCents += interest.get(d.id) ?? 0;
+      const paidInterest = Math.min(paid.get(d.id) ?? 0, d.unpaidInterestCents);
+      d.unpaidInterestCents -= paidInterest;
+      const owner = Math.max(0, this.earners.findIndex((e) => e.input.userId === d.ownerUserId));
+      const r = returns[joint ? 0 : owner];
+      if (!r) continue;
+      if (d.deduction === 'student') r.studentInterestCents += paidInterest;
+      else r.mortgageInterestCents += paidInterest;
+    }
+    this.deductions.push({ year, returns });
   }
 
   /** ACCRUE, for what the household owns: market returns, savings interest, collateral value. */
@@ -811,8 +853,8 @@ class Household {
     let bonusTax = 0;
     let bonusNet = 0;
     let supplemental = 0;
-    /** Taxable income withheld at the supplemental rate (severance, bonuses), for AGI. */
-    let supplementalIncome = 0;
+    /** Each earner's taxable income withheld at the supplemental rate (severance, bonuses), for AGI. */
+    const supplementalIncome = this.earners.map(() => 0);
     const wagesCents: number[] = [];
     this.shock = false;
     this.earners.forEach((e, i) => {
@@ -836,7 +878,7 @@ class Household {
             e.ytdWagesCents += severance;
             gross += severance;
             supplemental += tax;
-            supplementalIncome += severance;
+            supplementalIncome[i]! += severance;
           }
         }
         // Benefits are federally and state taxable, without payroll tax.
@@ -867,7 +909,7 @@ class Household {
       contributions += b.deferredCents;
       match += b.matchCents;
       bonusGross += bonus;
-      supplementalIncome += taxed;
+      supplementalIncome[i]! += taxed;
       bonusTax += tax;
       bonusNet += bonus - b.deferredCents - tax;
     });
@@ -891,7 +933,7 @@ class Household {
       bonusNetCents: bonusNet,
       wagesCents,
       marginalBps: federalMarginalBps + tx.stateTaxBps + tx.localTaxBps,
-      agiCents: sum(ordinary) + supplementalIncome,
+      agiByEarnerCents: ordinary.map((o, i) => o + supplementalIncome[i]!),
     };
   }
 
@@ -945,6 +987,7 @@ class Household {
       e.ytdDeferralCents += deferral;
       this.traditional += trad + matched;
       this.roth += deferral - trad;
+      this.pay.agiByEarnerCents[i]! -= trad;
       this.pay.contributionsCents += deferral;
       this.pay.matchCents += matched;
       rest -= Math.min(rest, share(deferral, costBps));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runPath, simulate, simulateAsync, timeline } from '../src/simulation/engine.js';
+import { replayPath, replayPathAsync, runPath, simulate, simulateAsync, timeline } from '../src/simulation/engine.js';
 import { correlatedNormals, deterministicDraws, drawPaths, mulberry32 } from '../src/simulation/random.js';
 import { card, earner, loan, makeInputs } from './simulationFixtures.js';
 
@@ -150,5 +150,16 @@ describe('simulate', () => {
         });
       }
     }
+  });
+
+  it('replays a run the same way without blocking, handing the event loop back while it redraws', async () => {
+    const inputs = risky();
+    const order: string[] = [];
+    setImmediate(() => order.push('other work'));
+    const path = await replayPathAsync(inputs, 'avalanche', 40, { yieldEvery: 5 });
+    order.push('replay done');
+    // Work queued behind the replay ran before it finished.
+    expect(order).toEqual(['other work', 'replay done']);
+    expect(path).toEqual(replayPath(inputs, 'avalanche', 40));
   });
 });

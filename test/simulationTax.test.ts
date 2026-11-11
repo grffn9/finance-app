@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deferralLimitCents, federalTax, payrollTax, taxYear } from '../src/simulation/tax.js';
+import { deferralLimitCents, federalTax, payrollTax, saltCapCents, taxYear } from '../src/simulation/tax.js';
 import { TAX_TABLES } from '../src/simulation/taxTables.js';
 
 const t2026 = taxYear(2026, 0);
@@ -54,5 +54,25 @@ describe('tax tables', () => {
 
   it('uses the earliest table, unindexed, for years before it', () => {
     expect(taxYear(2024, 300)).toEqual({ ...TAX_TABLES[0], year: 2024 });
+  });
+});
+
+describe('SALT cap', () => {
+  it('follows the statutory schedule: 1% more a year through 2029, then back to $10,000 in 2030', () => {
+    expect([2026, 2027, 2028, 2029, 2030, 2040].map((y) => saltCapCents(y, 'single', 0))).toEqual([
+      4_040_000, 4_080_400, 4_121_200, 4_162_400, 1_000_000, 1_000_000,
+    ]);
+    // Half for married filing separately.
+    expect(saltCapCents(2026, 'married_separate', 0)).toBe(2_020_000);
+    expect(saltCapCents(2030, 'married_separate', 0)).toBe(500_000);
+  });
+
+  it('shrinks by 30% of income over the threshold, but not below $10,000', () => {
+    expect(saltCapCents(2026, 'married_joint', 50_500_000)).toBe(4_040_000);
+    // $95,000 over $505,000: 40,400 − 28,500.
+    expect(saltCapCents(2026, 'married_joint', 60_000_000)).toBe(1_190_000);
+    expect(saltCapCents(2026, 'married_joint', 70_000_000)).toBe(1_000_000);
+    // Married filing separately: half the threshold and half the floor.
+    expect(saltCapCents(2026, 'married_separate', 35_250_000)).toBe(500_000);
   });
 });

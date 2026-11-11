@@ -30,6 +30,10 @@ export interface DebtState {
   creditLimitCents: number | null;
   /** Which interest deduction its interest can count toward, if it's flagged tax-deductible. */
   deduction: 'student' | 'mortgage' | null;
+  /** Interest accrued and not yet paid: payments go to it first, and only paid interest is deductible. */
+  unpaidInterestCents: number;
+  /** The household member who owes it, when known: whose return its deduction goes on. */
+  ownerUserId: string | null;
   regularAprBps: number;
   penalty: { aprBps: number | null; active: boolean; onTimeStreak: number; lateFeeCents: number };
   promo: { aprBps: number; lastMonth: number; deferredInterest: boolean } | null;
@@ -83,6 +87,8 @@ export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtSt
     refinanceable: !input.secured && input.mortgage === null && !input.student?.federal,
     creditLimitCents: input.creditLimitCents,
     deduction: deductionOf(input),
+    unpaidInterestCents: 0,
+    ownerUserId: input.ownerUserId,
     regularAprBps: aprBps,
     penalty: {
       aprBps: input.penaltyAprBps,
@@ -147,7 +153,7 @@ function splitBalance(balanceCents: number, aprBps: number, aprs: DebtInput['apr
  */
 export function newLoan(id: string, name: string, aprBps: number, minimum: DebtState['minimum'], internal: boolean): DebtState {
   return {
-    id, name, isCard: false, isMortgage: false, internal, refinanceable: !internal, creditLimitCents: null, deduction: null, regularAprBps: aprBps,
+    id, name, isCard: false, isMortgage: false, internal, refinanceable: !internal, creditLimitCents: null, deduction: null, unpaidInterestCents: 0, ownerUserId: null, regularAprBps: aprBps,
     penalty: { aprBps: null, active: false, onTimeStreak: 0, lateFeeCents: 0 },
     promo: null, escrowCents: 0, pmiCents: 0, pmiDrop: null, minimum,
     buckets: [{ aprBps, balanceCents: 0, promo: false, deferredCents: 0 }],

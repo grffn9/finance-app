@@ -41,6 +41,8 @@ describe('PMI removal', () => {
     const after = path.months[at + 1]!;
     expect(before.spendingCents - after.spendingCents).toBe(10_000);
     expect(before.obligationsCents - after.obligationsCents).toBe(10_000);
+    // The month it comes off, PMI was still charged, so it's still owed that month.
+    expect(path.months[at]!.obligationsCents).toBe(before.obligationsCents);
   });
 
   it('keeps PMI on a loan with no home value to measure against', () => {
@@ -132,7 +134,9 @@ describe('interest after tax', () => {
         debts: [home],
         taxes: { filingStatus: 'married_joint', stateTaxBps: 500, deduction },
       });
-    const rate = marginal(20_000_000, 'married_joint', 500);
+    // Federal only: states treat itemized deductions their own way, so only the above-the-line
+    // student-loan deduction also lowers state tax.
+    const rate = marginal(20_000_000, 'married_joint', 0);
     const auto = runPath(household('auto'), 'minimums-only');
     const interest = auto.months.slice(0, 12).reduce((s, m) => s + m.interestCents, 0);
     const t = taxYear(2027, 0);
@@ -144,5 +148,40 @@ describe('interest after tax', () => {
 
     expect(Math.abs(saved2027(runPath(household('itemize'), 'minimums-only')) - Math.round((interest * rate) / 10_000))).toBeLessThanOrEqual(1);
     expect(saved2027(runPath(household('standard'), 'minimums-only'))).toBe(0);
+  });
+
+  it('deducts only interest that was paid, not interest left unpaid', () => {
+    // $250 of interest a month at first, but only $125 paid: $1,500 paid in 2027.
+    const half = makeInputs({ earners: [earner({ grossSalaryCents: 6_000_000 })], debts: [student({ minimumPaymentCents: 12_500 })], taxes: { stateTaxBps: 500 } });
+    expect(saved2027(runPath(half, 'minimums-only'))).toBe(Math.round((150_000 * marginal(6_000_000, 'single', 500)) / 10_000));
+    const none = makeInputs({ earners: [earner({ grossSalaryCents: 6_000_000 })], debts: [student({ minimumPaymentCents: 0 })] });
+    expect(saved2027(runPath(none, 'minimums-only'))).toBe(0);
+  });
+
+  it('saves nothing where the deduction can’t lower the tax', () => {
+    // $15,000 of income is under the standard deduction: there's no federal tax to lower.
+    const low = makeInputs({ earners: [earner({ grossSalaryCents: 1_500_000 })], debts: [student()] });
+    expect(saved2027(runPath(low, 'minimums-only'))).toBe(0);
+  });
+
+  it('counts the Traditional deferrals a strategy adds toward income for the phase-out', () => {
+    // $102,000 is past the single phase-out; raising deferrals to the 6% match brings it back inside.
+    const inputs = makeInputs({
+      earners: [earner({ grossSalaryCents: 10_200_000, contributionBps: 0, matchBps: 10_000, matchCapBps: 600 })],
+      debts: [student()],
+    });
+    expect(saved2027(runPath(inputs, 'minimums-only'))).toBe(0);
+    const matched = saved2027(runPath(inputs, 'match-first'));
+    expect(matched).toBeGreaterThan(0);
+    expect(matched).toBeLessThan(Math.round((250_000 * marginal(9_588_000, 'single', 0)) / 10_000));
+  });
+
+  it('gives each earner their own return when not filing jointly, with the loan on its owner’s', () => {
+    const inputs = makeInputs({
+      earners: [earner({ userId: 'u_alex', grossSalaryCents: 6_000_000 }), earner({ userId: 'u_sam', name: 'Sam', grossSalaryCents: 6_000_000 })],
+      debts: [student({ ownerUserId: 'u_sam' })],
+    });
+    // Each single return is $60,000: well under the phase-out, though the household's $120,000 isn't.
+    expect(saved2027(runPath(inputs, 'minimums-only'))).toBe(Math.round((250_000 * marginal(6_000_000, 'single', 0)) / 10_000));
   });
 });

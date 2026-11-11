@@ -47,7 +47,8 @@ const monthName = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.sl
 function bonusVariants(inputs: SimulationInputs): Variant[] {
   const hasBonus = inputs.earners.map((e) => (e.bonusTargetCents ?? 0) > 0 && e.bonusMonths.length > 0);
   if (!hasBonus.some(Boolean)) return [];
-  const top = (rows: Array<{ multiplierBps: number }>) => Math.max(10_000, ...rows.map((r) => r.multiplierBps));
+  // The best outcome entered, even if it's under target; the target only when none are entered.
+  const top = (rows: Array<{ multiplierBps: number }>) => (rows.length ? Math.max(...rows.map((r) => r.multiplierBps)) : 10_000);
   const tops = inputs.earners.map((e) => Math.round((top(e.bonusRatings) * top(e.companyFactors)) / 10_000));
   const withBonus = tops.filter((_, i) => hasBonus[i]);
   const same = withBonus.every((t) => t === withBonus[0]);
@@ -125,8 +126,8 @@ function borrowingVariants(inputs: SimulationInputs, tl: Timeline): Variant[] {
 export function sensitivityVariants(inputs: SimulationInputs, tl: Timeline): Variant[] {
   const withMean = (bps: number): SimulationInputs => ({ ...inputs, simulation: { ...inputs.simulation, returnMeanBps: bps } });
   const mean = inputs.simulation.returnMeanBps;
-  return [
-    ...bonusVariants(inputs),
+  // The return model takes the log of 1 + the mean, so a mean at or under -100% can't be drawn.
+  const lowAndHigh: Variant[] = [
     {
       id: 'returnsLow',
       group: 'returns',
@@ -139,6 +140,11 @@ export function sensitivityVariants(inputs: SimulationInputs, tl: Timeline): Var
       label: `Returns at ${percent(mean + RETURN_SHIFT_BPS)} (${RETURN_SHIFT_BPS / 100} points higher)`,
       inputs: withMean(mean + RETURN_SHIFT_BPS),
     },
+  ];
+  const returnVariants = lowAndHigh.filter((v) => v.inputs.simulation.returnMeanBps > -10_000);
+  return [
+    ...bonusVariants(inputs),
+    ...returnVariants,
     ...jobLossVariants(inputs, tl),
     ...borrowingVariants(inputs, tl),
   ];

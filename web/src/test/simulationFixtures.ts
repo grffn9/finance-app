@@ -346,6 +346,8 @@ export const pathMonth = (i: number, over: Partial<PathMonth> = {}): PathMonth =
   creditScore: 700 + i,
   scoreBand: 'good',
   grossPayCents: 700_000,
+  bonusGrossCents: 0,
+  bonusNetCents: 0,
   taxCents: 200_000,
   netPayCents: 500_000,
   leftoverCents: 100_000,

@@ -11,7 +11,8 @@ export interface PathColumn {
   label: string;
   /** How the on-page table formats it; the CSV keeps the raw value. */
   kind: 'month' | 'dollars' | 'count' | 'months' | 'percent' | 'text';
-  value: (m: PathMonth, toToday: (cents: number) => number) => Cell;
+  /** `i` is the month's index in the path. */
+  value: (m: PathMonth, toToday: (cents: number) => number, i: number) => Cell;
 }
 
 const dollars = (label: string, cents: (m: PathMonth) => number): PathColumn => ({ label, kind: 'dollars', value: (m, today) => today(cents(m)) });
@@ -22,6 +23,13 @@ const wholeDollars = (d: number) => `$${Math.round(d).toLocaleString('en-US')}`;
 export function pathColumns(path: PathView): PathColumn[] {
   const name = new Map(path.debts.map((d) => [d.id, d.name]));
   const names = (ids: string[]) => ids.map((id) => name.get(id) ?? id).join(', ');
+  /** A running total of each month's amount in today's dollars, deflated by its own month (as the scorecard adds it up). */
+  const runningTotal = (cents: (m: PathMonth) => number) => {
+    let total = 0;
+    return path.months.map((m, i) => (total += Math.round(cents(m) / (path.deflators[i] ?? 1))) / 100);
+  };
+  const interestSoFar = runningTotal((m) => m.interestCents);
+  const afterTaxSoFar = runningTotal((m) => m.interestAfterTaxCents);
   return [
     { label: 'Month', kind: 'month', value: (m) => m.month },
     dollars('Total debt', (m) => m.totalDebtCents),
@@ -29,11 +37,14 @@ export function pathColumns(path: PathView): PathColumn[] {
     { label: 'Open debts', kind: 'count', value: (m) => m.openDebts },
     dollars('Interest', (m) => m.interestCents),
     dollars('Interest after tax', (m) => m.interestAfterTaxCents),
-    dollars('Interest so far', (m) => m.cumulativeInterestCents),
-    dollars('Interest after tax so far', (m) => m.cumulativeInterestAfterTaxCents),
+    { label: 'Interest so far', kind: 'dollars', value: (_m, _today, i) => interestSoFar[i]! },
+    { label: 'Interest after tax so far', kind: 'dollars', value: (_m, _today, i) => afterTaxSoFar[i]! },
     dollars('Gross pay', (m) => m.grossPayCents),
-    dollars('Taxes', (m) => m.taxCents),
+    // A bonus is kept apart from the monthly budget, but its withholding is in the month's taxes.
+    dollars('Bonus', (m) => m.bonusGrossCents),
+    dollars('Taxes (bonus included)', (m) => m.taxCents),
     dollars('Take-home pay', (m) => m.netPayCents),
+    dollars('Bonus take-home', (m) => m.bonusNetCents),
     dollars('Leftover after minimums', (m) => m.leftoverCents),
     dollars('Cash', (m) => m.cashCents),
     { label: 'Cash buffer (months)', kind: 'months', value: (m) => (m.bufferMonths === null ? null : Math.round(m.bufferMonths * 100) / 100) },
@@ -74,7 +85,7 @@ export function pathTable(path: PathView): { header: string[]; rows: Cell[][]; c
   const rows = path.months.map((m, i) => {
     const deflator = path.deflators[i] ?? 1;
     const today = (cents: number) => Math.round(cents / deflator) / 100;
-    return columns.map((c) => c.value(m, today));
+    return columns.map((c) => c.value(m, today, i));
   });
   return { header: columns.map((c) => c.label), rows, columns };
 }
