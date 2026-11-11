@@ -344,7 +344,7 @@ describe('Simulation results', () => {
     await openSimulation({ 'GET /api/simulation/runs/latest': runView() });
     const debtChart = await screen.findByRole('img', { name: /total debt over time/i });
     expect(debtChart.querySelectorAll('[data-series]')).toHaveLength(2);
-    expect(screen.getByRole('img', { name: /median net worth/i })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /net worth over time/i })).toBeInTheDocument();
     const legend = results().getByRole('list', { name: /strategies/i });
     expect(within(legend).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Minimums only', 'Avalanche']);
   });

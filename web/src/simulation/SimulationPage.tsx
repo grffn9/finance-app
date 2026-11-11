@@ -211,7 +211,7 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
           </div>
         </div>
       </form>
-      <SimulationResultsPanel run={run} error={runError} />
+      <SimulationResultsPanel run={run} error={runError} api={api} onError={onError} />
     </FormCtx.Provider>
   );
 }

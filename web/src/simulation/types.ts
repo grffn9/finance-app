@@ -359,6 +359,7 @@ export interface RunView {
 export type MetricId =
   | 'interest'
   | 'debtFreeMonth'
+  | 'debtFreeAllMonth'
   | 'firstPayoffMonth'
   | 'payoffsYear1'
   | 'lowestBuffer'
@@ -366,6 +367,7 @@ export type MetricId =
   | 'tapped401kRuns'
   | 'shortfallBorrowing'
   | 'retirement'
+  | 'retirementReadiness'
   | 'netWorth5y'
   | 'netWorth10y'
   | 'netWorthEnd'
@@ -385,6 +387,8 @@ export interface MetricDef {
   rate?: true;
   /** Left out of results when no strategy has a value. */
   optional?: true;
+  /** Left out of results unless the household has or plans a mortgage. */
+  mortgageOnly?: true;
 }
 
 /** A metric across runs. null where it never happened within the horizon. */
@@ -406,10 +410,30 @@ export interface StrategyResult {
   id: string;
   label: string;
   description: string;
-  metrics: Record<MetricId, Stat | null>;
+  /** Older runs lack metrics added since; a run only shows the metrics in its own `metrics` list. */
+  metrics: Partial<Record<MetricId, Stat | null>>;
   overallScore: number;
   /** `creditScore` is missing from runs saved before scores were modelled. */
   series: Record<Exclude<SeriesId, 'creditScore'>, Band> & { creditScore?: Band };
+}
+
+/** One strategy's scorecard in a sensitivity variant. */
+export interface SensitivityStrategy {
+  id: string;
+  /** Older runs may lack metrics added since. */
+  metrics: Partial<Record<MetricId, Stat | null>>;
+  overallScore: number;
+  /** Median total debt over time; bonus variants only. */
+  totalDebt?: Array<number | null>;
+}
+
+export type SensitivityGroup = 'bonus' | 'returns' | 'jobLoss' | 'borrowing';
+
+/** The scorecard rerun with one input changed at a time, against the base over the same runs. */
+export interface SensitivityResults {
+  runs: number;
+  base: SensitivityStrategy[];
+  variants: Array<{ id: string; group: SensitivityGroup; label: string; strategies: SensitivityStrategy[] }>;
 }
 
 /** Money is in today's dollars (cents). */
@@ -422,8 +446,63 @@ export interface SimulationResults {
   deterministic: boolean;
   metrics: MetricDef[];
   strategies: StrategyResult[];
-  winners: Record<MetricId | 'overall', string[]>;
+  winners: Partial<Record<MetricId, string[]>> & { overall: string[] };
   /** Planned loans within the horizon; missing from runs saved before planned borrowing was modelled. */
   plannedLoans?: Array<{ month: string; label: string }>;
   notes: string[];
+  /** Missing from runs saved before sensitivity runs were added. */
+  sensitivity?: SensitivityResults;
+}
+
+// ─── One replayed path (GET /api/simulation/runs/:id/paths/:strategyId) ──────
+
+/** One month of one strategy's path (src/simulation/engine.ts MonthRecord). Money in that month's dollars. */
+export interface PathMonth {
+  month: string;
+  debts: Record<string, { balanceCents: number; interestCents: number; paidCents: number }>;
+  totalDebtCents: number;
+  openDebts: number;
+  interestCents: number;
+  interestAfterTaxCents: number;
+  cumulativeInterestCents: number;
+  cumulativeInterestAfterTaxCents: number;
+  obligationsCents: number;
+  utilizationBps: number | null;
+  creditScore: number | null;
+  scoreBand: ScoreBand | null;
+  grossPayCents: number;
+  taxCents: number;
+  netPayCents: number;
+  leftoverCents: number;
+  matchCents: number;
+  unvestedMatchCents: number;
+  cashCents: number;
+  bufferMonths: number | null;
+  traditionalCents: number;
+  rothCents: number;
+  taxableCents: number;
+  hsaCents: number;
+  netWorthCents: number;
+  events: {
+    missedPayments: string[];
+    shortfallBorrowingCents: number;
+    tapped401k: boolean;
+    newLoans: string[];
+    refinanced: string[];
+    pmiRemoved: string[];
+  };
+}
+
+export interface PathView {
+  runId: string;
+  strategyId: string;
+  label: string;
+  /** The Monte Carlo run replayed (1 = the first), or null for the expected (deterministic) path. */
+  run: number | null;
+  runs: number;
+  /** Every debt in `months[].debts`, with its name. */
+  debts: Array<{ id: string; name: string }>;
+  /** Divide a month's money by its deflator for today's dollars. */
+  deflators: number[];
+  months: PathMonth[];
 }

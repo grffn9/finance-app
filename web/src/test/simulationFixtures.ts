@@ -6,7 +6,11 @@ import type {
   EarnerForm,
   MetricDef,
   MetricId,
+  PathMonth,
+  PathView,
   RunView,
+  SensitivityResults,
+  SensitivityStrategy,
   SimulationDefaults,
   SimulationForm,
   SimulationResults,
@@ -186,6 +190,7 @@ export const METRIC_DEFS: MetricDef[] = [
   { id: 'tapped401kRuns', label: 'Runs that tap the 401(k)', unit: 'percent', better: 'lower', goal: 'safety', rate: true },
   { id: 'shortfallBorrowing', label: 'Shortfall borrowing', unit: 'cents', better: 'lower', goal: 'safety' },
   { id: 'retirement', label: 'Retirement savings after tax', unit: 'cents', better: 'higher', goal: 'retirement' },
+  { id: 'retirementReadiness', label: 'Retirement income vs. today’s spending', unit: 'percent', better: 'higher', goal: 'retirement' },
   { id: 'netWorth5y', label: 'Net worth at 5 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorth10y', label: 'Net worth at 10 years', unit: 'cents', better: 'higher', goal: 'wealth' },
   { id: 'netWorthEnd', label: 'Net worth at retirement', unit: 'cents', better: 'higher', goal: 'wealth' },
@@ -200,7 +205,7 @@ export const METRIC_DEFS: MetricDef[] = [
  */
 export const simulationResults = (): SimulationResults => {
   const months = Array.from({ length: 24 }, (_, i) => `${2027 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`);
-  const metrics = (over: Partial<Record<MetricId, Stat | null>>): Record<MetricId, Stat | null> => ({
+  const metrics = (over: Partial<Record<MetricId, Stat | null>>): Partial<Record<MetricId, Stat | null>> => ({
     interest: stat(1_000_000, 1_200_000, 1_500_000),
     debtFreeMonth: null,
     firstPayoffMonth: flat(6),
@@ -210,6 +215,7 @@ export const simulationResults = (): SimulationResults => {
     tapped401kRuns: flat(4),
     shortfallBorrowing: flat(0),
     retirement: stat(20_000_000, 25_000_000, 30_000_000),
+    retirementReadiness: stat(70, 85, 102),
     netWorth5y: null,
     netWorth10y: null,
     netWorthEnd: stat(10_000_000, 12_000_000, 14_000_000),
@@ -233,6 +239,61 @@ export const simulationResults = (): SimulationResults => {
       creditScore: band(months.map((_, i) => 690 + Math.round(i * climb))),
     },
   });
+  const minimumsDebt = months.map((_, i) => 3_000_000 - i * 50_000);
+  const avalancheDebt = months.map((_, i) => Math.max(0, 3_000_000 - i * 160_000));
+  const avalancheOver: Partial<Record<MetricId, Stat | null>> = {
+    debtFreeMonth: stat(18, 20, null),
+    monthsOver30Utilization: flat(12),
+    plannedLoanScore: flat(745),
+    plannedLoanInterest: stat(250_000, 270_000, 290_000),
+  };
+  const minimumsOver: Partial<Record<MetricId, Stat | null>> = { interest: stat(2_500_000, 2_800_000, 3_300_000) };
+  /** A strategy in a sensitivity variant: the base's metrics with `over` applied. */
+  const variantRow = (id: string, over: Partial<Record<MetricId, Stat | null>>, overallScore: number, totalDebt?: number[]): SensitivityStrategy => ({
+    id,
+    metrics: metrics({ ...(id === 'avalanche' ? avalancheOver : minimumsOver), ...over }),
+    overallScore,
+    ...(totalDebt ? { totalDebt } : {}),
+  });
+  const sensitivity: SensitivityResults = {
+    runs: 200,
+    base: [variantRow('minimums-only', {}, 20), variantRow('avalanche', {}, 80)],
+    variants: [
+      {
+        id: 'bonus0',
+        group: 'bonus',
+        label: 'No bonus (0×)',
+        strategies: [
+          variantRow('minimums-only', { interest: stat(2_700_000, 3_000_000, 3_500_000) }, 20, minimumsDebt.map((d) => d + 100_000)),
+          variantRow('avalanche', { interest: stat(1_200_000, 1_400_000, 1_700_000), debtFreeMonth: stat(20, 22, null) }, 80, avalancheDebt),
+        ],
+      },
+      {
+        id: 'bonus1',
+        group: 'bonus',
+        label: 'Bonus at target (1×) every year',
+        strategies: [variantRow('minimums-only', {}, 20, minimumsDebt), variantRow('avalanche', {}, 80, avalancheDebt)],
+      },
+      {
+        id: 'bonusMax',
+        group: 'bonus',
+        label: 'Bonus at 1.56× every year',
+        strategies: [
+          variantRow('minimums-only', { interest: stat(2_300_000, 2_600_000, 3_000_000) }, 20, minimumsDebt.map((d) => Math.max(0, d - 100_000))),
+          variantRow('avalanche', { interest: stat(900_000, 1_000_000, 1_200_000) }, 80, avalancheDebt),
+        ],
+      },
+      {
+        id: 'returnsLow',
+        group: 'returns',
+        label: 'Returns at 5% (2 points lower)',
+        strategies: [
+          variantRow('minimums-only', { retirement: stat(17_000_000, 22_000_000, 27_000_000) }, 20),
+          variantRow('avalanche', { retirement: stat(17_000_000, 22_000_000, 27_000_000) }, 80),
+        ],
+      },
+    ],
+  };
   return {
     version: 1,
     asOf: '2026-12-15',
@@ -242,15 +303,8 @@ export const simulationResults = (): SimulationResults => {
     deterministic: false,
     metrics: METRIC_DEFS,
     strategies: [
-      strategy('minimums-only', 'Minimums only', { interest: stat(2_500_000, 2_800_000, 3_300_000) }, months.map((_, i) => 3_000_000 - i * 50_000), 20, 1),
-      strategy(
-        'avalanche',
-        'Avalanche',
-        { debtFreeMonth: stat(18, 20, null), monthsOver30Utilization: flat(12), plannedLoanScore: flat(745), plannedLoanInterest: stat(250_000, 270_000, 290_000) },
-        months.map((_, i) => Math.max(0, 3_000_000 - i * 160_000)),
-        80,
-        3,
-      ),
+      strategy('minimums-only', 'Minimums only', minimumsOver, minimumsDebt, 20, 1),
+      strategy('avalanche', 'Avalanche', avalancheOver, avalancheDebt, 80, 3),
     ],
     winners: {
       interest: ['avalanche'], debtFreeMonth: ['avalanche'], firstPayoffMonth: [], payoffsYear1: [], lowestBuffer: [], missedPaymentRuns: [],
@@ -259,6 +313,7 @@ export const simulationResults = (): SimulationResults => {
     },
     plannedLoans: [{ month: '2028-03', label: 'Auto loan' }],
     notes: ['Credit scores are estimated from rules of thumb, starting from the lowest score entered.'],
+    sensitivity,
   };
 };
 
@@ -268,5 +323,61 @@ export const runView = (over: Partial<RunView> = {}): RunView => ({
   createdAt: '2026-11-05T12:00:00.000Z',
   results: simulationResults(),
   error: null,
+  ...over,
+});
+
+const noEvents = { missedPayments: [], shortfallBorrowingCents: 0, tapped401k: false, newLoans: [], refinanced: [], pmiRemoved: [] };
+
+/** One month of a replayed path: a card and a loan, $5,000 take-home pay. */
+export const pathMonth = (i: number, over: Partial<PathMonth> = {}): PathMonth => ({
+  month: `2027-${String(i + 1).padStart(2, '0')}`,
+  debts: {
+    card: { balanceCents: 300_000 - i * 100_000, interestCents: 6_000, paidCents: 100_000 },
+    loan: { balanceCents: 1_000_000, interestCents: 5_000, paidCents: 30_000 },
+  },
+  totalDebtCents: 1_300_000 - i * 100_000,
+  openDebts: 2,
+  interestCents: 11_000,
+  interestAfterTaxCents: 10_000,
+  cumulativeInterestCents: 11_000 * (i + 1),
+  cumulativeInterestAfterTaxCents: 10_000 * (i + 1),
+  obligationsCents: 60_000,
+  utilizationBps: 3000 - i * 1000,
+  creditScore: 700 + i,
+  scoreBand: 'good',
+  grossPayCents: 700_000,
+  taxCents: 200_000,
+  netPayCents: 500_000,
+  leftoverCents: 100_000,
+  matchCents: 20_000,
+  unvestedMatchCents: 0,
+  cashCents: 1_000_000,
+  bufferMonths: 2.5,
+  traditionalCents: 5_000_000,
+  rothCents: 1_000_000,
+  taxableCents: 0,
+  hsaCents: 0,
+  netWorthCents: 5_700_000,
+  events: noEvents,
+  ...over,
+});
+
+/** Avalanche's expected path over three months; the second month misses a card payment and drops PMI. */
+export const pathView = (over: Partial<PathView> = {}): PathView => ({
+  runId: 'run_1',
+  strategyId: 'avalanche',
+  label: 'Avalanche',
+  run: null,
+  runs: 1000,
+  debts: [
+    { id: 'card', name: 'Venture' },
+    { id: 'loan', name: 'Direct Loan' },
+  ],
+  deflators: [1, 1.25, 1.5],
+  months: [
+    pathMonth(0),
+    pathMonth(1, { events: { ...noEvents, missedPayments: ['card'], pmiRemoved: ['loan'], shortfallBorrowingCents: 125_000, tapped401k: true } }),
+    pathMonth(2),
+  ],
   ...over,
 });
