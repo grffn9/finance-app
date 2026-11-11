@@ -49,6 +49,7 @@ export const DEFAULTS = {
     jobLossProbabilityBps: 300,
     jobLossMonths: 4,
     traditionalShareBps: 10_000,
+    vestingSchedule: 'graded' as const,
   },
   spending: { cuttableBps: 5000, expenseInflationBps: 300 },
   assets: { minimumCheckingCents: 100_000, savingsApyBps: 0 },
@@ -128,6 +129,11 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     if (!sumsTo100(bonusRatings)) missing.push({ path: `${p}.bonusRatings`, label: `${name}: bonus rating chances must add up to 100%` });
     if (!sumsTo100(companyFactors)) missing.push({ path: `${p}.companyFactors`, label: `${name}: company-performance chances must add up to 100%` });
     if ((e.bonusTargetCents ?? 0) > 0 && !e.bonusMonths?.length) missing.push({ path: `${p}.bonusMonths`, label: `${name}: bonus months` });
+    // Vesting counts service from the job's start.
+    const matched = (e.matchBps ?? 0) > 0 || (e.additionalPlans ?? []).some((plan) => (plan.matchBps ?? 0) > 0);
+    if (matched && (e.vestingYears ?? 0) > 0 && !e.hireMonth) {
+      missing.push({ path: `${p}.hireMonth`, label: `${name}: month this job started (for match vesting)` });
+    }
 
     return {
       userId: e.userId,
@@ -159,6 +165,9 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       matchBps: e.matchBps ?? 0,
       matchCapBps: e.matchCapBps ?? 0,
       vestingYears: e.vestingYears ?? 0,
+      vestingSchedule: pick(e.vestingSchedule, DEFAULTS.earner.vestingSchedule)!,
+      /** YYYY-MM the current job started; null means its match counts as vested. */
+      hireMonth: e.hireMonth,
       matchOnBonus: e.matchOnBonus ?? false,
       matchTrueUp: e.matchTrueUp ?? false,
       planOffersLoans: e.planOffersLoans ?? false,

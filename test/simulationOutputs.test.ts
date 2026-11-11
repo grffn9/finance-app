@@ -70,8 +70,6 @@ describe('monthly interest series', () => {
       expect(m.interestAfterTaxCents).toBe(m.interestCents);
       expect(m.cumulativeInterestCents).toBe(total);
       expect(m.cumulativeInterestAfterTaxCents).toBe(total);
-      // Vesting isn't modelled yet: every match dollar counts as vested.
-      expect(m.unvestedMatchCents).toBe(0);
     }
     expect(total).toBeGreaterThan(0);
   });

@@ -136,6 +136,25 @@ describe('parseForm', () => {
     expect(parsed.earners[0]).toMatchObject({ jobEndMonth: null, jobExtensionChanceBps: null, additionalPlans: null });
     expect(parsed.spending.recurringExpenses).toBeNull();
   });
+
+  it('accepts a vesting schedule and the month the job started, blank on forms saved before them', () => {
+    const form = emptyForm(derived());
+    Object.assign(form.earners[0]!, { vestingYears: 3, vestingSchedule: 'cliff', hireMonth: '2024-05' });
+    expect(parseForm(form).earners[0]).toMatchObject({ vestingYears: 3, vestingSchedule: 'cliff', hireMonth: '2024-05' });
+
+    for (const [key, bad] of [['vestingSchedule', 'sometimes'], ['hireMonth', '2024-13'], ['hireMonth', '2024-05-01']] as const) {
+      const wrong = emptyForm(derived());
+      (wrong.earners[0] as Record<string, unknown>)[key] = bad;
+      expect(() => parseForm(wrong), `${key}: ${bad}`).toThrow();
+    }
+
+    const old = JSON.parse(JSON.stringify(emptyForm(derived())));
+    for (const e of old.earners) {
+      delete e.vestingSchedule;
+      delete e.hireMonth;
+    }
+    expect(parseForm(old).earners[0]).toMatchObject({ vestingSchedule: null, hireMonth: null });
+  });
 });
 
 describe('resolveInputs', () => {
@@ -249,6 +268,37 @@ describe('resolveInputs', () => {
     expect(resolveInputs(form, derived()).missing).toEqual([{ path: 'earners.u_alex.bonusMonths', label: 'Alex: bonus months' }]);
     form.earners[0]!.bonusMonths = [3];
     expect(resolveInputs(form, derived()).missing).toEqual([]);
+  });
+
+  it('requires the month the job started once match has a vesting period, and defaults the schedule to graded', () => {
+    const hireNeeded = { path: 'earners.u_alex.hireMonth', label: 'Alex: month this job started (for match vesting)' };
+    const form = completeForm();
+    Object.assign(form.earners[0]!, { matchBps: 5000, matchCapBps: 600, vestingYears: 3 });
+    expect(resolveInputs(form, derived()).missing).toEqual([hireNeeded]);
+
+    form.earners[0]!.hireMonth = '2024-05';
+    const { inputs, missing } = resolveInputs(form, derived());
+    expect(missing).toEqual([]);
+    expect(inputs.earners[0]).toMatchObject({ vestingYears: 3, vestingSchedule: 'graded', hireMonth: '2024-05' });
+    form.earners[0]!.vestingSchedule = 'cliff';
+    expect(resolveInputs(form, derived()).inputs.earners[0]!.vestingSchedule).toBe('cliff');
+
+    // Match only in another workplace plan still vests.
+    const other = completeForm();
+    other.earners[0]!.vestingYears = 3;
+    other.earners[0]!.additionalPlans = [{ label: 'Old 401(k)', kind: 'shared_limit', contributionBps: 200, traditionalShareBps: null, matchBps: 5000, matchCapBps: 200 }];
+    expect(resolveInputs(other, derived()).missing).toEqual([hireNeeded]);
+  });
+
+  it('needs no hire month without a match, or with match that vests at once', () => {
+    const noMatch = completeForm();
+    noMatch.earners[0]!.vestingYears = 3;
+    expect(resolveInputs(noMatch, derived()).missing).toEqual([]);
+
+    const atOnce = completeForm();
+    Object.assign(atOnce.earners[0]!, { matchBps: 5000, matchCapBps: 600, vestingYears: 0 });
+    expect(resolveInputs(atOnce, derived()).missing).toEqual([]);
+    expect(resolveInputs(atOnce, derived()).inputs.earners[0]).toMatchObject({ vestingYears: 0, hireMonth: null });
   });
 
   it('requires a credit score for planned loans or refinancing, and rates for each planned loan type', () => {

@@ -27,7 +27,7 @@ export const blankEarner = (userId: string): EarnerForm => ({
     'grossSalaryCents', 'payFrequency', 'annualRaiseBps', 'bonusTargetCents', 'bonusMonths', 'bonusRatings', 'companyFactors',
     'jobLossProbabilityBps', 'jobLossMonths', 'jobEndMonth', 'jobExtensionChanceBps', 'unemploymentWeeklyCents', 'unemploymentMaxWeeks', 'severanceWeeks',
     'disabilityBenefitBps', 'disabilityWaitingDays', 'age', 'retirementAge', 'socialSecurityMonthlyCents', 'contributionBps',
-    'traditionalShareBps', 'matchBps', 'matchCapBps', 'vestingYears', 'matchOnBonus', 'matchTrueUp', 'planOffersLoans', 'additionalPlans',
+    'traditionalShareBps', 'matchBps', 'matchCapBps', 'vestingYears', 'vestingSchedule', 'hireMonth', 'matchOnBonus', 'matchTrueUp', 'planOffersLoans', 'additionalPlans',
   ] as const),
 });
 
@@ -131,6 +131,7 @@ export const defaults: SimulationDefaults = {
     jobLossProbabilityBps: 300,
     jobLossMonths: 4,
     traditionalShareBps: 10_000,
+    vestingSchedule: 'graded',
   },
   spending: { cuttableBps: 5000, expenseInflationBps: 300 },
   assets: { minimumCheckingCents: 100_000, savingsApyBps: 0 },
