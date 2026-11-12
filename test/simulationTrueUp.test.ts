@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type MonthRecord, runPath } from '../src/simulation/engine.js';
+import { yearIncomeTax } from '../src/simulation/interestDeduction.js';
 import type { SimulationInputs } from '../src/simulation/resolve.js';
 import { federalTax, taxYear } from '../src/simulation/tax.js';
 import type { FilingStatus } from '../src/simulation/taxTables.js';
@@ -192,5 +193,19 @@ describe('April tax true-up: interest deductions reach cash', () => {
     const refunds = deducted.reduce((s, m) => s + m.taxRefundCents, 0);
     expect(deducted.at(-1)!.taxableCents - plain.at(-1)!.taxableCents).toBe(refunds);
     expect(deducted.at(-1)!.cashCents).toBe(plain.at(-1)!.cashCents);
+  });
+
+  it('deducts student-loan interest only up to the return’s income, so it never refunds tax that wasn’t owed', () => {
+    const taxes = { filingStatus: 'single' as const, stateTaxBps: 500, localTaxBps: 0, deduction: 'auto' as const };
+    const month = (agiCents: number) => ({ year: 2027, returns: [{ agiCents, studentInterestCents: 25_000, mortgageInterestCents: 0 }] });
+    // $1,000 of income against $3,000 of interest: only the $1,000 is deducted, saving its 5% state tax.
+    expect(yearIncomeTax(Array.from({ length: 12 }, () => month(100_000 / 12)), taxes, 0)).toEqual({ taxCents: 0, savingCents: 5_000 });
+
+    // No income at all, the loan paid from savings: nothing to deduct from, so nothing refunded.
+    const inputs = makeInputs({ earners: [earner({ grossSalaryCents: 0 })], debts: [student(true)], taxes: { stateTaxBps: 500 }, assets: { cashCents: 10_000_000 } });
+    const months = runPath(inputs, 'minimums-only').months;
+    expect(months[0]!.debts.student!.paidCents).toBe(55_511);
+    expect(settledIn(months)).toEqual([]);
+    expect(months.every((m) => m.interestAfterTaxCents === m.interestCents)).toBe(true);
   });
 });

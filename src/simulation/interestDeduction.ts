@@ -12,8 +12,9 @@ import type { FilingStatus } from './taxTables.js';
  * - Only interest actually paid counts (the engine tracks interest accrued but not yet paid).
  * - One return when filing jointly, otherwise one per earner, each with its own income, loans,
  *   cap and phase-out.
- * - Student-loan interest is deducted above the line, up to the year's cap, phased out by income,
- *   and not at all when married filing separately. It lowers state and local tax too.
+ * - Student-loan interest is deducted above the line, up to the year's cap and the return's AGI,
+ *   phased out by income, and not at all when married filing separately. It lowers state and
+ *   local tax too.
  * - Mortgage interest counts only when itemizing: on "auto", as far as itemizing it with state
  *   and local income tax (within the SALT cap) beats the standard deduction. Federal only, since
  *   states treat itemizing their own way. Property tax (paid through escrow) and the
@@ -84,7 +85,8 @@ export function yearIncomeTax(rows: DeductionMonth[], taxes: DeductionSettings, 
 
     const range = t.studentLoanInterest.phaseOut[status];
     const kept = range ? clamp(1 - (agi - range.fromCents) / (range.toCents - range.fromCents), 0, 1) : 0;
-    const studentDeduction = Math.min(student, t.studentLoanInterest.maxDeductionCents) * kept;
+    // It can't take AGI below zero, so it never saves more than the tax on the return's income.
+    const studentDeduction = Math.min(student, t.studentLoanInterest.maxDeductionCents, Math.max(0, agi)) * kept;
     saving += federal - tax(agi - studentDeduction, deductionTaken(salt + mortgage)) + (studentDeduction * localBps) / 10_000;
   }
   const savingCents = Math.max(0, Math.round(saving / toYear));
