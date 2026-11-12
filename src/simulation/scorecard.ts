@@ -174,10 +174,13 @@ export interface PathSummary {
   plannedLoanInterestCents: number | null;
 }
 
+/** Month `m`'s money divided by this is in today's dollars: inflation compounded to the month's end. */
+export const monthDeflator = (inflationBps: number, m: number) => (1 + inflationBps / 10_000) ** ((m + 1) / 12);
+
 /** What one strategy's path comes to. Money in today's dollars, deflated month by month. */
 export function summarizePath(path: PathResult, inputs: SimulationInputs): PathSummary {
   const months = path.months;
-  const deflator = (m: number) => (1 + inputs.simulation.inflationBps / 10_000) ** ((m + 1) / 12);
+  const deflator = (m: number) => monthDeflator(inputs.simulation.inflationBps, m);
   const real = (cents: number, m: number) => Math.round(cents / deflator(m));
 
   let interest = 0;
@@ -372,10 +375,9 @@ export class Scorecard {
     this.summaries[strategy]!.push(summarizePath(path, this.inputs));
     if (run % this.stride || !this.kept.length) return;
     const months = this.monthLabels.length;
-    const inflation = 1 + this.inputs.simulation.inflationBps / 10_000;
     const arrays = this.series[strategy]!;
     path.months.forEach((rec, m) => {
-      const deflator = inflation ** ((m + 1) / 12);
+      const deflator = monthDeflator(this.inputs.simulation.inflationBps, m);
       const i = (run / this.stride) * months + m;
       this.kept.forEach((id, k) => (arrays[k]![i] = SERIES_VALUE[id](rec, deflator)));
     });
