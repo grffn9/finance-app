@@ -70,4 +70,14 @@ describe('pathTable', () => {
     expect(rows[1]![header.indexOf('Bonus take-home')]).toBe(1_200);
     expect(rows[0]![header.indexOf('Bonus')]).toBe(0);
   });
+
+  it('shows last year’s tax settled in April, refunded or owed', () => {
+    const path = pathView();
+    path.months[1] = { ...path.months[1]!, taxRefundCents: 50_000 };
+    path.months[2] = { ...path.months[2]!, taxOwedCents: 30_000 };
+    const { header, rows } = pathTable(path);
+    const col = (name: string) => header.indexOf(name);
+    expect(rows.map((r) => r[col('Tax refund')])).toEqual([0, 400, 0]);
+    expect(rows.map((r) => r[col('Tax owed')])).toEqual([0, 0, 200]);
+  });
 });
