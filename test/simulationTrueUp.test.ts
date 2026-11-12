@@ -197,7 +197,7 @@ describe('April tax true-up: interest deductions reach cash', () => {
 
   it('deducts student-loan interest only up to the return’s income, so it never refunds tax that wasn’t owed', () => {
     const taxes = { filingStatus: 'single' as const, stateTaxBps: 500, localTaxBps: 0, deduction: 'auto' as const };
-    const month = (agiCents: number) => ({ year: 2027, returns: [{ agiCents, studentInterestCents: 25_000, mortgageInterestCents: 0 }] });
+    const month = (agiCents: number) => ({ year: 2027, returns: [{ agiCents, socialSecurityCents: 0, studentInterestCents: 25_000, mortgageInterestCents: 0 }] });
     // $1,000 of income against $3,000 of interest: only the $1,000 is deducted, saving its 5% state tax.
     expect(yearIncomeTax(Array.from({ length: 12 }, () => month(100_000 / 12)), taxes, 0)).toEqual({ taxCents: 0, savingCents: 5_000 });
 

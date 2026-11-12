@@ -166,6 +166,21 @@ describe('deterministic mode: income and taxes', () => {
     expect(roth).toMatchObject({ contributionsCents: 100_000, traditionalCents: 0, rothCents: 100_000, taxCents: rothTax });
   });
 
+  it('leaves Social Security out of state and local tax, when withholding and at the April true-up', () => {
+    const inputs = makeInputs({
+      earners: [
+        earner({ userId: 'u_retired', age: 70, retirementAge: 65, socialSecurityMonthlyCents: 200_000 }),
+        // Unpaid, but working two more years, so the horizon reaches the April true-up.
+        earner({ userId: 'u_spouse', grossSalaryCents: 0, age: 40, retirementAge: 42 }),
+      ],
+      taxes: { stateTaxBps: 500, localTaxBps: 100 },
+    });
+    const months = runPath(inputs, 'minimums-only').months;
+    // Federal tax on the 85% of benefits that's taxable, and nothing else.
+    expect(months[0]!.taxCents).toBe(Math.round(federalTax(12 * 170_000, 'single', t).taxCents / 12));
+    expect(months[15]).toMatchObject({ month: '2028-04', taxOwedCents: 0, taxRefundCents: 0 });
+  });
+
   it('stops deferrals at the yearly limit until January, with the catch-up from 50, and matches up to the cap', () => {
     // $600,000 salary deferring 10%: $5,000 a month. Match: 100% of deferrals up to 5% of pay ($2,500).
     const high = (over: Partial<EarnerInput>) => earner({ grossSalaryCents: 60_000_000, contributionBps: 1000, matchBps: 10_000, matchCapBps: 500, ...over });

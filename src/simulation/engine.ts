@@ -282,6 +282,8 @@ interface Pay {
    * bonuses, severance, benefits, taxable Social Security. The match step lowers it as it defers more.
    */
   agiByEarnerCents: number[];
+  /** Each earner's taxable Social Security this month: part of AGI, but left out of state and local tax. */
+  socialSecurityByEarnerCents: number[];
   bonusGrossCents: number;
   /** The bonus after deferrals and withholding, set aside for the bonus rule. */
   bonusNetCents: number;
@@ -563,7 +565,10 @@ class Household {
   private recordDeductions(year: number, interest: Map<string, number>, paid: Map<string, number>) {
     const joint = this.inputs.taxes.filingStatus === 'married_joint';
     const agi = this.pay.agiByEarnerCents;
-    const returns: DeductionReturn[] = (joint ? [sum(agi)] : agi).map((agiCents) => ({ agiCents, studentInterestCents: 0, mortgageInterestCents: 0 }));
+    const ss = this.pay.socialSecurityByEarnerCents;
+    const returns: DeductionReturn[] = joint
+      ? [{ agiCents: sum(agi), socialSecurityCents: sum(ss), studentInterestCents: 0, mortgageInterestCents: 0 }]
+      : agi.map((agiCents, i) => ({ agiCents, socialSecurityCents: ss[i]!, studentInterestCents: 0, mortgageInterestCents: 0 }));
     for (const d of this.debts) {
       if (!d.deduction) continue;
       d.unpaidInterestCents += interest.get(d.id) ?? 0;
@@ -919,6 +924,7 @@ class Household {
     let supplementalIncomeTax = 0;
     /** Each earner's taxable income withheld at the supplemental rate (severance, bonuses), for AGI. */
     const supplementalIncome = this.earners.map(() => 0);
+    const socialSecurity = this.earners.map(() => 0);
     const wagesCents: number[] = [];
     this.shock = false;
     this.earners.forEach((e, i) => {
@@ -930,7 +936,8 @@ class Household {
       if (retired && m >= e.socialSecurityAt && e.input.socialSecurityMonthlyCents) {
         // Up to 85% of benefits are federally taxable; states mostly don't tax them.
         gross += e.input.socialSecurityMonthlyCents;
-        ordinary[i]! += share(e.input.socialSecurityMonthlyCents, 8500);
+        socialSecurity[i] = share(e.input.socialSecurityMonthlyCents, 8500);
+        ordinary[i]! += socialSecurity[i]!;
       }
       if (out) {
         this.shock = true;
@@ -991,11 +998,12 @@ class Household {
       federal += Math.round(fed.taxCents / 12);
       federalMarginalBps = Math.max(federalMarginalBps, fed.marginalBps);
     }
-    const tax = federal + payroll + local(sum(ordinary)) + supplemental;
+    const stateTax = local(sum(ordinary) - sum(socialSecurity));
+    const tax = federal + payroll + stateTax + supplemental;
     return {
       grossCents: gross,
       taxCents: tax + bonusTax,
-      incomeTaxCents: federal + local(sum(ordinary)) + supplementalIncomeTax,
+      incomeTaxCents: federal + stateTax + supplementalIncomeTax,
       contributionsCents: contributions,
       matchCents: match,
       netCents: gross - wageDeferrals - tax,
@@ -1004,6 +1012,7 @@ class Household {
       wagesCents,
       marginalBps: federalMarginalBps + tx.stateTaxBps + tx.localTaxBps,
       agiByEarnerCents: ordinary.map((o, i) => o + supplementalIncome[i]!),
+      socialSecurityByEarnerCents: socialSecurity,
     };
   }
 
