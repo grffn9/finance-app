@@ -15,6 +15,11 @@ export interface Draws {
   marketReturns: number[];
   /** [earner][month]: out of work (a job loss, or a contract that ended). */
   outOfWork: boolean[][];
+  /**
+   * [earner][month]: the job held before this month ended (a job loss, or a contract that wasn't
+   * extended), whether or not time out of work follows. Unvested match goes with it.
+   */
+  jobEnded: boolean[][];
   /** [earner][calendar year − start year]: bonus multiplier in bps (rating × company factor). */
   bonusMultiplierBps: number[][];
 }
@@ -28,19 +33,22 @@ export function deterministicDraws(inputs: SimulationInputs, tl: Timeline): Draw
   // Fees come off the balance, as on random paths: (1 + mean) × (1 − fees) a year.
   const monthly = ((1 + returnMeanBps / 10_000) * (1 - feesBps / 10_000)) ** (1 / 12) - 1;
   const years = tl.calendar(tl.months - 1).year - tl.startYear + 1;
+  const outOfWork = inputs.earners.map(() => Array<boolean>(tl.months).fill(false));
+  const jobEnded = inputs.earners.map(() => Array<boolean>(tl.months).fill(false));
+  inputs.earners.forEach((e, i) => {
+    if (e.jobEnd && e.jobEnd.extensionChanceBps < 5000) endContract(outOfWork[i]!, jobEnded[i]!, tl.monthIndexOf(e.jobEnd.month), e.jobLossMonths);
+  });
   return {
     marketReturns: Array<number>(tl.months).fill(monthly),
-    outOfWork: inputs.earners.map((e) => {
-      const out = Array<boolean>(tl.months).fill(false);
-      if (e.jobEnd && e.jobEnd.extensionChanceBps < 5000) contractGap(out, tl.monthIndexOf(e.jobEnd.month), e.jobLossMonths);
-      return out;
-    }),
+    outOfWork,
+    jobEnded,
     bonusMultiplierBps: inputs.earners.map(() => Array<number>(years).fill(10_000)),
   };
 }
 
-/** Marks the months out of work after a contract's last paid month. */
-export function contractGap(out: boolean[], lastPaidMonth: number, monthsOut: number) {
+/** Ends a contract after its last paid month: the job ends then, and the months out of work after it. */
+function endContract(out: boolean[], ended: boolean[], lastPaidMonth: number, monthsOut: number) {
+  if (lastPaidMonth + 1 >= 0 && lastPaidMonth + 1 < ended.length) ended[lastPaidMonth + 1] = true;
   for (let m = Math.max(0, lastPaidMonth + 1); m <= lastPaidMonth + monthsOut && m < out.length; m++) out[m] = true;
 }
 
@@ -142,11 +150,12 @@ export function drawPaths(inputs: SimulationInputs, tl: Timeline, rng: Rng): Dra
 
   const marketReturns = Array<number>(tl.months).fill(0);
   const outOfWork = inputs.earners.map(() => Array<boolean>(tl.months).fill(false));
+  const jobEnded = inputs.earners.map(() => Array<boolean>(tl.months).fill(false));
   const bonusMultiplierBps = inputs.earners.map(() => Array<number>(years).fill(10_000));
 
   inputs.earners.forEach((e, i) => {
     const extended = rng() * 10_000 < (e.jobEnd?.extensionChanceBps ?? 0);
-    if (e.jobEnd && !extended) contractGap(outOfWork[i]!, tl.monthIndexOf(e.jobEnd.month), e.jobLossMonths);
+    if (e.jobEnd && !extended) endContract(outOfWork[i]!, jobEnded[i]!, tl.monthIndexOf(e.jobEnd.month), e.jobLossMonths);
   });
 
   for (let y = 0; y < years; y++) {
@@ -166,6 +175,7 @@ export function drawPaths(inputs: SimulationInputs, tl: Timeline, rng: Rng): Dra
       const chance = 1 - (1 - e.jobLossProbabilityBps / 10_000) ** (k / 12);
       const start = first + Math.floor(rng() * k);
       if (normCdf(zLayoff) < chance) {
+        jobEnded[i]![start] = true;
         for (let m = start; m < start + e.jobLossMonths && m < tl.months; m++) outOfWork[i]![m] = true;
       }
       const rating = pickOutcome(e.bonusRatings, rng());
@@ -173,5 +183,5 @@ export function drawPaths(inputs: SimulationInputs, tl: Timeline, rng: Rng): Dra
       bonusMultiplierBps[i]![y] = Math.round((rating * factor) / 10_000);
     });
   }
-  return { marketReturns, outOfWork, bonusMultiplierBps };
+  return { marketReturns, outOfWork, jobEnded, bonusMultiplierBps };
 }

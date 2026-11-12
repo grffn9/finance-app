@@ -42,6 +42,8 @@ export const GOALS = ['interest', 'debtFree', 'motivation', 'safety', 'retiremen
  * 401(k)/403(b); any other plan shares the main plan's limit.
  */
 export const PLAN_KINDS = ['457b', 'shared_limit'] as const;
+/** Cliff: no match vests until the full vesting period, then all of it. Graded: an equal share each full year. */
+export const VESTING_SCHEDULES = ['cliff', 'graded'] as const;
 export const EXPENSE_KINDS = ['essential', 'discretionary'] as const;
 
 /** A workplace retirement plan beyond the main one (e.g. a 457(b) next to a 403(b)). */
@@ -94,6 +96,9 @@ const earnerSchema = z.object({
   matchBps: n(bigPct),
   matchCapBps: n(pct),
   vestingYears: n(int(0, 10)),
+  vestingSchedule: n(z.enum(VESTING_SCHEDULES)),
+  /** When the current job started: service toward vesting counts from here. */
+  hireMonth: n(month),
   matchOnBonus: n(z.boolean()),
   matchTrueUp: n(z.boolean()),
   planOffersLoans: n(z.boolean()),
