@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { summarizeStrategies } from '../../../src/simulation/strategies';
 import { formatCents } from '../format';
 import { BoolField, ChoiceField, fallback, Group, ListEditor, Subgroup, TextField } from './controls';
+import { capitalize, SCORE_BANDS } from './display';
 import { formatPercent } from './fields';
 import type {
   AdditionalPlan,
@@ -63,12 +64,12 @@ const EXPENSE_KINDS = [
   ['essential', 'Essential'],
   ['discretionary', 'Discretionary'],
 ] as const;
-const SCORE_BANDS = [
-  ['excellent', 'Excellent (760+)'],
-  ['good', 'Good (700–759)'],
-  ['fair', 'Fair (640–699)'],
-  ['poor', 'Poor (below 640)'],
-] as const;
+/** The engine's score bands as ranges: "Excellent (740+)", "Good (670–739)", …, "Poor (below 580)". */
+const SCORE_BAND_OPTIONS = SCORE_BANDS.map((b, i) => {
+  const above = SCORE_BANDS[i - 1];
+  const range = !above ? `${b.min}+` : b.min === 0 ? `below ${above.min}` : `${b.min}–${above.min - 1}`;
+  return [b.name, `${capitalize(b.name)} (${range})`] as const;
+});
 const GOAL_LABELS: Record<Goal, string> = {
   interest: 'Least interest',
   debtFree: 'Debt-free soonest',
@@ -741,7 +742,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
             describe={(r) => `${r.loanType} · ${r.band}: ${formatPercent(r.aprBps)}`}
             columns={[
               { key: 'loanType', label: 'Loan type', options: LOAN_TYPES },
-              { key: 'band', label: 'Score band', options: SCORE_BANDS },
+              { key: 'band', label: 'Score band', options: SCORE_BAND_OPTIONS },
               { key: 'aprBps', label: 'APR (%)', kind: 'rate' },
             ]}
             newRow={() => ({ loanType: null, band: null, aprBps: null }) as unknown as RateRow}
