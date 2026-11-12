@@ -142,6 +142,17 @@ describe('SyncService', () => {
     expect(p.seenCursors).toHaveLength(1);
   });
 
+  it('reports a failed sync, rather than throwing, when the connection is removed while it runs', async () => {
+    const p = new FakeProvider();
+    const { conn, sync } = await setup(p);
+    // Removing the bank mid-sync revokes the token, so the provider call fails.
+    p.fetchAccounts = async () => {
+      await db.connection.delete({ where: { id: conn.id } });
+      throw new ProviderError('plaid', 'disconnected', 'ITEM_NOT_FOUND', 'item not found');
+    };
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: false, status: 'disconnected' });
+  });
+
   it('marks accounts the provider stops returning as closed', async () => {
     const p = new FakeProvider();
     p.accounts = [card(), card({ externalId: 'acc_old', name: 'Old card' })];
