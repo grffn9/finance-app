@@ -201,6 +201,10 @@ describe('April tax true-up: interest deductions reach cash', () => {
     // $1,000 of income against $3,000 of interest: only the $1,000 is deducted, saving its 5% state tax.
     expect(yearIncomeTax(Array.from({ length: 12 }, () => month(100_000 / 12)), taxes, 0)).toEqual({ taxCents: 0, savingCents: 5_000 });
 
+    // Income that's all Social Security owes no state tax, so the deduction saves none.
+    const benefits = { year: 2027, returns: [{ agiCents: 100_000, socialSecurityCents: 100_000, studentInterestCents: 25_000, mortgageInterestCents: 0 }] };
+    expect(yearIncomeTax(Array.from({ length: 12 }, () => benefits), taxes, 0)).toEqual({ taxCents: 0, savingCents: 0 });
+
     // No income at all, the loan paid from savings: nothing to deduct from, so nothing refunded.
     const inputs = makeInputs({ earners: [earner({ grossSalaryCents: 0 })], debts: [student(true)], taxes: { stateTaxBps: 500 }, assets: { cashCents: 10_000_000 } });
     const months = runPath(inputs, 'minimums-only').months;
