@@ -175,6 +175,31 @@ describe('Simulation tab', () => {
     ]);
   });
 
+  it('records how employer match vests and the month the job started, which a vesting match needs', async () => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
+    const alex = group('Alex');
+    const schedule = alex.getByLabelText(/vesting schedule/i);
+    expect(within(schedule).getByRole('option', { name: 'Default: Graded (a share each year)' })).toBeInTheDocument();
+    const hired = alex.getByLabelText(/started this job/i);
+    expect(hired).toHaveAttribute('placeholder', '');
+
+    await userEvent.type(alex.getByLabelText(/employer match/i), '50');
+    await userEvent.type(alex.getByLabelText(/years until match fully vests/i), '3');
+    expect(hired).toHaveAttribute('placeholder', 'Required');
+    await userEvent.selectOptions(schedule, 'Cliff (all at once)');
+    await userEvent.type(hired, '2024-05');
+
+    await fillRequired();
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByRole('status');
+    expect(sentForm(server, '/api/simulation/runs')!.earners[0]).toMatchObject({
+      matchBps: 5000,
+      vestingYears: 3,
+      vestingSchedule: 'cliff',
+      hireMonth: '2024-05',
+    });
+  });
+
   it('stops at three other workplace plans, the most the server accepts', async () => {
     await openSimulation();
     const plans = within(group('Alex').getByRole('group', { name: /other workplace plans/i }));

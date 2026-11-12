@@ -38,6 +38,8 @@ export const earner = (over: Partial<EarnerInput> = {}): EarnerInput => ({
   matchBps: 0,
   matchCapBps: 0,
   vestingYears: 0,
+  vestingSchedule: 'graded',
+  hireMonth: null,
   matchOnBonus: false,
   matchTrueUp: false,
   planOffersLoans: false,

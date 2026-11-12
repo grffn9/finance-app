@@ -107,12 +107,15 @@ The simulation compares the seven strategies in spec section 2 (minimums only, a
 | `src/simulation/scorecard.ts` | Per-path metrics, percentiles, winners, the weighted score, and the notes on what this version leaves out |
 | `src/simulation/interestDeduction.ts` | Interest after tax: the student-loan and mortgage interest deductions, worked out per year and reported month by month |
 | `src/simulation/sensitivity.ts` | The sensitivity variants: which inputs change and how |
+| `src/simulation/vesting.ts` | Employer-match vesting: the share vested after so many months at a job, cliff or graded |
 
 Planned loans are priced from the rate table at the score band in their month; for the months set before one, leftover money first pays cards under 10% utilization and nothing is refinanced. Under the "when worth it" policy, a refinance offer takes cards and unsecured loans above its APR (not mortgages, secured loans or federal student loans), highest first and only as much as the household can repay from those debts' minimums plus that month's leftover, into one loan with the fee added, when the interest it saves over its term clears the minimum.
 
 A simulation is capped at 10,000 runs and 1.5 million run-months (runs × months to retirement, about two minutes of work); the sensitivity runs after it add up to nine variants × 200 runs (about a minute and a half more at the longest horizon). The charts' bands over time come from at most 1,000 of the runs, evenly spaced. Flexibility is scored by the month required payments first fall to 36% of take-home pay. When the household doesn't file jointly, each earner's federal tax is worked out on their own return.
 
-Not modelled yet: variable-rate paths, income-driven student-loan plans, match vesting (years of service aren't on the form), and the April tax true-up, so interest after tax is reported but the tax it saves doesn't reach cash. A run in progress is lost if the server stops; the next start marks it failed. Replaying a path uses today's engine, so a run saved before an engine change may replay differently from what its scorecard summarized.
+Employer match vests by the schedule on the form: cliff (nothing until the vesting period ends) or graded (an equal share each full year), counting service from the month the job started. Unvested match sits in the Traditional balance and grows with it, but can't be borrowed or withdrawn; a job loss or a contract's end forfeits it, even with no time out of work, and the next job starts service over, and retiring at 65 or later vests it all (`src/simulation/vesting.ts`). Only match paid in during the simulation is tracked: the Traditional balance entered counts as vested.
+
+Not modelled yet: variable-rate paths, income-driven student-loan plans, the year-end match true-up, and the April tax true-up, so interest after tax is reported but the tax it saves doesn't reach cash. A run in progress is lost if the server stops; the next start marks it failed. Replaying a path uses today's engine, so a run saved before an engine change may replay differently from what its scorecard summarized.
 
 Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of every connection, suitable for Task Scheduler), `npm run db:studio` (browse the database).
 

@@ -54,11 +54,17 @@ export interface EarnerForm {
   matchBps: number | null;
   matchCapBps: number | null;
   vestingYears: number | null;
+  vestingSchedule: VestingSchedule | null;
+  /** When the current job started, YYYY-MM: service toward vesting counts from here. */
+  hireMonth: string | null;
   matchOnBonus: boolean | null;
   matchTrueUp: boolean | null;
   planOffersLoans: boolean | null;
   additionalPlans: AdditionalPlan[] | null;
 }
+
+/** Cliff: no match vests until the full vesting period, then all of it. Graded: an equal share each full year. */
+export type VestingSchedule = 'cliff' | 'graded';
 
 /** A workplace plan beyond the main one. A 457(b) has its own contribution limit; others share the main plan's. */
 export interface AdditionalPlan {
@@ -295,6 +301,7 @@ export interface SimulationDefaults {
     jobLossProbabilityBps: number;
     jobLossMonths: number;
     traditionalShareBps: number;
+    vestingSchedule: VestingSchedule;
   };
   spending: { cuttableBps: number; expenseInflationBps: number };
   assets: { minimumCheckingCents: number; savingsApyBps: number };
@@ -479,6 +486,7 @@ export interface PathMonth {
   bonusNetCents: number;
   leftoverCents: number;
   matchCents: number;
+  /** Match paid in during the simulation and not yet vested (part of the Traditional balance). */
   unvestedMatchCents: number;
   cashCents: number;
   bufferMonths: number | null;

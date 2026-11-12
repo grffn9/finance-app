@@ -25,6 +25,7 @@ import { SENSITIVITY_RUNS, sensitivityVariants } from './sensitivity.js';
 import { orderDebtsForExtra, type Step, type Strategy } from './strategies.js';
 import { deferralLimitCents, federalTax, payrollTax, taxYear } from './tax.js';
 import type { TaxTable } from './taxTables.js';
+import { NORMAL_RETIREMENT_AGE, vestedBps } from './vesting.js';
 
 /**
  * The simulation engine (spec section 3). `runPath` plays one strategy month by month along one
@@ -69,7 +70,10 @@ export interface MonthRecord {
   /** Employee retirement deferrals, Traditional and Roth. */
   contributionsCents: number;
   matchCents: number;
-  /** Employer match not yet vested. Always 0 for now: vesting isn't modelled (years of service aren't on the form). */
+  /**
+   * Employer match paid in during the simulation and not yet vested, with its earnings (part of
+   * `traditionalCents`). Forfeited on leaving the job (vesting.ts).
+   */
   unvestedMatchCents: number;
   netPayCents: number;
   spendingCents: number;
@@ -240,6 +244,14 @@ interface EarnerState {
   /** Deferrals this year against the 401(k)/403(b) limit, and against a 457(b)'s own limit. */
   ytdDeferralCents: number;
   ytd457Cents: number;
+  /** Working last month: leaving a job forfeits unvested match, and the next job starts service over. */
+  employed: boolean;
+  /** Month index the current job started (negative before the first simulated month); null when its match vests at once. */
+  hiredAt: number | null;
+  /** Match from the current job paid in while not fully vested, with its earnings: part of `traditional`. */
+  matchAtRiskCents: number;
+  /** The share of it vested this month. */
+  vestedBps: number;
 }
 
 /** What one month's paychecks came to, across the household. */
@@ -330,6 +342,10 @@ class Household {
       ytdWagesCents: 0,
       ytdDeferralCents: 0,
       ytd457Cents: 0,
+      employed: true,
+      hiredAt: e.hireMonth ? tl.monthIndexOf(e.hireMonth) : null,
+      matchAtRiskCents: 0,
+      vestedBps: 10_000,
     }));
     const a = inputs.assets;
     this.cash = a.cashCents;
@@ -461,6 +477,10 @@ class Household {
     const creditScore = this.credit?.scoreAt(m, utilizationBps) ?? null;
     this.refinance(m, creditScore, dues, paid, leftover);
     this.borrowPlanned(m, creditScore);
+    // Whoever retires as the simulation ends leaves their job now, so the last balances are what they keep.
+    if (m === this.tl.months - 1) {
+      for (const e of this.earners) if (e.employed && e.retiresAt === this.tl.months) this.leaveJob(e, m + 1, true);
+    }
 
     return {
       month: this.tl.labels[m]!,
@@ -492,7 +512,7 @@ class Household {
       taxCents: pay.taxCents,
       contributionsCents: this.pay.contributionsCents,
       matchCents: this.pay.matchCents,
-      unvestedMatchCents: 0,
+      unvestedMatchCents: this.unvestedMatch(),
       netPayCents: pay.netCents,
       spendingCents: spending,
       minimumsCents: minimums,
@@ -547,6 +567,7 @@ class Household {
     this.roth = market(this.roth);
     this.taxable = market(this.taxable);
     this.hsa = this.inputs.assets.hsaInvested ? market(this.hsa) : savings(this.hsa);
+    for (const e of this.earners) e.matchAtRiskCents = market(e.matchAtRiskCents);
     for (const c of this.collateral) c.valueCents = Math.round(c.valueCents * c.factor);
   }
 
@@ -723,12 +744,16 @@ class Household {
     return need - rest;
   }
 
-  /** Borrows from the 401(k), up to the plan cap. The loan is re-amortized over the full term on each top-up. */
+  /**
+   * Borrows from the 401(k), up to the plan cap on the vested balance. The loan is re-amortized over
+   * the full term on each top-up.
+   */
   private retirementLoan(need: number): number {
     let loan = this.debts.find((d) => d.id === RETIREMENT_LOAN_ID);
     const owed = loan ? balanceOf(loan) : 0;
-    const cap = Math.min(RETIREMENT_LOAN.maxCents, share(this.traditional + owed, RETIREMENT_LOAN.maxShareBps)) - owed;
-    const x = Math.max(0, Math.min(need, cap, this.traditional));
+    const vested = this.vestedTraditional();
+    const cap = Math.min(RETIREMENT_LOAN.maxCents, share(vested + owed, RETIREMENT_LOAN.maxShareBps)) - owed;
+    const x = Math.max(0, Math.min(need, cap, vested));
     if (!x) return 0;
     if (!loan) {
       loan = newLoan(RETIREMENT_LOAN_ID, '401(k) loan', RETIREMENT_LOAN.aprBps, { rule: 'fixed', fixedCents: 0, percentBps: 0, floorCents: 0 }, true);
@@ -757,8 +782,8 @@ class Household {
   }
 
   /**
-   * Withdraws from Traditional, then Roth, enough to net `need`. Traditional dollars pay income tax
-   * at the marginal rate and, before 59½, the early-withdrawal penalty. Roth withdrawals from 59½
+   * Withdraws from Traditional (vested money only), then Roth, enough to net `need`. Traditional
+   * dollars pay income tax at the marginal rate and, before 59½, the early-withdrawal penalty. Roth withdrawals from 59½
    * are qualified and tax-free (the five-year rule is assumed met); before then, with no record of
    * contributions versus earnings, they're taxed and penalized like Traditional. Returns what it netted.
    */
@@ -775,7 +800,7 @@ class Household {
       rest -= gross === wanted ? rest : Math.floor((gross * keepBps) / 10_000);
       return gross;
     };
-    const fromTrad = take(this.traditional, taxedKeepBps);
+    const fromTrad = take(this.vestedTraditional(), taxedKeepBps);
     const fromRoth = rest > 0 ? take(this.roth, qualified ? 10_000 : taxedKeepBps) : 0;
     if (!fromTrad && !fromRoth) return 0;
     this.traditional -= fromTrad;
@@ -860,6 +885,7 @@ class Household {
     this.earners.forEach((e, i) => {
       const retired = m >= e.retiresAt;
       const out = !retired && this.draws.outOfWork[i]![m]!;
+      this.vest(e, i, m, !retired && !out, retired);
       const wages = retired || out ? 0 : Math.round(e.salaryCents / 12);
       wagesCents.push(wages);
       if (retired && m >= e.socialSecurityAt && e.input.socialSecurityMonthlyCents) {
@@ -962,7 +988,45 @@ class Household {
       deferredCents += deferral;
       matchCents += matched;
     }
+    if (e.vestedBps < 10_000) e.matchAtRiskCents += matchCents;
     return { traditionalCents, deferredCents, matchCents };
+  }
+
+  /**
+   * VESTING, each month before pay. A job that ended (a job loss or a contract's end, with or
+   * without time out of work, or retirement) takes its unvested match with it (`leaveJob`); the
+   * next job starts service over. Then this month's vested share.
+   */
+  private vest(e: EarnerState, i: number, m: number, employed: boolean, retired: boolean) {
+    const left = this.draws.jobEnded[i]![m]! || (e.employed && !employed);
+    if (left) this.leaveJob(e, m, retired);
+    if (employed && (left || !e.employed)) e.hiredAt = m;
+    e.employed = employed;
+    e.vestedBps = this.vestedAt(e, m);
+    if (e.vestedBps === 10_000) e.matchAtRiskCents = 0;
+  }
+
+  /** Leaving a job before month `m` forfeits its match not yet vested, unless retiring at the normal retirement age. */
+  private leaveJob(e: EarnerState, m: number, retiring: boolean) {
+    const at = e.matchAtRiskCents;
+    const keepsAll = retiring && (e.input.retirementAge ?? 0) >= NORMAL_RETIREMENT_AGE;
+    if (!keepsAll) this.traditional -= Math.min(this.traditional, at - share(at, this.vestedAt(e, m)));
+    e.matchAtRiskCents = 0;
+  }
+
+  /** The share of the current job's match vested at the start of month `m`. */
+  private vestedAt(e: EarnerState, m: number): number {
+    return e.hiredAt === null ? 10_000 : vestedBps(e.input.vestingSchedule, e.input.vestingYears, m - e.hiredAt);
+  }
+
+  /** Match the household would lose on leaving every job now. */
+  private unvestedMatch(): number {
+    return sum(this.earners.map((e) => e.matchAtRiskCents - share(e.matchAtRiskCents, e.vestedBps)));
+  }
+
+  /** Traditional money the household can borrow or withdraw: all but unvested match. */
+  private vestedTraditional(): number {
+    return Math.max(0, this.traditional - this.unvestedMatch());
   }
 
   /**
@@ -990,6 +1054,7 @@ class Household {
       this.pay.agiByEarnerCents[i]! -= trad;
       this.pay.contributionsCents += deferral;
       this.pay.matchCents += matched;
+      if (e.vestedBps < 10_000) e.matchAtRiskCents += matched;
       rest -= Math.min(rest, share(deferral, costBps));
     });
     return rest;

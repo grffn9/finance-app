@@ -22,6 +22,7 @@ import type {
   SimulationForm,
   SimulationView,
   Split,
+  VestingSchedule,
 } from './types';
 
 /** Applies a change to a copy of the form. */
@@ -53,6 +54,11 @@ const PLAN_KINDS = [
   ['457b', 'Its own (457(b))'],
   ['shared_limit', "Shares the main plan's"],
 ] as const;
+const VESTING_SCHEDULES: ReadonlyArray<readonly [VestingSchedule, string]> = [
+  ['cliff', 'Cliff (all at once)'],
+  ['graded', 'Graded (a share each year)'],
+];
+const VESTING_LABEL = Object.fromEntries(VESTING_SCHEDULES) as Record<VestingSchedule, string>;
 const EXPENSE_KINDS = [
   ['essential', 'Essential'],
   ['discretionary', 'Discretionary'],
@@ -205,6 +211,8 @@ function EarnerFields({
   set(change: (e: EarnerForm) => void): void;
 }) {
   const p = `earners.${e.userId}`;
+  // Match that doesn't vest at once needs the job's start (resolve.ts).
+  const vests = (e.vestingYears ?? 0) > 0 && ((e.matchBps ?? 0) > 0 || (e.additionalPlans ?? []).some((plan) => (plan.matchBps ?? 0) > 0));
   const field = <K extends keyof EarnerForm>(key: K) => ({
     name: `${p}.${key}`,
     value: e[key] as EarnerForm[K],
@@ -285,7 +293,20 @@ function EarnerFields({
         <TextField {...field('traditionalShareBps')} label="Pre-tax share (%)" kind="percent" fallback={fallback('default', 'percent', d.traditionalShareBps)} hint="The rest goes to Roth." />
         <TextField {...field('matchBps')} label="Employer match (% of yours)" kind="rate" />
         <TextField {...field('matchCapBps')} label="Match up to (% of pay)" kind="percent" />
-        <TextField {...field('vestingYears')} label="Years until match vests" kind="int" range={{ min: 0, max: 10 }} />
+        <TextField {...field('vestingYears')} label="Years until match fully vests" kind="int" range={{ min: 0, max: 10 }} hint="0 if it vests at once." />
+        <ChoiceField
+          {...field('vestingSchedule')}
+          label="Vesting schedule"
+          options={VESTING_SCHEDULES}
+          fallback={{ source: 'default', text: VESTING_LABEL[d.vestingSchedule] }}
+        />
+        <TextField
+          {...field('hireMonth')}
+          label="Started this job (month)"
+          kind="month"
+          needed={vests}
+          hint="Service toward vesting counts from here. Leaving the job loses match not yet vested."
+        />
         <BoolField {...field('matchOnBonus')} label="Bonus is matched" />
         <BoolField {...field('matchTrueUp')} label="Year-end true-up" />
         <BoolField {...field('planOffersLoans')} label="Plan offers loans" />
