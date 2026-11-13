@@ -176,6 +176,7 @@ describe('Plaid mappers', () => {
       ytd_interest_paid: 19000,
       ytd_principal_paid: 4000,
     } as never);
+    expect(p.isOverdue).toBe(false);
     expect(p.loanDetails).toEqual({
       kind: 'mortgage',
       rateType: 'fixed',

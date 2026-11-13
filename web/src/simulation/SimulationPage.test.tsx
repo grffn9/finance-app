@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { CREDIT_RULES } from '../../../src/simulation/credit';
 import { App } from '../App';
 import { fakeServer, reply } from '../test/fakeServer';
 import { renderApp } from '../test/renderApp';
@@ -121,6 +122,15 @@ describe('Simulation tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     await screen.findByRole('status');
     expect(sentForm(server, '/api/simulation/runs')!.spending.plannedExpenses).toEqual([{ label: 'New roof', amountCents: 1_500_000, month: '2027-05' }]);
+  });
+
+  it('labels loan-rate score bands with the ranges the engine prices them at', async () => {
+    await openSimulation();
+    const rates = group(/loan rates by credit score/i);
+    await userEvent.click(rates.getByRole('button', { name: /add/i }));
+    const options = within(rates.getByLabelText('Score band 1')).getAllByRole('option').slice(1).map((o) => o.textContent);
+    const [{ min: excellent }, { min: good }, { min: fair }] = CREDIT_RULES.bands;
+    expect(options).toEqual([`Excellent (${excellent}+)`, `Good (${good}–${excellent - 1})`, `Fair (${fair}–${good - 1})`, `Poor (below ${fair})`]);
   });
 
   it('starts from the detected values when customizing a list, and can go back to them', async () => {

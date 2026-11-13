@@ -100,7 +100,7 @@ export function mapPlaidMortgage(m: MortgageLiability): NormalizedDebtProfile {
     lastStatementDate: null,
     lastPaymentCents: toCentsOrNull(m.last_payment_amount),
     lastPaymentDate: m.last_payment_date ?? null,
-    isOverdue: m.past_due_amount ? m.past_due_amount > 0 : null,
+    isOverdue: m.past_due_amount === null || m.past_due_amount === undefined ? null : m.past_due_amount > 0,
     loanDetails: {
       kind: 'mortgage',
       rateType: rateType(m.interest_rate?.type),

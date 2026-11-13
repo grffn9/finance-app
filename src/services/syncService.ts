@@ -233,7 +233,8 @@ export class SyncService {
       status = 'error';
     }
 
-    await this.db.connection.update({
+    // updateMany: the connection may have been removed while it synced.
+    await this.db.connection.updateMany({
       where: { id: conn.id },
       data: {
         status,

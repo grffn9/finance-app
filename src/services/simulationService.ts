@@ -3,7 +3,7 @@ import { type MonthRecord, replayPathAsync, simulateAsync } from '../simulation/
 import { alignForm, emptyForm, parseForm, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
 import { DEFAULTS, type MissingInput, resolveInputs, type SimulationInputs } from '../simulation/resolve.js';
-import type { SimulationResults } from '../simulation/scorecard.js';
+import { monthDeflator, type SimulationResults } from '../simulation/scorecard.js';
 import type { DebtService } from './debtService.js';
 import type { Logger } from './syncService.js';
 
@@ -130,7 +130,7 @@ export class SimulationService {
     const runs = inputs.simulation.runs;
     if (run !== null && (run < 1 || run > runs)) return { ok: false, status: 400, error: `Run must be from 1 to ${runs}` };
     const path = await replayPathAsync(inputs as SimulationInputs, strategyId, run === null ? null : run - 1);
-    const inflation = 1 + inputs.simulation.inflationBps / 10_000;
+    const { inflationBps } = inputs.simulation;
     return {
       ok: true,
       path: {
@@ -140,7 +140,7 @@ export class SimulationService {
         run,
         runs,
         debts: path.debtNames,
-        deflators: path.months.map((_, m) => inflation ** ((m + 1) / 12)),
+        deflators: path.months.map((_, m) => monthDeflator(inflationBps, m)),
         months: path.months,
       },
     };

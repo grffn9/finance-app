@@ -8,7 +8,7 @@ import type { FilingStatus } from './taxTables.js';
  * year's months by their deductible interest (`interestTaxSavings`), so the two always agree.
  *
  * - Federal income tax on each return's AGI with the standard deduction, plus state and local tax
- *   at their flat rates. Payroll tax isn't here: it's withheld exactly as it's owed.
+ *   at their flat rates on AGI less Social Security. Payroll tax isn't here: it's withheld exactly as it's owed.
  * - Only interest actually paid counts (the engine tracks interest accrued but not yet paid).
  * - One return when filing jointly, otherwise one per earner, each with its own income, loans,
  *   cap and phase-out.
@@ -27,6 +27,8 @@ export interface DeductionReturn {
   mortgageInterestCents: number;
   /** The return's income this month before the deduction (AGI). */
   agiCents: number;
+  /** The taxable Social Security in `agiCents`, which state and local tax leave out. */
+  socialSecurityCents: number;
 }
 
 export interface DeductionMonth {
@@ -51,7 +53,7 @@ export interface YearTax {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const NONE: DeductionReturn = { studentInterestCents: 0, mortgageInterestCents: 0, agiCents: 0 };
+const NONE: DeductionReturn = { studentInterestCents: 0, mortgageInterestCents: 0, agiCents: 0, socialSecurityCents: 0 };
 
 /**
  * One calendar year's income tax, from that year's months. A year the horizon only partly covers
@@ -76,18 +78,21 @@ export function yearIncomeTax(rows: DeductionMonth[], taxes: DeductionSettings, 
   for (let r = 0; r < returnCount; r++) {
     const annual = (f: (x: DeductionReturn) => number) => rows.reduce((s, m) => s + f(m.returns[r] ?? NONE), 0) * toYear;
     const agi = annual((x) => x.agiCents);
+    const stateIncome = agi - annual((x) => x.socialSecurityCents);
+    const stateTax = (stateIncome * localBps) / 10_000;
     const student = annual((x) => x.studentInterestCents);
     const mortgage = annual((x) => x.mortgageInterestCents);
-    const salt = Math.min(saltCapCents(year, status, agi), (agi * localBps) / 10_000);
+    const salt = Math.min(saltCapCents(year, status, agi), stateTax);
     const federal = tax(agi, deductionTaken(salt));
-    without += federal + (agi * localBps) / 10_000;
+    without += federal + stateTax;
     if (!student && !mortgage) continue;
 
     const range = t.studentLoanInterest.phaseOut[status];
     const kept = range ? clamp(1 - (agi - range.fromCents) / (range.toCents - range.fromCents), 0, 1) : 0;
-    // It can't take AGI below zero, so it never saves more than the tax on the return's income.
+    // It can't take AGI, or the income the state taxes, below zero, so it never saves more than the tax on them.
     const studentDeduction = Math.min(student, t.studentLoanInterest.maxDeductionCents, Math.max(0, agi)) * kept;
-    saving += federal - tax(agi - studentDeduction, deductionTaken(salt + mortgage)) + (studentDeduction * localBps) / 10_000;
+    const stateSaving = (Math.min(studentDeduction, Math.max(0, stateIncome)) * localBps) / 10_000;
+    saving += federal - tax(agi - studentDeduction, deductionTaken(salt + mortgage)) + stateSaving;
   }
   const savingCents = Math.max(0, Math.round(saving / toYear));
   return { taxCents: Math.round(without / toYear) - savingCents, savingCents };
