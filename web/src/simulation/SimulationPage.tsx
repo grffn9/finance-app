@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Api, ApiError, UnauthorizedError } from '../api';
 import { FormCtx, type FormState } from './controls';
+import { ProgressionScreen } from './ProgressionScreen';
 import { AssetsSection, CreditSection, DebtsSection, IncomeSection, SettingsSection, SpendingSection, StrategiesSection, TaxesSection, type Update } from './sections';
 import { SimulationResultsPanel } from './Results';
 import type { MissingInput, RunView, SimulationForm, SimulationView } from './types';
@@ -11,10 +12,18 @@ const POLL_MS = 1000;
 type Notice = { kind: 'saved' } | { kind: 'started' } | null;
 
 /**
- * The simulation input form. Values worked out from bank data show as placeholders; anything
- * typed overrides them. "Simulate" saves the form and submits it as a run.
+ * The simulation input form. Uses a step-by-step progression screen for clean, focused entry.
+ * An edit menu overlay can be opened to view and edit all inputs in one contiguous block down to the end.
  */
-export function SimulationPage({ api, onError }: { api: Api; onError: (err: unknown) => void }) {
+export function SimulationPage({
+  api,
+  onError,
+  defaultEditMenuOpen = false,
+}: {
+  api: Api;
+  onError: (err: unknown) => void;
+  defaultEditMenuOpen?: boolean;
+}) {
   const [view, setView] = useState<SimulationView | null>(null);
   const [form, setForm] = useState<SimulationForm | null>(null);
   const [missing, setMissing] = useState<MissingInput[]>([]);
@@ -25,6 +34,7 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
   const [invalid, setInvalid] = useState(false);
   const [run, setRun] = useState<RunView | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [editMenuOpen, setEditMenuOpen] = useState(defaultEditMenuOpen);
   /** Checks on the running run that failed in a row. */
   const [failedChecks, setFailedChecks] = useState(0);
   /** A run just submitted is checked at once; after that, every POLL_MS. */
@@ -160,58 +170,116 @@ export function SimulationPage({ api, onError }: { api: Api; onError: (err: unkn
 
   return (
     <FormCtx.Provider value={ctx}>
-      <form className="sim-form" aria-label="Simulation inputs" onSubmit={simulate} noValidate>
-        <header className="sim-intro">
-          <div>
-            <h2>Simulation inputs</h2>
-            <p>
-              Grey values come from your bank data (as of {view.derived.asOf}) or are defaults. Leave a field blank to use that value, or type over it.
-            </p>
-          </div>
-          {view.saved && <span className="pill">Draft saved</span>}
-        </header>
-        <IncomeSection {...props} />
-        <SpendingSection {...props} />
-        <DebtsSection {...props} />
-        <AssetsSection {...props} />
-        <TaxesSection {...props} />
-        <CreditSection {...props} />
-        <SettingsSection {...props} />
-        <StrategiesSection {...props} />
+      <div className="sim-page">
+        {!editMenuOpen ? (
+          <ProgressionScreen
+            view={view}
+            form={form}
+            update={update}
+            missing={missing}
+            busy={busy}
+            onSimulate={simulate}
+            onSaveDraft={() => void saveDraft()}
+            onOpenEditMenu={() => setEditMenuOpen(true)}
+          />
+        ) : (
+          <div className="sim-edit-overlay" role="dialog" aria-modal="true" aria-label="Edit simulation inputs">
+            <div className="sim-edit-overlay-content">
+              <header className="sim-edit-overlay-header">
+                <div>
+                  <h2>Edit all simulation inputs</h2>
+                  <p>All inputs in one contiguous block. Changes apply immediately to your simulation questionnaire.</p>
+                </div>
+                <button
+                  type="button"
+                  className="sim-btn-close-edit"
+                  onClick={() => setEditMenuOpen(false)}
+                  aria-label="Close edit menu"
+                >
+                  Close
+                </button>
+              </header>
+              <form className="sim-form" aria-label="Simulation inputs" onSubmit={simulate} noValidate>
+                <header className="sim-intro">
+                  <div>
+                    <h2>Simulation inputs</h2>
+                    <p>
+                      Grey values come from your bank data (as of {view.derived.asOf}) or are defaults. Leave a field blank to use that value, or type over it.
+                    </p>
+                  </div>
+                  {view.saved && <span className="pill">Draft saved</span>}
+                </header>
+                <IncomeSection {...props} />
+                <SpendingSection {...props} />
+                <DebtsSection {...props} />
+                <AssetsSection {...props} />
+                <TaxesSection {...props} />
+                <CreditSection {...props} />
+                <SettingsSection {...props} />
+                <StrategiesSection {...props} />
 
-        <div className="sim-footer card">
-          {missing.length > 0 && (
-            <section aria-label="Still needed" className="missing">
-              <h3>Still needed before you can simulate</h3>
-              <ul>
-                {missing.map((m) => (
-                  <li key={m.path}>{m.label}</li>
-                ))}
-              </ul>
-            </section>
-          )}
-          {invalid && Object.keys(errors).length > 0 && (
-            <div role="alert" className="notice notice-bad">
-              Fix the highlighted fields first.
+                <div className="sim-footer card">
+                  {missing.length > 0 && (
+                    <section aria-label="Still needed" className="missing">
+                      <h3>Still needed before you can simulate</h3>
+                      <ul>
+                        {missing.map((m) => (
+                          <li key={m.path}>{m.label}</li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                  {invalid && Object.keys(errors).length > 0 && (
+                    <div role="alert" className="notice notice-bad">
+                      Fix the highlighted fields first.
+                    </div>
+                  )}
+                  {notice && (
+                    <div role="status" className="notice notice-ok">
+                      {notice.kind === 'saved' ? 'Draft saved.' : 'Simulation started. Results appear below when it finishes.'}
+                    </div>
+                  )}
+                  <div className="sim-footer-actions">
+                    <span className="muted">Simulate saves your answers too.</span>
+                    <button type="button" onClick={() => setEditMenuOpen(false)}>
+                      Close
+                    </button>
+                    <button type="button" onClick={() => void saveDraft()} disabled={busy}>
+                      Save draft
+                    </button>
+                    <button type="submit" className="primary" disabled={busy}>
+                      {busy ? 'Working…' : 'Simulate'}
+                    </button>
+                  </div>
+                </div>
+              </form>
             </div>
-          )}
-          {notice && (
-            <div role="status" className="notice notice-ok">
-              {notice.kind === 'saved' ? 'Draft saved.' : 'Simulation started. Results appear below when it finishes.'}
-            </div>
-          )}
-          <div className="sim-footer-actions">
-            <span className="muted">Simulate saves your answers too.</span>
-            <button type="button" onClick={() => void saveDraft()} disabled={busy}>
-              Save draft
-            </button>
-            <button type="submit" className="primary" disabled={busy}>
-              {busy ? 'Working…' : 'Simulate'}
-            </button>
           </div>
-        </div>
-      </form>
-      <SimulationResultsPanel run={run} error={runError} api={api} onError={onError} />
+        )}
+
+        {missing.length > 0 && !editMenuOpen && (
+          <section aria-label="Still needed" className="missing card sim-page-missing">
+            <h3>Still needed before you can simulate</h3>
+            <ul>
+              {missing.map((m) => (
+                <li key={m.path}>{m.label}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {invalid && Object.keys(errors).length > 0 && !editMenuOpen && (
+          <div role="alert" className="notice notice-bad sim-page-notice">
+            Fix the highlighted fields first.
+          </div>
+        )}
+        {notice && !editMenuOpen && (
+          <div role="status" className="notice notice-ok sim-page-notice">
+            {notice.kind === 'saved' ? 'Draft saved.' : 'Simulation started. Results appear below when it finishes.'}
+          </div>
+        )}
+
+        <SimulationResultsPanel run={run} error={runError} api={api} onError={onError} />
+      </div>
     </FormCtx.Provider>
   );
 }

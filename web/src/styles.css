@@ -878,6 +878,256 @@ tr.closed td {
   font-size: 13px;
 }
 
+/* ─── Progression Screen & Edit Menu ─────────────────────────────────────── */
+
+.sim-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.sim-page-notice {
+  margin-top: 10px;
+}
+
+.sim-page-missing {
+  padding: 16px;
+  margin-top: 12px;
+}
+
+.sim-progression {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.sim-progression-header {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  box-shadow: var(--shadow);
+}
+
+.sim-progression-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  gap: 12px;
+}
+
+.sim-progression-badge {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.sim-step-count {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.sim-step-title {
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--fg);
+}
+
+.sim-btn-edit-all {
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sim-btn-edit-all:hover {
+  background: var(--line);
+}
+
+.sim-progress-track {
+  width: 100%;
+  height: 8px;
+  background: var(--inset);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+}
+
+.sim-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.sim-step-nav {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.sim-step-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.sim-step-dot:hover {
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+
+.sim-step-dot.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sim-step-dot.completed {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.sim-dot-number {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 650;
+  background: var(--line-strong);
+  color: var(--card);
+}
+
+.sim-step-dot.active .sim-dot-number {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.sim-step-dot.completed .sim-dot-number {
+  background: var(--ok);
+  color: #fff;
+}
+
+.sim-detected-banner {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-size: 13px;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+}
+
+.sim-progression-body > .section {
+  margin: 0;
+}
+
+.sim-progression-review {
+  padding: 24px;
+}
+
+.sim-progression-review h3 {
+  font-size: 18px;
+  margin-bottom: 8px;
+}
+
+.sim-progression-footer {
+  padding: 16px 20px;
+}
+
+.sim-progression-nav-buttons {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.sim-progression-nav-buttons button.primary {
+  margin-left: auto;
+}
+
+/* Edit Overlay */
+.sim-edit-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(14, 16, 20, 0.7);
+  backdrop-filter: blur(4px);
+  z-index: 1000;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  overflow-y: auto;
+  padding: 32px 16px;
+}
+
+.sim-edit-overlay-content {
+  width: 100%;
+  max-width: 960px;
+  background: var(--bg);
+  border-radius: var(--radius);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  margin-bottom: 40px;
+}
+
+.sim-edit-overlay-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 24px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.sim-btn-close-edit {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.sim-btn-close-edit:hover {
+  background: var(--line);
+}
+
+.sim-edit-overlay-content .sim-form {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
 /* ─── Simulation results ─────────────────────────────────────────────────── */
 
 .sim-results h2 {
