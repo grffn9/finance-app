@@ -10,9 +10,12 @@ import type { SimulationForm, SimulationResults } from './types';
 
 const accepted = { runId: 'run_1', status: 'running' };
 
-async function openSimulation(routes = {}) {
+async function openSimulation(routes = {}, { openEditMenu = true } = {}) {
   const server = await renderApp({ 'GET /api/simulation': simulationView(), ...routes });
   await userEvent.click(screen.getByRole('tab', { name: 'Simulation' }));
+  if (openEditMenu) {
+    await userEvent.click(await screen.findByRole('button', { name: /edit all inputs/i }));
+  }
   await screen.findByRole('heading', { name: 'Income' });
   return server;
 }
@@ -32,6 +35,28 @@ async function fillRequired() {
 }
 
 describe('Simulation tab', () => {
+  it('shows the progression screen by default with a progress bar and step 1', async () => {
+    await openSimulation({}, { openEditMenu: false });
+    expect(screen.getByRole('progressbar', { name: /progress/i })).toBeInTheDocument();
+    expect(screen.getByText(/step 1 of/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /edit all inputs/i })).toBeInTheDocument();
+  });
+
+  it('opens the edit menu overlay on top of the screen and closes back to progression', async () => {
+    await openSimulation({}, { openEditMenu: false });
+    await userEvent.click(screen.getByRole('button', { name: /edit all inputs/i }));
+    const dialog = screen.getByRole('dialog', { name: /edit simulation inputs/i });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole('heading', { name: 'Edit all simulation inputs' })).toBeInTheDocument();
+    for (const name of ['Income', 'Spending', 'Debts', 'Savings and retirement', 'Taxes', 'Credit', 'Market and simulation', 'Strategies']) {
+      expect(within(dialog).getByRole('heading', { name })).toBeInTheDocument();
+    }
+    // Close button returns to progression screen
+    await userEvent.click(within(dialog).getByRole('button', { name: /close edit menu/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: /progress/i })).toBeInTheDocument();
+  });
+
   it('opens from the header and stays open on the next visit', async () => {
     await openSimulation();
     expect(screen.getByRole('tab', { name: 'Simulation' })).toHaveAttribute('aria-selected', 'true');
