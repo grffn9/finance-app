@@ -1,0 +1,4 @@
+{
+  "checks": ["npm ci", "npx prisma generate", "npm test", "npm run typecheck"],
+  "acceptance": "node --test --test-concurrency=1 acceptance/"
+}
