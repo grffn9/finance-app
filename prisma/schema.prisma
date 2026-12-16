@@ -22,7 +22,29 @@ model User {
   id          String       @id @default(cuid())
   displayName String
   createdAt   DateTime     @default(now())
-  connections Connection[]
+  /// Login name, stored lowercase. Null for people added without a login (`npm run user:create -- "Alex"`).
+  username     String?      @unique
+  /// scrypt hash from src/lib/password.ts. Null when the person has no login.
+  passwordHash String?
+  /// Admins can add members.
+  isAdmin      Boolean      @default(false)
+  connections  Connection[]
+  sessions     Session[]
+}
+
+/// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
+/// can't be used to sign in. The token travels in an HTTP-only cookie (web) or a bearer header (mobile).
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  lastUsedAt DateTime?
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 /// One login at one institution (a Plaid Item). Each one counts against the Plaid plan's connection limit.

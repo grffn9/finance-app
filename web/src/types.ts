@@ -10,6 +10,26 @@ export interface User {
   displayName: string;
 }
 
+/** Who is signed in. */
+export interface SessionUser {
+  id: string;
+  displayName: string;
+  username: string | null;
+  isAdmin: boolean;
+}
+
+/** A person on the member list, as the admin sees them. */
+export interface Member extends SessionUser {
+  createdAt: string;
+}
+
+export interface NewMember {
+  username: string;
+  password: string;
+  displayName?: string;
+  isAdmin?: boolean;
+}
+
 export interface AppConfig {
   plaid: { environment: string } | null;
 }

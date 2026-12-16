@@ -4,7 +4,7 @@
 // Always writes to prisma/demo.db, never to the database in .env. Run the app on it with `npm run dev:demo`.
 import { PrismaClient } from '@prisma/client';
 import { execSync } from 'node:child_process';
-import { DEMO_DATABASE_URL, seedDemo } from '../demo/seed.js';
+import { DEMO_DATABASE_URL, DEMO_PASSWORD, seedDemo } from '../demo/seed.js';
 
 const blankForm = process.argv.includes('--blank-form');
 
@@ -19,6 +19,7 @@ try {
       `${s.transactions} transactions. Simulation form: ${s.formSaved ? 'filled in' : 'blank'}.`,
   );
   console.log('Run it with: npm run dev:demo');
+  console.log(`Log in as alex (admin) or sam with the password ${DEMO_PASSWORD}.`);
 } catch (err) {
   console.error(err instanceof Error ? err.message : err);
   process.exitCode = 1;

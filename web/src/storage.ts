@@ -1,7 +1,8 @@
 // Browser storage can throw (private windows, blocked site data), so every access is guarded.
 
 export const KEYS = {
-  apiKey: 'financeApp.apiKey',
+  /** Left behind by the old API-key screen; removed on startup. */
+  legacyApiKey: 'financeApp.apiKey',
   userId: 'financeApp.userId',
   plaidLink: 'financeApp.plaidLink',
   tab: 'financeApp.tab',

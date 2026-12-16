@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Env } from '../../config/env.js';
 import { plaidEnabled } from '../../config/env.js';
 import type { AppServices } from '../../container.js';
+import { publicUserSelect } from '../../services/authService.js';
 import { HttpError } from '../../services/connectionService.js';
 
 const id = z.string().min(1).max(64);
@@ -35,7 +36,8 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     plaid: plaidEnabled(env) ? { environment: env.PLAID_ENV } : null,
   }));
 
-  app.get('/api/users', async () => s.db.user.findMany({ orderBy: { createdAt: 'asc' } }));
+  // Never the password hash: the select lists what is safe to send.
+  app.get('/api/users', async () => s.db.user.findMany({ orderBy: { createdAt: 'asc' }, select: { ...publicUserSelect, createdAt: true } }));
 
   // ─── Linking ────────────────────────────────────────────────────────────────
 

@@ -2,6 +2,7 @@ import type { Env } from './config/env.js';
 import { createDb, type Db } from './db.js';
 import { TokenCipher } from './lib/crypto.js';
 import { createProviders, type Providers } from './providers/registry.js';
+import { AuthService } from './services/authService.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtService } from './services/debtService.js';
 import { type SimulationEngine, SimulationService } from './services/simulationService.js';
@@ -14,6 +15,7 @@ export interface AppServices {
   connections: ConnectionService;
   debts: DebtService;
   simulation: SimulationService;
+  auth: AuthService;
 }
 
 /** Composition root: the only place that knows how the pieces are wired together. */
@@ -34,6 +36,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     sync,
     connections: new ConnectionService(db, providers, cipher, sync),
     debts,
+    auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine),
   };
 }

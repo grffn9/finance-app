@@ -7,7 +7,7 @@ This service collects account, balance, transaction and debt-terms data through 
         │ public_token
         ▼
  ┌─────────────── HTTP (Fastify) ───────────────┐
- │ /api/link/plaid/*  /api/users/:id/debts  ...  │  Bearer APP_API_KEY
+ │ /api/link/plaid/*  /api/users/:id/debts  ...  │  session cookie or Bearer APP_API_KEY
  │ /webhooks/plaid (JWT-verified)                │
  └──────────────┬───────────────────────────────┘
                 ▼
@@ -51,18 +51,20 @@ Paste the two printed values into `.env`, then add your Plaid keys as described 
 ```bash
 npm run db:push
 ```
+Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env` (at least 8 characters) and the server creates that admin the first time it starts; restarting never duplicates or resets it. Or create the first admin by hand:
 ```bash
-npm run user:create -- "Alex"
+npm run user:create -- "Alex" --username alex --password "a long password" --admin
 ```
+The password can also come from the `NEW_USER_PASSWORD` environment variable. `npm run user:create -- "Alex"` on its own adds a person with no login.
 ```bash
 npm run dev
 ```
 ```bash
 npm run web:build
 ```
-Open http://127.0.0.1:3000 and paste your `APP_API_KEY` once; the browser remembers it. Click **Connect a bank** and search for Schwab or Capital One.
+Open http://127.0.0.1:3000 and log in with the admin's username and password. The browser keeps you signed in (a 30-day, HTTP-only session cookie) until you press **Log out**. Admins add the rest of the household on the **Members** page. Click **Connect a bank** and search for Schwab or Capital One.
 
-The developer console (raw tables, logs) is still at http://127.0.0.1:3000/console.html.
+The developer console (raw tables, logs) is still at http://127.0.0.1:3000/console.html and still takes `APP_API_KEY`, as do the CLI and `npm run sync`.
 
 ### Working on the dashboard
 Run `npm run dev` and `npm run web:dev` side by side, then open http://localhost:5173. Vite reloads on every save and forwards `/api` to the server on :3000. Rebuild with `npm run web:build` when you want `:3000` to serve the latest version. No server restart is needed.
@@ -85,7 +87,7 @@ Restart the server after changing it, and register the same URI in the Plaid das
 Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts` (pure helpers), `plaid.ts` (Link wrapper), `components/`. Tests sit next to the code and run with `npm test`, in a simulated browser with a fake API and a fake Plaid.
 
 ### Demo household
-`npm run demo:seed` fills a separate `prisma/demo.db` with a detailed made-up household: 2 earners, 21 debts, 13 months of transactions and a filled-in simulation form. `npm run dev:demo` runs the app on it. Add `-- --blank-form` to seed the bank data only. Your real `dev.db` is never touched. See [docs/demo-household.md](docs/demo-household.md).
+`npm run demo:seed` fills a separate `prisma/demo.db` with a detailed made-up household: 2 earners, 21 debts, 13 months of transactions and a filled-in simulation form. `npm run dev:demo` runs the app on it. Add `-- --blank-form` to seed the bank data only. Log in as `alex` (admin) or `sam` with the password `demo-password`. Your real `dev.db` is never touched. See [docs/demo-household.md](docs/demo-household.md).
 
 ### Strategies
 The simulation compares the seven strategies in spec section 2 (minimums only, avalanche, snowball, emergency fund first, match first, invest the spread, hybrid). They're defined as templates in `src/simulation/strategies.ts`: each is a list of steps that monthly leftover money flows through, plus optional overrides of the household's strategy settings. To try another strategy, add one entry to `STRATEGY_TEMPLATES`; to rank debts another way, add one entry to `DEBT_ORDERS`. Both are checked when the module loads, and new strategies show up on the Simulation page, in each run's stored inputs and in its results on their own.
@@ -121,10 +123,14 @@ Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of
 
 ## API
 
-All `/api/*` routes need `Authorization: Bearer $APP_API_KEY`.
+Every `/api/*` route except login and logout needs either `Authorization: Bearer $APP_API_KEY` (CLI, scripts, console) or a signed-in session: the HTTP-only `finance_session` cookie the browser gets from login, or the same token sent as a bearer token (for the mobile app). Without one the answer is `401`. `/health`, the static pages and `/webhooks/plaid` need no login. Passwords are hashed with scrypt; only a SHA-256 of each session token is stored.
 
 | Method & path | Purpose |
 |---|---|
+| `POST /api/auth/login` `{username, password}` | Sets the session cookie and returns `{user, token, expiresAt}`. `401` for a wrong username or password. Open without a login. |
+| `GET /api/auth/me` · `POST /api/auth/logout` | The signed-in user (`401` when nobody is); end this session and clear the cookie (`204`, open). |
+| `GET /api/members` · `POST /api/members` `{username, password, displayName?, isAdmin?}` | Admins only (`403` for other members; `APP_API_KEY` counts as admin). List household members; add one (`201`, `409` if the username is taken). |
+| `GET /api/users` | Everyone the dashboard can view: `id`, `displayName`, `username`, `isAdmin`, `createdAt`. Never a password hash. |
 | `POST /api/link/plaid/token` `{userId, connectionId?}` | Link token. Pass `connectionId` for update mode (re-auth). |
 | `POST /api/link/plaid/exchange` `{userId, publicToken}` | Save the Item and run the first sync. |
 | `GET /api/users/:id/connections` | Connections, statuses and accounts. The token is never returned. |
@@ -171,7 +177,7 @@ All `/api/*` routes need `Authorization: Bearer $APP_API_KEY`.
 
 ### 5. Keep these safe
 - **Back up `TOKEN_ENCRYPTION_KEY`** in a password manager. If you lose it, every bank has to be re-linked.
-- The server listens on `127.0.0.1` and uses one shared API key. **Add real per-user login before hosting it anywhere.** That belongs in the app layer, not this one.
+- The server listens on `127.0.0.1`. Everyone signed in can currently see every user's data; per-owner privacy is still to come. Put it behind HTTPS before hosting it anywhere (set `PUBLIC_BASE_URL` to the https address so the session cookie is marked `Secure`), and keep `APP_API_KEY` as secret as an admin password.
 
 ## Known limits / next steps
 - After the first real Capital One link, check `GET /api/users/:id/debts`. If its `missing[]` lists APR, minimum payment or due date, Plaid Liabilities isn't covering that card, and you fill those in once through `debt-terms`.

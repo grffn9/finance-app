@@ -365,7 +365,6 @@ describe('strategies', () => {
 
 describe('tab memory', () => {
   it('reopens on the Simulation tab', async () => {
-    localStorage.setItem('financeApp.apiKey', 'good-key');
     localStorage.setItem('financeApp.tab', 'simulation');
     fakeServer({ 'GET /api/simulation': simulationView() });
     render(<App />);

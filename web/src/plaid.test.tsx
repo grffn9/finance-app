@@ -149,7 +149,6 @@ describe('returning from an OAuth bank', () => {
     const plaid = fakePlaid();
     sessionStorage.setItem('financeApp.plaidLink', JSON.stringify({ linkToken: 'link-oauth-1', connectionId: null, userId: 'u_alex' }));
     window.history.replaceState(null, '', '/?oauth_state_id=state-123');
-    localStorage.setItem('financeApp.apiKey', 'good-key');
     fakeServer();
 
     render(

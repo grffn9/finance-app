@@ -1,26 +1,69 @@
-import { useCallback, useMemo, useState } from 'react';
-import { createApi } from './api';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ApiError, createApi, UnauthorizedError } from './api';
 import { Dashboard } from './components/Dashboard';
-import { KeyGate } from './components/KeyGate';
+import { LoginForm } from './components/LoginForm';
 import { KEYS, local } from './storage';
+import type { SessionUser } from './types';
 
+type Auth = { status: 'loading' } | { status: 'out'; message: string | null } | { status: 'in'; user: SessionUser };
+
+/**
+ * Login state lives on the server: the browser holds only an HTTP-only session cookie, so a reload
+ * asks the server who is signed in instead of remembering anything itself.
+ */
 export function App() {
-  const [apiKey, setApiKey] = useState(() => local.get(KEYS.apiKey));
-  const [gateMessage, setGateMessage] = useState<string | null>(null);
-  const api = useMemo(() => (apiKey ? createApi(apiKey) : null), [apiKey]);
+  const api = useMemo(() => createApi(), []);
+  const [auth, setAuth] = useState<Auth>({ status: 'loading' });
 
-  const signIn = useCallback((key: string) => {
-    local.set(KEYS.apiKey, key);
-    setGateMessage(null);
-    setApiKey(key);
-  }, []);
+  useEffect(() => {
+    local.remove(KEYS.legacyApiKey); // the old API-key screen stored the key here
+    let discarded = false;
+    api
+      .getSession()
+      .then(({ user }) => {
+        if (!discarded) setAuth(user ? { status: 'in', user } : { status: 'out', message: null });
+      })
+      .catch((err: unknown) => {
+        if (discarded) return;
+        setAuth({ status: 'out', message: err instanceof UnauthorizedError ? null : errorText(err) });
+      });
+    return () => {
+      discarded = true;
+    };
+  }, [api]);
 
+  const logIn = useCallback(
+    async (username: string, password: string) => {
+      try {
+        const { user } = await api.login(username, password);
+        setAuth({ status: 'in', user });
+      } catch (err) {
+        setAuth({ status: 'out', message: errorText(err) });
+      }
+    },
+    [api],
+  );
+
+  const logOut = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // The session may already be gone; either way this browser is done with it.
+    }
+    local.remove(KEYS.userId);
+    setAuth({ status: 'out', message: null });
+  }, [api]);
+
+  /** The server stopped recognising this session (it expired, or the account was removed). */
   const onUnauthorized = useCallback(() => {
-    local.remove(KEYS.apiKey);
-    setGateMessage('That API key was not accepted. Check APP_API_KEY in your .env file.');
-    setApiKey(null);
+    setAuth({ status: 'out', message: 'Your session has ended. Please log in again.' });
   }, []);
 
-  if (!api) return <KeyGate message={gateMessage} onSubmit={signIn} />;
-  return <Dashboard api={api} onUnauthorized={onUnauthorized} />;
+  if (auth.status === 'loading') return <p className="muted gate">Loading…</p>;
+  if (auth.status === 'out') return <LoginForm message={auth.message} onSubmit={logIn} />;
+  return <Dashboard api={api} user={auth.user} onLogout={logOut} onUnauthorized={onUnauthorized} />;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof ApiError ? err.message : 'Something went wrong. Please try again.';
 }

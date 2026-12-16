@@ -2,7 +2,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import { deferred, fakeServer, reply } from './test/fakeServer';
+import { SAM, deferred, fakeServer, reply } from './test/fakeServer';
 import { account, connection, debt, debtsResponse } from './test/fixtures';
 
 beforeEach(() => {
@@ -10,35 +10,168 @@ beforeEach(() => {
   vi.setSystemTime(new Date(2026, 10, 5, 12, 0));
 });
 
-const signedIn = () => localStorage.setItem('financeApp.apiKey', 'good-key');
 
-describe('API key screen', () => {
-  it('asks for the key, then loads the dashboard with it', async () => {
-    const server = fakeServer();
+describe('login', () => {
+  it('shows labelled username and password fields instead of an API key box when nobody is signed in', async () => {
+    fakeServer({}, { signedInAs: null });
     render(<App />);
 
-    await userEvent.type(screen.getByLabelText(/api key/i), 'good-key');
-    await userEvent.click(screen.getByRole('button', { name: /continue/i }));
-
-    expect(await screen.findByRole('heading', { name: /debts/i })).toBeInTheDocument();
-    expect(server.requests.every((r) => r.authorization === 'Bearer good-key')).toBe(true);
-    expect(localStorage.getItem('financeApp.apiKey')).toBe('good-key');
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument();
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+    expect(screen.getByRole('button', { name: 'Log in' })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /spending/i })).not.toBeInTheDocument();
   });
 
-  it('goes back to the key screen with a message when the key is rejected', async () => {
-    localStorage.setItem('financeApp.apiKey', 'stale-key');
-    fakeServer({ 'GET /api/config': reply(401, { error: 'Unauthorized' }) });
+  it('logs in with a username and password and loads the dashboard, without sending an API key', async () => {
+    const server = fakeServer({}, { signedInAs: null });
     render(<App />);
 
-    expect(await screen.findByText(/not accepted/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/api key/i)).toBeInTheDocument();
+    await userEvent.type(await screen.findByLabelText('Username'), 'Sam');
+    await userEvent.type(screen.getByLabelText('Password'), 'sam-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+    expect(await screen.findByRole('heading', { name: /debts/i })).toBeInTheDocument();
+    expect(screen.getByText(/signed in as sam/i)).toBeInTheDocument();
+    expect(server.requests.find((r) => r.path === '/api/auth/login')?.body).toEqual({ username: 'Sam', password: 'sam-password' });
+    expect(server.requests.every((r) => r.authorization === null)).toBe(true);
     expect(localStorage.getItem('financeApp.apiKey')).toBeNull();
+  });
+
+  it('says so and stays on the form when the password is wrong', async () => {
+    const server = fakeServer({}, { signedInAs: null });
+    render(<App />);
+
+    await userEvent.type(await screen.findByLabelText('Username'), 'alex');
+    await userEvent.type(screen.getByLabelText('Password'), 'not-the-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+    expect(await screen.findByText(/incorrect username or password/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Password')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /spending/i })).not.toBeInTheDocument();
+    expect(server.session.user).toBeNull();
+  });
+
+  it('stays signed in across a reload: the new page asks the server who is signed in', async () => {
+    const server = fakeServer({}, { signedInAs: null });
+    const first = render(<App />);
+    await userEvent.type(await screen.findByLabelText('Username'), 'sam');
+    await userEvent.type(screen.getByLabelText('Password'), 'sam-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    await screen.findByRole('heading', { name: /debts/i });
+
+    first.unmount(); // closing the page: nothing in React state survives
+    render(<App />);
+
+    expect(await screen.findByText(/signed in as sam/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+    expect(server.requests.filter((r) => r.path === '/api/auth/login')).toHaveLength(1);
+  });
+
+  it('logs out, and a reload afterwards shows the login form again', async () => {
+    const server = fakeServer();
+    const first = render(<App />);
+    await screen.findByText(/signed in as alex/i);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument();
+    expect(server.session.user).toBeNull();
+    expect(server.requests.some((r) => r.method === 'POST' && r.path === '/api/auth/logout')).toBe(true);
+
+    first.unmount();
+    render(<App />);
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /spending/i })).not.toBeInTheDocument();
+  });
+
+  it('forgets which person was being viewed when someone logs out, so the next person starts on their own', async () => {
+    localStorage.setItem('financeApp.userId', 'u_sam');
+    fakeServer();
+    render(<App />);
+    await screen.findByText(/signed in as alex/i);
+    await userEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await screen.findByLabelText('Password');
+    expect(localStorage.getItem('financeApp.userId')).toBeNull();
+  });
+
+  it('returns to the login form with a message when the session ends mid-use', async () => {
+    fakeServer({ 'GET /api/config': reply(401, { error: 'Unauthorized' }) });
+    render(<App />);
+    expect(await screen.findByText(/session has ended/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Username')).toBeInTheDocument();
+  });
+
+  it('shows the login form with an explanation when the server cannot be reached', async () => {
+    fakeServer({ 'GET /api/auth/me': () => { throw new TypeError('network down'); } });
+    render(<App />);
+    expect(await screen.findByText(/couldn.t reach the server/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Password')).toBeInTheDocument();
+  });
+
+  it('removes an API key left in this browser by the old key screen', async () => {
+    localStorage.setItem('financeApp.apiKey', 'old-key');
+    fakeServer();
+    render(<App />);
+    await screen.findByText(/signed in as alex/i);
+    expect(localStorage.getItem('financeApp.apiKey')).toBeNull();
+  });
+});
+
+describe('household members', () => {
+  it('lets an admin add a member, who then appears in the list and in the Viewing menu', async () => {
+    const server = fakeServer({ 'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }] });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Members' }));
+
+    expect(await screen.findByText('sam')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /add a member/i }));
+    await userEvent.type(screen.getByLabelText('Display name'), 'Jamie');
+    await userEvent.type(screen.getByLabelText(/^username/i), 'Jamie');
+    await userEvent.type(screen.getByLabelText(/^password/i), 'Jamie-pass-123!');
+    server.routes['GET /api/users'] = [{ id: 'u_alex', displayName: 'Alex' }, { id: 'u_jamie', displayName: 'Jamie' }];
+    await userEvent.click(screen.getByRole('button', { name: /save member/i }));
+
+    expect(await screen.findByText('jamie')).toBeInTheDocument();
+    expect(server.requests.find((r) => r.method === 'POST' && r.path === '/api/members')?.body).toEqual({
+      username: 'Jamie', password: 'Jamie-pass-123!', displayName: 'Jamie', isAdmin: false,
+    });
+    expect(screen.queryByLabelText(/^password/i)).not.toBeInTheDocument(); // the form closed
+    expect(server.accounts.map((a) => a.username)).toContain('jamie');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+    expect(await screen.findByRole('option', { name: 'Jamie' })).toBeInTheDocument();
+  });
+
+  it('shows the server\'s reason when a member cannot be added', async () => {
+    fakeServer();
+    render(<App />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Members' }));
+    await userEvent.click(await screen.findByRole('button', { name: /add a member/i }));
+    await userEvent.type(screen.getByLabelText(/^username/i), 'sam');
+    await userEvent.type(screen.getByLabelText(/^password/i), 'Another-pass-123');
+    await userEvent.click(screen.getByRole('button', { name: /save member/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/already taken/i);
+    expect(screen.getByLabelText(/^password/i)).toBeInTheDocument(); // still open to fix
+  });
+
+  it('gives a member who is not an admin no Members page and no form for adding accounts', async () => {
+    const sam = { ...SAM };
+    const server = fakeServer({}, { signedInAs: sam });
+    localStorage.setItem('financeApp.tab', 'members');
+    render(<App />);
+
+    await screen.findByText(/signed in as sam/i);
+    expect(screen.queryByRole('tab', { name: 'Members' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /add a member/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^password/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Accounts', selected: true })).toBeInTheDocument();
+    expect(server.requests.some((r) => r.path === '/api/members')).toBe(false);
   });
 });
 
 describe('user selection', () => {
   it('loads the remembered user and switches when another is picked', async () => {
-    signedIn();
     localStorage.setItem('financeApp.userId', 'u_sam');
     const server = fakeServer({
       'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }, { id: 'u_sam', displayName: 'Sam' }],
@@ -55,7 +188,6 @@ describe('user selection', () => {
   });
 
   it('ignores a slow response for the previously selected user', async () => {
-    signedIn();
     const alexDebts = deferred<unknown>();
     fakeServer({
       'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }, { id: 'u_sam', displayName: 'Sam' }],
@@ -74,14 +206,12 @@ describe('user selection', () => {
   });
 
   it('explains how to create a user when there are none', async () => {
-    signedIn();
     fakeServer({ 'GET /api/users': [] });
     render(<App />);
     expect(await screen.findByText(/npm run user:create/)).toBeInTheDocument();
   });
 
   it('shows a banner when loading fails', async () => {
-    signedIn();
     fakeServer({ 'GET /api/users/u_alex/debts': reply(500, { error: 'Internal error' }) });
     render(<App />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Internal error');
@@ -90,7 +220,6 @@ describe('user selection', () => {
 
 describe('summary cards', () => {
   it('shows totals, minimum payments, cash and the next payment', async () => {
-    signedIn();
     fakeServer({
       'GET /api/users/u_alex/connections': [
         connection({ accounts: [account({ currentBalanceCents: 250000 }), account({ id: 's', currentBalanceCents: 100050 })] }),

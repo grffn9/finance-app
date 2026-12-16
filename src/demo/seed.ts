@@ -1,11 +1,15 @@
 import type { Db } from '../db.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
+import { hashPassword } from '../lib/password.js';
 import { buildDemoForm, buildDemoRows, DEMO_ID_PREFIX } from './build.js';
 
 export { DEMO_ID_PREFIX };
 
 /** prisma/demo.db (relative paths resolve against prisma/schema.prisma). Kept apart from dev.db, which holds real bank data. */
 export const DEMO_DATABASE_URL = 'file:./demo.db';
+
+/** The demo people log in as `alex` or `sam` with this password (Alex is the admin). Made-up data in a throwaway database. */
+export const DEMO_PASSWORD = 'demo-password';
 
 export interface SeedOptions {
   /** The day the bank data is dated back from. Defaults to now. */
@@ -62,6 +66,8 @@ export async function seedDemo(db: Db, opts: SeedOptions = {}): Promise<SeedSumm
   const today = opts.today ?? new Date();
   const rows = buildDemoRows(today);
   const form = opts.blankForm ? null : buildDemoForm(rows, today);
+  const passwordHash = await hashPassword(DEMO_PASSWORD);
+  rows.users = rows.users.map((u, i) => ({ ...u, username: u.id!.slice(DEMO_ID_PREFIX.length), passwordHash, isAdmin: i === 0 }));
   await db.$transaction(
     async (tx) => {
       await assertOnlyDemoData(tx);

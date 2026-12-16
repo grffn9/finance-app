@@ -4,36 +4,55 @@ import { SimulationPage } from '../simulation/SimulationPage';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import { KEYS, local } from '../storage';
 import { summarize } from '../summarize';
-import type { AppConfig, Connection, DebtsResponse, User } from '../types';
+import type { AppConfig, Connection, DebtsResponse, SessionUser, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
 import { DebtsList } from './DebtsList';
+import { MembersPage } from './MembersPage';
 import { SummaryCards } from './SummaryCards';
 
-type Tab = 'accounts' | 'simulation';
+type Tab = 'accounts' | 'spending' | 'simulation' | 'members';
 const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['accounts', 'Accounts'],
+  ['spending', 'Spending'],
   ['simulation', 'Simulation'],
+  ['members', 'Members'],
 ];
+/** Admins only: the server refuses everyone else too. */
+const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' || user.isAdmin);
+
+function savedTab(user: SessionUser): Tab {
+  const saved = local.get(KEYS.tab);
+  return tabsFor(user).some(([id]) => id === saved) ? (saved as Tab) : 'accounts';
+}
 
 interface Data {
   connections: Connection[];
   debts: DebtsResponse;
 }
 
-export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: () => void }) {
+interface DashboardProps {
+  api: Api;
+  /** Who is signed in. */
+  user: SessionUser;
+  onLogout: () => void;
+  /** The server no longer recognises this session; the app returns to the login form. */
+  onUnauthorized: () => void;
+}
+
+export function Dashboard({ api, user: me, onLogout, onUnauthorized }: DashboardProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [users, setUsers] = useState<User[] | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>(() => (local.get(KEYS.tab) === 'simulation' ? 'simulation' : 'accounts'));
+  const [tab, setTab] = useState<Tab>(() => savedTab(me));
 
   /** The user whose data should be on screen, readable from async callbacks without going stale. */
   const activeUser = useRef<string | null>(null);
   /** Bumped on every reload so only the newest response is applied. */
   const reloadGeneration = useRef(0);
 
-  /** A rejected key returns to the key screen; any other failure shows the banner. */
+  /** A session the server no longer accepts returns to the login form; any other failure shows the banner. */
   const handleError = useCallback(
     (err: unknown) => {
       if (err instanceof UnauthorizedError) onUnauthorized();
@@ -128,7 +147,7 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
         }
 
         const remembered = local.get(KEYS.userId);
-        selectUser(list.find((u) => u.id === remembered)?.id ?? list[0]?.id ?? null);
+        selectUser((list.find((u) => u.id === remembered) ?? list.find((u) => u.id === me.id) ?? list[0])?.id ?? null);
       } catch (err) {
         if (!discarded) handleError(err);
       }
@@ -136,8 +155,13 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
     return () => {
       discarded = true;
     };
-    // Runs once per API key. launchLink only changes when api does, so it's left out on purpose.
-  }, [api, handleError, selectUser]);
+    // Runs once per sign-in. launchLink only changes when api does, so it's left out on purpose.
+  }, [api, handleError, selectUser, me.id]);
+
+  /** After an admin adds someone, so they appear in the Viewing list. */
+  const refreshUsers = useCallback(() => {
+    api.getUsers().then(setUsers, handleError);
+  }, [api, handleError]);
 
   useEffect(() => {
     if (!userId) return;
@@ -186,7 +210,7 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
             )}
           </div>
           <div role="tablist" aria-label="Sections" className="tabs">
-            {TABS.map(([id, label]) => (
+            {tabsFor(me).map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={tab === id} className="tab" onClick={() => pickTab(id)}>
                 {label}
               </button>
@@ -214,6 +238,10 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
             >
               Connect a bank
             </button>
+            <span className="muted signed-in">Signed in as {me.displayName}</span>
+            <button type="button" onClick={onLogout}>
+              Log out
+            </button>
           </div>
         </div>
       </header>
@@ -229,6 +257,15 @@ export function Dashboard({ api, onUnauthorized }: { api: Api; onUnauthorized: (
         )}
 
         {tab === 'simulation' && <SimulationPage api={api} onError={handleError} />}
+
+        {tab === 'members' && me.isAdmin && <MembersPage api={api} onError={handleError} onChanged={refreshUsers} />}
+
+        {tab === 'spending' && (
+          <section aria-labelledby="spending-heading" className="card empty">
+            <h2 id="spending-heading">Spending</h2>
+            <p className="muted">Weekly and monthly category targets will show up here. They are not built yet.</p>
+          </section>
+        )}
 
         {tab === 'accounts' && users && users.length === 0 && (
           <div className="card empty">

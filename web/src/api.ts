@@ -1,5 +1,5 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
-import type { AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, User } from './types';
+import type { AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, Member, NewMember, SessionUser, User } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -13,10 +13,10 @@ export class ApiError extends Error {
   }
 }
 
-/** The API key was rejected; the UI should ask for it again. */
+/** The server doesn't know who is asking (no session, or it ended); the UI should show the login form. */
 export class UnauthorizedError extends ApiError {
-  constructor() {
-    super(401, 'That API key was not accepted.');
+  constructor(message = 'Please log in.') {
+    super(401, message);
     this.name = 'UnauthorizedError';
   }
 }
@@ -25,9 +25,13 @@ const enc = encodeURIComponent;
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
-export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => fetch(url, init)) {
+/**
+ * The browser stays signed in through an HTTP-only session cookie that it sends by itself, so
+ * `token` is only for callers that can't use cookies (it goes out as a bearer token).
+ */
+export function createApi(token: string | null = null, fetchImpl: FetchLike = (url, init) => fetch(url, init)) {
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let res: Response;
@@ -37,13 +41,16 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
       throw new ApiError(0, "Couldn't reach the server. Is it running?");
     }
 
-    if (res.status === 401) throw new UnauthorizedError();
     const text = await res.text();
     let data: unknown = null;
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
       // Non-JSON body (e.g. a proxy error page); fall through to the status text.
+    }
+    if (res.status === 401) {
+      const message = (data as { error?: unknown } | null)?.error;
+      throw typeof message === 'string' ? new UnauthorizedError(message) : new UnauthorizedError();
     }
     if (!res.ok) {
       const message = (data as { error?: unknown } | null)?.error;
@@ -53,6 +60,15 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
   }
 
   return {
+    /** 401 (an UnauthorizedError) for a wrong username or password. The session cookie arrives with the response. */
+    login: (username: string, password: string) =>
+      request<{ user: SessionUser; token: string; expiresAt: string }>('POST', '/api/auth/login', { username, password }),
+    /** The signed-in person; 401 when nobody is signed in. */
+    getSession: () => request<{ user: SessionUser | null }>('GET', '/api/auth/me'),
+    logout: () => request<null>('POST', '/api/auth/logout'),
+    /** Admins only (403 otherwise). */
+    getMembers: () => request<Member[]>('GET', '/api/members'),
+    createMember: (member: NewMember) => request<Member>('POST', '/api/members', member),
     getConfig: () => request<AppConfig>('GET', '/api/config'),
     getUsers: () => request<User[]>('GET', '/api/users'),
     getConnections: (userId: string) => request<Connection[]>('GET', `/api/users/${enc(userId)}/connections`),
