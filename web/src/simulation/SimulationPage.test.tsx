@@ -1,5 +1,5 @@
 import { render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import baseUserEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { CREDIT_RULES } from '../../../src/simulation/credit';
 import { App } from '../App';
@@ -7,6 +7,9 @@ import { fakeServer, reply } from '../test/fakeServer';
 import { renderApp } from '../test/renderApp';
 import { blankForm, card, derivedHousehold, runView, simulationView } from '../test/simulationFixtures';
 import type { SimulationForm, SimulationResults } from './types';
+
+// No per-keystroke timer wait: the form has hundreds of keystrokes to type across these tests.
+const userEvent = baseUserEvent.setup({ delay: null });
 
 const accepted = { runId: 'run_1', status: 'running' };
 

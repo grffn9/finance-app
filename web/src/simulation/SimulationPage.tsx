@@ -119,6 +119,10 @@ export function SimulationPage({
       if (!f) return f;
       const next = structuredClone(f);
       change(next);
+      // Keep the identity of every top-level slice the change left alone, so memoized sections skip re-rendering.
+      for (const key of Object.keys(next) as (keyof SimulationForm)[]) {
+        if (JSON.stringify(next[key]) === JSON.stringify(f[key])) Object.assign(next, { [key]: f[key] });
+      }
       return next;
     });
   }, []);

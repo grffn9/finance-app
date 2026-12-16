@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { summarizeStrategies } from '../../../src/simulation/strategies';
 import { formatCents } from '../format';
 import { BoolField, ChoiceField, fallback, Group, ListEditor, Subgroup, TextField } from './controls';
@@ -102,7 +102,7 @@ function SectionHead({ id, title, children }: { id: string; title: string; child
 
 // ─── Income ───────────────────────────────────────────────────────────────────
 
-export function IncomeSection({ view, form, update }: SectionProps) {
+function IncomeSectionImpl({ view, form, update }: SectionProps) {
   const { derived, defaults } = view;
   const streams = derived.incomeStreams;
   const ownerOf = (key: string, owner: string) => form.incomeAssignments[key] ?? owner;
@@ -338,7 +338,7 @@ function EarnerFields({
 
 // ─── Spending ─────────────────────────────────────────────────────────────────
 
-export function SpendingSection({ view, form, update }: SectionProps) {
+function SpendingSectionImpl({ view, form, update }: SectionProps) {
   const { derived, defaults } = view;
   const ds = derived.spending;
   const s = form.spending;
@@ -424,7 +424,7 @@ export function SpendingSection({ view, form, update }: SectionProps) {
 
 // ─── Debts ────────────────────────────────────────────────────────────────────
 
-export function DebtsSection({ view, form, update }: SectionProps) {
+function DebtsSectionImpl({ view, form, update }: SectionProps) {
   const { derived } = view;
   return (
     <section className="section" aria-labelledby="sim-debts">
@@ -559,7 +559,7 @@ function DebtFields({ debt: d, form: f, view, set }: { debt: DerivedDebt; form: 
 
 // ─── Savings and retirement ───────────────────────────────────────────────────
 
-export function AssetsSection({ view, form, update }: SectionProps) {
+function AssetsSectionImpl({ view, form, update }: SectionProps) {
   const { derived, defaults } = view;
   const da = derived.assets;
   const a = form.assets;
@@ -603,7 +603,7 @@ export function AssetsSection({ view, form, update }: SectionProps) {
 
 // ─── Taxes ────────────────────────────────────────────────────────────────────
 
-export function TaxesSection({ view, form, update }: SectionProps) {
+function TaxesSectionImpl({ view, form, update }: SectionProps) {
   const d = view.defaults.taxes;
   const t = form.taxes;
   const field = <K extends keyof SimulationForm['taxes']>(key: K) => ({
@@ -658,7 +658,7 @@ export function TaxesSection({ view, form, update }: SectionProps) {
 
 // ─── Credit ───────────────────────────────────────────────────────────────────
 
-export function CreditSection({ view, form, update }: SectionProps) {
+function CreditSectionImpl({ view, form, update }: SectionProps) {
   const { derived } = view;
   const c = form.credit;
   const field = <K extends keyof SimulationForm['credit']>(key: K) => ({
@@ -775,7 +775,7 @@ export function CreditSection({ view, form, update }: SectionProps) {
 
 // ─── Market and simulation settings ───────────────────────────────────────────
 
-export function SettingsSection({ view, form, update }: SectionProps) {
+function SettingsSectionImpl({ view, form, update }: SectionProps) {
   const d = view.defaults.simulation;
   const m = form.simulation;
   const field = <K extends Exclude<keyof SimulationForm['simulation'], 'goalWeights'>>(key: K, label: string, kind: 'percent' | 'signedPercent' | 'rate' | 'int', range?: { min: number; max: number }) => (
@@ -839,7 +839,7 @@ export function SettingsSection({ view, form, update }: SectionProps) {
 
 // ─── Strategies ───────────────────────────────────────────────────────────────
 
-export function StrategiesSection({ view, form, update }: SectionProps) {
+function StrategiesSectionImpl({ view, form, update }: SectionProps) {
   const d = view.defaults.strategies;
   const g = form.strategies;
   const field = <K extends keyof SimulationForm['strategies']>(key: K) => ({
@@ -943,3 +943,12 @@ export function StrategiesSection({ view, form, update }: SectionProps) {
     </section>
   );
 }
+
+export const IncomeSection = memo(IncomeSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.incomeAssignments === b.form.incomeAssignments && a.form.earners === b.form.earners);
+export const SpendingSection = memo(SpendingSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.spending === b.form.spending);
+export const DebtsSection = memo(DebtsSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.debts === b.form.debts);
+export const AssetsSection = memo(AssetsSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.assets === b.form.assets);
+export const TaxesSection = memo(TaxesSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.taxes === b.form.taxes);
+export const CreditSection = memo(CreditSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.credit === b.form.credit);
+export const SettingsSection = memo(SettingsSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.simulation === b.form.simulation);
+export const StrategiesSection = memo(StrategiesSectionImpl, (a, b) => a.view === b.view && a.update === b.update && a.form.strategies === b.form.strategies);
