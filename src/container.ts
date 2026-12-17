@@ -3,6 +3,7 @@ import { createDb, type Db } from './db.js';
 import { TokenCipher } from './lib/crypto.js';
 import { createProviders, type Providers } from './providers/registry.js';
 import { AuthService } from './services/authService.js';
+import { CategorizationService } from './services/categorizationService.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtService } from './services/debtService.js';
 import { PayoffService } from './services/payoffService.js';
@@ -21,6 +22,7 @@ export interface AppServices {
   records: RecordsService;
   profile: ProfileService;
   spending: SpendingService;
+  categorization: CategorizationService;
   payoff: PayoffService;
   simulation: SimulationService;
   auth: AuthService;
@@ -40,15 +42,17 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
   const debts = new DebtService(db);
   const profile = new ProfileService(db);
   const spending = new SpendingService(db, debts);
+  const records = new RecordsService(db);
   return {
     db,
     providers,
     sync,
     connections: new ConnectionService(db, providers, cipher, sync),
     debts,
-    records: new RecordsService(db),
+    records,
     profile,
     spending,
+    categorization: new CategorizationService(db, records),
     payoff: new PayoffService(db, debts, spending),
     auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),

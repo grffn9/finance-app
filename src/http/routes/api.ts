@@ -4,6 +4,7 @@ import type { Env } from '../../config/env.js';
 import { plaidEnabled } from '../../config/env.js';
 import type { AppServices } from '../../container.js';
 import { publicUserSelect } from '../../services/authService.js';
+import { categorizationSchema, ruleCreateSchema, ruleUpdateSchema } from '../../services/categorizationService.js';
 import { HttpError } from '../../services/connectionService.js';
 import { manualAssetCreateSchema, manualAssetUpdateSchema, profileUpdateSchema } from '../../services/profileService.js';
 import { isoCalendarDay, manualTransactionCreateSchema, targetCreateSchema, targetUpdateSchema } from '../../services/spendingService.js';
@@ -260,6 +261,17 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     return reply.status(201).send(created);
   });
 
+  /**
+   * Files a transaction (synced or manual) under one category (`categoryTargetId`, or null to clear),
+   * or splits it across several (`splits`: lines of { categoryTargetId, amountCents } adding up to its
+   * amount). Owners only, into their own active targets. Transfers and debt payments are refused.
+   */
+  app.put('/api/transactions/:transactionId/categorization', async (req) => {
+    const { transactionId } = z.object({ transactionId: id }).parse(req.params);
+    const { userId, ...body } = userBody.and(categorizationSchema).parse(req.body ?? {});
+    return s.categorization.categorize(viewerOf(req), transactionId, body, userId);
+  });
+
   app.delete('/api/transactions/:transactionId', async (req, reply) => {
     const { transactionId } = z.object({ transactionId: id }).parse(req.params);
     const { userId } = userBody.parse(req.query);
@@ -344,6 +356,35 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
       s.spending.updateTarget(viewerOf(req), targetIdOf(req), { isArchived }, userBody.parse(req.body ?? {}).userId),
     );
   }
+
+  // ─── Categorization rules (strictly private to their owner) ────────────────
+
+  /**
+   * The signed-in member's merchant/description rules. Sync files each new purchase whose merchant
+   * name or description contains a rule's text under that rule's category. APP_API_KEY may name a user.
+   */
+  app.get('/api/categorization-rules', async (req) => {
+    const { userId } = userBody.parse(req.query);
+    return s.categorization.listRules(viewerOf(req), userId);
+  });
+
+  app.post('/api/categorization-rules', async (req, reply) => {
+    const { userId, ...body } = userBody.merge(ruleCreateSchema).parse(req.body ?? {});
+    return reply.status(201).send(await s.categorization.createRule(actingUserId(req, userId), body));
+  });
+
+  const ruleIdOf = (req: FastifyRequest) => z.object({ ruleId: id }).parse(req.params).ruleId;
+
+  app.patch('/api/categorization-rules/:ruleId', async (req) => {
+    const { userId, ...changes } = userBody.merge(ruleUpdateSchema).parse(req.body ?? {});
+    return s.categorization.updateRule(viewerOf(req), ruleIdOf(req), changes, userId);
+  });
+
+  app.delete('/api/categorization-rules/:ruleId', async (req, reply) => {
+    const { userId } = userBody.parse(req.query);
+    await s.categorization.deleteRule(viewerOf(req), ruleIdOf(req), userId);
+    return reply.status(204).send();
+  });
 
   app.get('/api/spending/summary', async (req) =>
     s.spending.getSummary(viewerOf(req), z.object({ scope, asOf: date.optional(), userId: id.optional() }).parse(req.query)),

@@ -1,6 +1,8 @@
 import type { Db } from '../db.js';
+import { type CategorySource, type SpendingExclusion, spendingExclusion } from '../domain/categorization.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
 import { canModify, canRead, type Scope, type Viewer, visibleConnections, visibleTransactions } from '../domain/ownership.js';
+import { debtPaymentMatches } from './categorizationService.js';
 import { HttpError } from './connectionService.js';
 
 export type RecordKind = 'connection' | 'account' | 'transaction';
@@ -47,6 +49,15 @@ export interface ConnectionView {
   accounts: AccountView[];
 }
 
+/** One line of a purchase split across categories. */
+export interface TransactionSplitView {
+  /** Null (with the name) when the viewer may not read that target, like `categoryTargetId` below. */
+  categoryTargetId: string | null;
+  categoryTargetName: string | null;
+  /** Same sign as the transaction's amount; the lines add up to it. */
+  amountCents: number;
+}
+
 export interface TransactionView {
   id: string;
   userId: string;
@@ -66,6 +77,12 @@ export interface TransactionView {
    */
   categoryTargetId: string | null;
   categoryTargetName: string | null;
+  /** Two or more lines when the purchase is split across categories (then `categoryTargetId` is null); else empty. */
+  splits: TransactionSplitView[];
+  /** "user" (set by hand), "rule" (a saved rule filed it during sync) or null (never categorized). */
+  categorySource: CategorySource | null;
+  /** Transfers and debt payments never count toward a category. */
+  spendingExclusion: SpendingExclusion;
   pending: boolean;
   /** Shared on its own. */
   isShared: boolean;
@@ -281,16 +298,26 @@ export class RecordsService {
         category: true,
         categoryTargetId: true,
         categoryTarget: { select: { name: true, userId: true, isShared: true } },
+        categorySource: true,
+        splits: {
+          select: { categoryTargetId: true, amountCents: true, categoryTarget: { select: { name: true, userId: true, isShared: true } } },
+          orderBy: { position: 'asc' },
+        },
         pending: true,
         isShared: true,
         account: { select: { name: true, userId: true, isShared: true, connection: { select: { userId: true, isShared: true } } } },
       },
     });
-    return rows.map(({ account, categoryTarget, ...t }) => {
-      const ownerId = (t.userId ?? account?.userId ?? account?.connection.userId)!;
+    const ownerOf = (t: (typeof rows)[number]) => (t.userId ?? t.account?.userId ?? t.account?.connection.userId)!;
+    // Debt payments are recognized by each owner's own rules, private debts included (only the verdict is shown).
+    const matches = await debtPaymentMatches(this.db, [...new Set(rows.map(ownerOf))]);
+    const canSee = (target: { userId: string; isShared: boolean } | null) => (target ? canRead(viewer, target.userId, target.isShared) : false);
+    return rows.map((row) => {
+      const { account, categoryTarget, splits, ...t } = row;
+      const ownerId = ownerOf(row);
       const accountShared = account ? account.isShared || account.connection.isShared : false;
       const showAccount = account ? canRead(viewer, ownerId, accountShared) : false;
-      const showTarget = categoryTarget ? canRead(viewer, categoryTarget.userId, categoryTarget.isShared) : false;
+      const showTarget = canSee(categoryTarget);
       return {
         ...t,
         userId: ownerId,
@@ -298,6 +325,12 @@ export class RecordsService {
         accountName: showAccount && account ? account.name : null,
         categoryTargetId: showTarget ? t.categoryTargetId : null,
         categoryTargetName: showTarget && categoryTarget ? categoryTarget.name : null,
+        splits: splits.map((sp) => {
+          const show = canSee(sp.categoryTarget);
+          return { categoryTargetId: show ? sp.categoryTargetId : null, categoryTargetName: show ? sp.categoryTarget.name : null, amountCents: sp.amountCents };
+        }),
+        categorySource: t.categorySource as CategorySource | null,
+        spendingExclusion: spendingExclusion(t, matches.get(ownerId)),
         accountShared,
         isManual: t.accountId === null,
       };

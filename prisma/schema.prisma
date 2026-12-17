@@ -25,23 +25,24 @@ datasource db {
 }
 
 model User {
-  id           String        @id @default(cuid())
-  displayName  String
-  createdAt    DateTime      @default(now())
+  id                  String               @id @default(cuid())
+  displayName         String
+  createdAt           DateTime             @default(now())
   /// Login name, stored lowercase. Null for people added without a login (`npm run user:create -- "Alex"`).
-  username     String?       @unique
+  username            String?              @unique
   /// scrypt hash from src/lib/password.ts. Null when the person has no login.
-  passwordHash String?
+  passwordHash        String?
   /// Admins can add members.
-  isAdmin      Boolean       @default(false)
-  connections          Connection[]
-  accounts             Account[]
-  transactions         Transaction[]
-  sessions             Session[]
-  financialProfile     FinancialProfile?
-  manualAssetAccounts  ManualAssetAccount[]
-  categoryTargets      CategoryTarget[]
-  payoffPlan           PayoffPlan?
+  isAdmin             Boolean              @default(false)
+  connections         Connection[]
+  accounts            Account[]
+  transactions        Transaction[]
+  sessions            Session[]
+  financialProfile    FinancialProfile?
+  manualAssetAccounts ManualAssetAccount[]
+  categoryTargets     CategoryTarget[]
+  payoffPlan          PayoffPlan?
+  categorizationRules CategorizationRule[]
 }
 
 /// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
@@ -135,16 +136,28 @@ model BalanceSnapshot {
   @@index([accountId, capturedAt])
 }
 
+/// A purchase, deposit or payment. Synced ones come from a bank (`accountId` set, `externalId` is the
+/// provider's id); manual purchases are logged by hand (`accountId` null, `externalId` "manual:<uuid>").
+/// Both are listed together on Spending.
+///
+/// Category allocation, in integer cents like everything else:
+///   * single: `categoryTargetId` names one of the owner's category targets and the whole amount counts there;
+///   * split: one TransactionSplit row per category, whose amounts add up to `amountCents` exactly
+///     (`categoryTargetId` is then null);
+///   * neither, and never categorized by hand: it counts toward the owner's target whose name equals `category`, if any.
+/// `categorySource` says who decided: "user" (assigned or split by hand, including clearing it), "rule"
+/// (a CategorizationRule during sync), or null (never categorized, so rules may still apply).
+/// Transfers and debt payments never count toward a category (src/domain/categorization.ts).
 model Transaction {
-  id               String          @id @default(cuid())
+  id               String              @id @default(cuid())
   accountId        String?
-  account          Account?        @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account          Account?            @relation(fields: [accountId], references: [id], onDelete: Cascade)
   /// Owner; always the account's user (or creator for manual transactions). Null only on rows from before ownership columns existed.
   userId           String?
-  user             User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user             User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
   externalId       String
   amountCents      Int
-  currency         String          @default("USD")
+  currency         String              @default("USD")
   date             String // YYYY-MM-DD
   description      String
   merchantName     String?
@@ -152,17 +165,64 @@ model Transaction {
   /// Detailed personal-finance category (INCOME_WAGES, FOOD_AND_DRINK_GROCERIES, ...).
   categoryDetailed String?
   categoryTargetId String?
-  categoryTarget   CategoryTarget? @relation(fields: [categoryTargetId], references: [id], onDelete: SetNull)
-  pending          Boolean         @default(false)
+  categoryTarget   CategoryTarget?     @relation(fields: [categoryTargetId], references: [id], onDelete: SetNull)
+  /// user | rule; null = never categorized.
+  categorySource   String?
+  /// The rule that categorized this transaction during sync (categorySource "rule").
+  categoryRuleId   String?
+  categoryRule     CategorizationRule? @relation(fields: [categoryRuleId], references: [id], onDelete: SetNull)
+  splits           TransactionSplit[]
+  pending          Boolean             @default(false)
   /// Shared with the household on its own, even when its account is private.
-  isShared         Boolean         @default(false)
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
+  isShared         Boolean             @default(false)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
 
   @@unique([accountId, externalId])
   @@index([accountId, date])
   @@index([userId, date])
   @@index([categoryTargetId, date])
+}
+
+/// One line of a purchase split across categories: `amountCents` of the transaction counts toward
+/// `categoryTargetId` (one of the transaction owner's targets). A split has two or more lines, and they
+/// add up to the transaction's `amountCents` exactly, with the same sign. Replaced as a whole on every save.
+model TransactionSplit {
+  id               String         @id @default(cuid())
+  transactionId    String
+  transaction      Transaction    @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  categoryTargetId String
+  categoryTarget   CategoryTarget @relation(fields: [categoryTargetId], references: [id], onDelete: Cascade)
+  amountCents      Int
+  /// Order the lines were entered in (0-based).
+  position         Int
+
+  @@index([transactionId])
+  @@index([categoryTargetId])
+}
+
+/// A member's deterministic auto-categorization rule: synced transactions whose merchant name and/or
+/// description contain `pattern` (case-insensitive) are filed under `categoryTargetId` when they arrive,
+/// unless they were already categorized. No AI: plain text matching, longest pattern wins, then the
+/// oldest rule. Owned by and private to its user; never shared.
+model CategorizationRule {
+  id               String         @id @default(cuid())
+  userId           String
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// any | merchant | description: where to look for `pattern`.
+  field            String         @default("any")
+  /// The text to look for, as the user typed it (trimmed).
+  pattern          String
+  /// `pattern` trimmed and lower-cased: what matching uses, and unique per user and field.
+  patternKey       String
+  categoryTargetId String
+  categoryTarget   CategoryTarget @relation(fields: [categoryTargetId], references: [id], onDelete: Cascade)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  transactions     Transaction[]
+
+  @@unique([userId, field, patternKey])
+  @@index([userId])
 }
 
 /// Debt terms as reported by the provider (Plaid Liabilities). Overwritten on every sync.
@@ -272,25 +332,27 @@ model ManualAssetAccount {
 
 /// Weekly or monthly spending target for a category, owned by a user and private by default.
 model CategoryTarget {
-  id            String        @id @default(cuid())
+  id            String               @id @default(cuid())
   userId        String
-  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user          User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   name          String
   /// weekly | monthly
   cadence       String
   /// Target spending limit in integer minor units (cents).
   amountCents   Int
-  isArchived    Boolean       @default(false)
+  isArchived    Boolean              @default(false)
   archivedAt    DateTime?
   /// Trimmed, lower-cased name while the target is active; null once archived. The unique index
   /// below makes the database refuse two active targets with the same name for one user, even
   /// when two requests race (NULLs never collide, so archived targets may repeat a name).
   activeNameKey String?
   /// Shared with the household: visible in household spending views and totals.
-  isShared      Boolean       @default(false)
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  isShared      Boolean              @default(false)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
   transactions  Transaction[]
+  splits        TransactionSplit[]
+  rules         CategorizationRule[]
 
   @@unique([userId, activeNameKey])
   @@index([userId, isArchived])

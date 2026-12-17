@@ -40,7 +40,8 @@ export function target(t: Partial<CategoryTarget> & Pick<CategoryTarget, 'id' | 
 export function purchase(id: string, date: string, amountCents: number, t: CategoryTarget): Transaction {
   return {
     id, userId: ALEX.id, accountId: null, accountName: null, amountCents, currency: 'USD', date, description: id, merchantName: null, category: null,
-    categoryTargetId: t.id, categoryTargetName: t.name, pending: false, isShared: false, accountShared: false, isManual: true,
+    categoryTargetId: t.id, categoryTargetName: t.name, splits: [], categorySource: 'user', spendingExclusion: null,
+    pending: false, isShared: false, accountShared: false, isManual: true,
   };
 }
 

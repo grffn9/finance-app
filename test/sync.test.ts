@@ -209,6 +209,65 @@ describe('SyncService', () => {
     const { conn, sync } = await setup(p);
     expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 1, removed: 0 });
   });
+
+  it("files new purchases by the owner's saved rules, never transfers, debt payments or ones already categorized", async () => {
+    const p = new FakeProvider();
+    const named = (id: string, description: string, over: Partial<NormalizedTransaction> = {}) => ({ ...txn(id, '2026-10-01'), description, ...over });
+    p.script = [
+      delta(
+        [
+          named('tj', 'TRADER JOES #123'),
+          named('tj-pharm', 'TRADER JOES PHARMACY'),
+          named('costco', 'POS 4411', { merchantName: 'Costco' }),
+          named('xfer', 'TRANSFER TO TRADER JOES SAVINGS', { category: 'TRANSFER_OUT' }),
+          named('pay', 'TRADER JOES CARD PAYMENT', { category: 'LOAN_PAYMENTS' }),
+          named('other', 'SHELL OIL'),
+        ],
+        [],
+        'c1',
+      ),
+      // Modified: amounts change, and a later rule exists; categories already set stay.
+      delta([named('tj', 'TRADER JOES #123', { amountCents: 1200 }), named('other', 'SHELL OIL', { amountCents: 900 })], [], 'c2'),
+    ];
+    const { user, conn, sync } = await setup(p);
+    const other = await db.user.create({ data: { displayName: 'Someone else' } });
+    const target = (userId: string, name: string, isArchived = false) =>
+      db.categoryTarget.create({ data: { userId, name, cadence: 'monthly', amountCents: 10_000, isArchived, activeNameKey: isArchived ? null : name.toLowerCase() } });
+    const groceries = await target(user.id, 'Groceries');
+    const pharmacy = await target(user.id, 'Pharmacy');
+    const bulk = await target(user.id, 'Bulk');
+    const archived = await target(user.id, 'Old gas', true);
+    const theirs = await target(other.id, 'Theirs');
+    const rule = (userId: string, pattern: string, categoryTargetId: string, field = 'any') =>
+      db.categorizationRule.create({ data: { userId, pattern, patternKey: pattern.toLowerCase(), categoryTargetId, field } });
+    const tjRule = await rule(user.id, 'Trader Joes', groceries.id);
+    const pharmRule = await rule(user.id, 'trader joes pharmacy', pharmacy.id);
+    await rule(user.id, 'costco', bulk.id, 'merchant');
+    await rule(user.id, 'shell', archived.id);
+    await rule(other.id, 'shell', theirs.id); // another member's rule never files this user's purchases
+
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 6, categorized: 3 });
+    const byId = async () =>
+      Object.fromEntries(
+        (await db.transaction.findMany({ where: { account: { connectionId: conn.id } } })).map((t) => [t.externalId, [t.categoryTargetId, t.categorySource, t.categoryRuleId]]),
+      );
+    expect(await byId()).toEqual({
+      tj: [groceries.id, 'rule', tjRule.id],
+      'tj-pharm': [pharmacy.id, 'rule', pharmRule.id], // the longer, more specific text wins
+      costco: [bulk.id, 'rule', expect.any(String)],
+      xfer: [null, null, null],
+      pay: [null, null, null],
+      other: [null, null, null],
+    });
+
+    // The user re-files the Trader Joe's purchase by hand; a new rule would now match SHELL.
+    await db.transaction.updateMany({ where: { externalId: 'tj' }, data: { categoryTargetId: bulk.id, categorySource: 'user', categoryRuleId: null } });
+    const shellRule = await rule(user.id, 'SHELL OIL', bulk.id);
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, categorized: 1 });
+    const after = await byId();
+    expect(after.tj).toEqual([bulk.id, 'user', null]);
+    expect(after.other).toEqual([bulk.id, 'rule', shellRule.id]);
+  });
 });
 
 describe('DebtService', () => {

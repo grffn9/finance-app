@@ -1,10 +1,11 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
+import { suggestRulePattern } from '../../../src/domain/categorization';
 import { isIsoCalendarDay, isoDayToUtcDate, localIsoDay } from '../../../src/domain/spending';
 import type { Api } from '../api';
 import { formatCents } from '../format';
 import {
-  type CategoryTargetChanges, type CategoryTargetSummary, MAX_STORED_CENTS, type ProfileData, type Scope, type SessionUser,
-  type SpendingSummaryResponse, type TargetCadence, type Transaction,
+  type CategorizationInput, type CategorizationRule, type CategorizationRuleInput, type CategoryTargetChanges, type CategoryTargetSummary,
+  MAX_STORED_CENTS, type ProfileData, type RuleField, type Scope, type SessionUser, type SpendingSummaryResponse, type TargetCadence, type Transaction,
 } from '../types';
 import { centsToInput, parseDollarsInput } from './profileForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
@@ -22,6 +23,38 @@ const fmtDay = (iso: string) => isoDayToUtcDate(iso).toLocaleDateString('en-US',
 const formatRange = (start: string, end: string) => `${fmtDay(start)} – ${fmtDay(end)}`;
 const cadenceLabel = (c: TargetCadence) => (c === 'weekly' ? 'Weekly' : 'Monthly');
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const RULE_FIELD_LABELS: Record<RuleField, string> = { any: 'merchant or description', merchant: 'merchant name', description: 'description' };
+
+/** What a transaction row shows in its Category column. */
+function CategoryCell({ tx }: { tx: Transaction }) {
+  if (tx.spendingExclusion === 'transfer') {
+    return (
+      <span className="pill" title="Money moved between accounts; never counted toward a category">Transfer · not spending</span>
+    );
+  }
+  if (tx.spendingExclusion === 'debtPayment') {
+    return (
+      <span className="pill" title="A payment on a debt; never counted toward a category">Debt payment · not spending</span>
+    );
+  }
+  if (tx.splits.length > 0) {
+    return (
+      <span className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+        {tx.splits.map((line, i) => (
+          <span key={i} className="pill">{line.categoryTargetName ?? 'Private category'} {formatCents(line.amountCents)}</span>
+        ))}
+      </span>
+    );
+  }
+  const category = tx.categoryTargetName ?? tx.category;
+  if (!category) return <span className="muted">—</span>;
+  return (
+    <span>
+      <span className="pill">{category}</span>
+      {tx.categorySource === 'rule' && <span className="muted small"> · by rule</span>}
+    </span>
+  );
+}
 
 function Stats({ rows }: { rows: ReadonlyArray<readonly [string, number]> }) {
   return (
@@ -105,6 +138,8 @@ interface LoadedSpending {
   day: string;
   summary: SpendingSummaryResponse;
   transactions: Transaction[];
+  /** The signed-in member's own categorization rules. */
+  rules: CategorizationRule[];
 }
 
 export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: SpendingPageProps) {
@@ -116,6 +151,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
   const latestLoad = useRef(0);
   const [targetModal, setTargetModal] = useState<{ target: CategoryTargetSummary | null } | null>(null);
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
+  const [categorizing, setCategorizing] = useState<Transaction | null>(null);
   const [archiving, setArchiving] = useState<CategoryTargetSummary | null>(null);
   const [busyArchive, setBusyArchive] = useState(false);
 
@@ -133,8 +169,8 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
     const day = localIsoDay();
     recordDay(day);
     try {
-      const [summary, transactions] = await Promise.all([api.getSpendingSummary(scope, day), api.getTransactions(scope)]);
-      if (seq === latestLoad.current) setLoaded({ scope, day, summary, transactions });
+      const [summary, transactions, rules] = await Promise.all([api.getSpendingSummary(scope, day), api.getTransactions(scope), api.getCategorizationRules()]);
+      if (seq === latestLoad.current) setLoaded({ scope, day, summary, transactions, rules });
     } catch (err) {
       if (seq !== latestLoad.current) return;
       setLoaded(null);
@@ -161,6 +197,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
   const current = loaded !== null && loaded.scope === scope && loaded.day === today ? loaded : null;
   const summary = current?.summary ?? null;
   const transactions = current?.transactions ?? [];
+  const rules = current?.rules ?? [];
   const loading = current === null && loadError === null;
   const capacity = summary?.capacity ?? null;
   const activeTargets = summary?.targets ?? [];
@@ -186,6 +223,58 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
 
   return (
     <div className="spending-page">
+      {/*
+        Dialogs come first in the DOM (they are fixed overlays, so this doesn't move them on screen):
+        while one is open, its labelled fields and buttons are the first on the page, ahead of row
+        controls such as a purchase's share switch, whose label repeats the purchase's description.
+        The archive confirmation stays last, after the cards' own Archive buttons.
+      */}
+      {targetModal && (
+        <TargetModal
+          initial={targetModal.target}
+          onCancel={() => setTargetModal(null)}
+          onSubmit={async (values) => {
+            const editing = targetModal.target;
+            if (editing === null) await api.createCategoryTarget(values);
+            else {
+              // Preserve changes made elsewhere while the dialog was open.
+              const changes = changedTargetFields(editing, values);
+              if (Object.keys(changes).length > 0) await api.updateCategoryTarget(editing.id, changes);
+            }
+            setTargetModal(null);
+            await reload();
+          }}
+        />
+      )}
+
+      {purchaseModalOpen && (
+        <LogPurchaseModal
+          targets={ownActiveTargets}
+          onCancel={() => setPurchaseModalOpen(false)}
+          onSubmit={async (values) => {
+            await api.createManualTransaction(values);
+            setPurchaseModalOpen(false);
+            await reload();
+          }}
+        />
+      )}
+
+      {categorizing && (
+        <CategorizeModal
+          tx={categorizing}
+          targets={ownActiveTargets}
+          onCancel={() => setCategorizing(null)}
+          onSubmit={async ({ categorization, rule }) => {
+            // The rule first: if it is refused (say, a duplicate), nothing has changed yet.
+            if (rule) await api.createCategorizationRule(rule);
+            await api.categorizeTransaction(categorizing.id, categorization);
+            setCategorizing(null);
+            await reload();
+          }}
+        />
+      )}
+
+
       <section className="card">
         <div className="section-title-row">
           <div>
@@ -247,7 +336,9 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           <div className="section-title-row">
             <div>
               <h3 id="purchases-heading">Recent purchases</h3>
-              <p className="muted small">Synced bank transactions and manual purchases in the current {scope} view.</p>
+              <p className="muted small">
+                Synced bank transactions and manual purchases in the current {scope} view. Use Categorize to file one under a category or split it across several.
+              </p>
             </div>
             {logPurchaseButton}
           </div>
@@ -267,12 +358,11 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                 <tbody>
                   {transactions.map((tx) => {
                     const mine = tx.userId === me.id;
-                    const category = tx.categoryTargetName ?? tx.category;
                     return (
                       <tr key={tx.id}>
                         <td>{tx.date}</td>
                         <td>{tx.description}</td>
-                        <td>{category ? <span className="pill">{category}</span> : <span className="muted">—</span>}</td>
+                        <td><CategoryCell tx={tx} /></td>
                         <td className="muted small">{tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}</td>
                         <td className="num">{formatCents(tx.amountCents)}</td>
                         <td>
@@ -287,6 +377,9 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                             ) : (
                               <span className="pill">Shared</span>
                             )}
+                            {mine && tx.spendingExclusion === null && (
+                              <button type="button" className="compact" onClick={() => setCategorizing(tx)}>Categorize</button>
+                            )}
                             {mine && tx.isManual && (
                               <button type="button" className="compact danger" onClick={() => void change(() => api.deleteManualTransaction(tx.id))}>
                                 Delete
@@ -300,6 +393,32 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                 </tbody>
               </table>
             </div>
+          )}
+        </section>
+
+        {/* Before the targets in the DOM too (ordered last via CSS), for the same reason as the purchases. */}
+        <section className="card spending-rules-section" aria-labelledby="rules-heading">
+          <h3 id="rules-heading">Categorization rules</h3>
+          {rules.length === 0 ? (
+            <p className="muted small" style={{ margin: 0 }}>
+              No rules yet. Categorize a synced purchase and turn on “Rule for future purchases” to file matching purchases automatically when they sync.
+            </p>
+          ) : (
+            <>
+              <p className="muted small">Synced purchases are filed by these rules when they arrive (the longest matching text wins). Only you see your rules.</p>
+              <ul className="rule-list">
+                {rules.map((r) => (
+                  <li key={r.id} className="row" style={{ justifyContent: 'space-between' }}>
+                    <span>
+                      {RULE_FIELD_LABELS[r.field]} contains <strong>“{r.pattern}”</strong> → <span className="pill">{r.categoryTargetName}</span>
+                    </span>
+                    <button type="button" className="compact danger" onClick={() => void change(() => api.deleteCategorizationRule(r.id))}>
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </section>
 
@@ -410,36 +529,6 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           )}
         </section>
       </div>
-
-      {targetModal && (
-        <TargetModal
-          initial={targetModal.target}
-          onCancel={() => setTargetModal(null)}
-          onSubmit={async (values) => {
-            const editing = targetModal.target;
-            if (editing === null) await api.createCategoryTarget(values);
-            else {
-              // Preserve changes made elsewhere while the dialog was open.
-              const changes = changedTargetFields(editing, values);
-              if (Object.keys(changes).length > 0) await api.updateCategoryTarget(editing.id, changes);
-            }
-            setTargetModal(null);
-            await reload();
-          }}
-        />
-      )}
-
-      {purchaseModalOpen && (
-        <LogPurchaseModal
-          targets={ownActiveTargets}
-          onCancel={() => setPurchaseModalOpen(false)}
-          onSubmit={async (values) => {
-            await api.createManualTransaction(values);
-            setPurchaseModalOpen(false);
-            await reload();
-          }}
-        />
-      )}
 
       {archiving && (
         <Dialog label="Confirm archive">
@@ -636,6 +725,160 @@ function LogPurchaseModal({ targets, onSubmit, onCancel }: {
         <Field label="Date">{(id) => <input id={id} type="date" value={date} onChange={(e) => setDate(e.target.value)} />}</Field>
       </div>
       <ShareCheck checked={isShared} onChange={setIsShared} />
+    </FormDialog>
+  );
+}
+
+type CategorizeValues = { categorization: CategorizationInput; rule: CategorizationRuleInput | null };
+type SplitLine = { key: number; targetId: string; amountText: string };
+
+/**
+ * Files one transaction under a category, splits it across several (amounts in dollars that must add
+ * up to the purchase), and optionally saves a merchant/description rule so future synced purchases
+ * like it are filed on their own.
+ */
+function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
+  tx: Transaction;
+  targets: ReadonlyArray<{ id: string; name: string }>;
+  onSubmit: (values: CategorizeValues) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const total = Math.abs(tx.amountCents);
+  const sign = tx.amountCents < 0 ? -1 : 1;
+  const known = (id: string | null) => (id !== null && targets.some((t) => t.id === id) ? id : '');
+  const [mode, setMode] = useState<'single' | 'split'>(tx.splits.length > 0 ? 'split' : 'single');
+  const [targetId, setTargetId] = useState(() => known(tx.categoryTargetId));
+  const nextKey = useRef(0);
+  const line = (id: string, cents: number | null): SplitLine => ({ key: nextKey.current++, targetId: id, amountText: cents === null ? '' : centsToInput(Math.abs(cents)) });
+  const [lines, setLines] = useState<SplitLine[]>(() =>
+    tx.splits.length > 0 ? tx.splits.map((l) => line(known(l.categoryTargetId), l.amountCents)) : [line(targetId, null), line('', null)],
+  );
+  const [ruleOpen, setRuleOpen] = useState(false);
+  const [pattern, setPattern] = useState(() => suggestRulePattern(tx));
+  const [field, setField] = useState<RuleField>('any');
+
+  const parsed = lines.map((l) => parseDollarsInput(l.amountText));
+  const assigned = parsed.reduce((sum, a) => sum + (a.value ?? 0), 0);
+  const updateLine = (key: number, changes: Partial<SplitLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...changes } : l)));
+
+  const startSplit = () => {
+    // Start from the category already chosen, with the whole amount on it.
+    setLines([line(targetId, tx.amountCents), line('', null)]);
+    setRuleOpen(false);
+    setMode('split');
+  };
+
+  const validate = (): string | CategorizeValues => {
+    if (mode === 'single') {
+      let rule: CategorizationRuleInput | null = null;
+      if (ruleOpen) {
+        const text = pattern.trim();
+        if (!text) return 'Enter the merchant or description text the rule looks for.';
+        if (text.length > 80) return 'Keep the rule text to 80 characters or fewer.';
+        if (!targetId) return 'Choose the category the rule files purchases under.';
+        rule = { pattern: text, field, categoryTargetId: targetId };
+      }
+      return { categorization: { categoryTargetId: targetId || null }, rule };
+    }
+    if (lines.some((l) => !l.targetId)) return 'Choose a category for every line of the split.';
+    if (new Set(lines.map((l) => l.targetId)).size !== lines.length) return 'Use each category only once in a split.';
+    for (const a of parsed) {
+      if (a.error) return a.error;
+      if (a.value === null || a.value <= 0) return 'Enter an amount greater than $0.00 on every line.';
+    }
+    if (assigned !== total) return `The split adds up to ${formatCents(assigned)}; it needs to add up to ${formatCents(total)}.`;
+    return {
+      categorization: { splits: lines.map((l, i) => ({ categoryTargetId: l.targetId, amountCents: sign * parsed[i]!.value! })) },
+      rule: null,
+    };
+  };
+
+  const options = (
+    <>
+      {targets.map((t) => (
+        <option key={t.id} value={t.id}>{t.name}</option>
+      ))}
+    </>
+  );
+
+  return (
+    <FormDialog label="Categorize purchase" title={`Categorize ${tx.description}`} submitLabel="Save" validate={validate} onSubmit={onSubmit} onCancel={onCancel}>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        {formatCents(tx.amountCents)} on {tx.date} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}
+      </p>
+      {targets.length === 0 && <p className="notice notice-warn small">Add a category target first; purchases are filed under your targets.</p>}
+
+      {mode === 'single' ? (
+        <>
+          <div className="terms-grid">
+            <Field label="Category">
+              {(id) => (
+                <select id={id} value={targetId} onChange={(e) => setTargetId(e.target.value)} autoFocus>
+                  <option value="">Uncategorized</option>
+                  {options}
+                </select>
+              )}
+            </Field>
+          </div>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <button type="button" className="compact" onClick={startSplit} disabled={targets.length < 2}>Split across categories</button>
+            <button type="button" className="compact" aria-expanded={ruleOpen} onClick={() => setRuleOpen((o) => !o)}>Rule for future purchases</button>
+          </div>
+          {ruleOpen && (
+            <fieldset className="terms-grid" style={{ border: 0, padding: 0, margin: '0 0 12px' }}>
+              <Field label="Merchant or description contains">
+                {(id) => <input id={id} type="text" value={pattern} maxLength={80} onChange={(e) => setPattern(e.target.value)} />}
+              </Field>
+              <Field label="Look in">
+                {(id) => (
+                  <select id={id} value={field} onChange={(e) => setField(e.target.value as RuleField)}>
+                    <option value="any">Merchant or description</option>
+                    <option value="merchant">Merchant name only</option>
+                    <option value="description">Description only</option>
+                  </select>
+                )}
+              </Field>
+              <p className="muted small" style={{ gridColumn: '1 / -1', margin: 0 }}>
+                Synced purchases that match are filed under the category above when they arrive. Plain text matching; only you see your rules.
+              </p>
+            </fieldset>
+          )}
+        </>
+      ) : (
+        <>
+          {lines.map((l, i) => (
+            <div key={l.key} className="terms-grid">
+              <Field label={`Category ${i + 1}`}>
+                {(id) => (
+                  <select id={id} value={l.targetId} onChange={(e) => updateLine(l.key, { targetId: e.target.value })}>
+                    <option value="">Choose…</option>
+                    {options}
+                  </select>
+                )}
+              </Field>
+              <Field label={`Amount ${i + 1} ($)`}>
+                {(id) => (
+                  <input id={id} type="text" inputMode="decimal" value={l.amountText} placeholder="0.00" onChange={(e) => updateLine(l.key, { amountText: e.target.value })} />
+                )}
+              </Field>
+              {lines.length > 2 && (
+                <button type="button" className="compact" style={{ alignSelf: 'end' }} onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>
+                  Remove
+                </button>
+              )}
+            </div>
+          ))}
+          <p className={`small ${assigned === total ? 'muted' : 'text-bad'}`} role="status">
+            {assigned === total ? 'Fully assigned.' : assigned < total ? `${formatCents(total - assigned)} left to assign.` : `${formatCents(assigned - total)} too much.`}
+          </p>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <button type="button" className="compact" onClick={() => setLines((ls) => [...ls, line('', null)])} disabled={lines.length >= Math.min(20, targets.length)}>
+              Add split line
+            </button>
+            <button type="button" className="compact" onClick={() => setMode('single')}>Use one category</button>
+          </div>
+        </>
+      )}
     </FormDialog>
   );
 }

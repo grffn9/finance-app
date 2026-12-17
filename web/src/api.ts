@@ -1,6 +1,6 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, NewMember, PayoffPlanView, PayoffSettings, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, NewMember, PayoffPlanView, PayoffSettings, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
 } from './types';
 
 export class ApiError extends Error {
@@ -137,6 +137,15 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     deleteManualTransaction: (transactionId: string) => request<null>('DELETE', `/api/transactions/${enc(transactionId)}`),
     setTransactionSharing: (transactionId: string, isShared: boolean) =>
       request<SharingResult>('PATCH', `/api/transactions/${enc(transactionId)}/sharing`, { isShared }),
+    /** Owners only: files a synced or manual transaction under one category (null clears it), or splits it across several. */
+    categorizeTransaction: (transactionId: string, categorization: CategorizationInput) =>
+      request<Transaction>('PUT', `/api/transactions/${enc(transactionId)}/categorization`, categorization),
+    /** The signed-in member's own merchant/description rules (never anyone else's). */
+    getCategorizationRules: () => request<CategorizationRule[]>('GET', '/api/categorization-rules'),
+    createCategorizationRule: (rule: CategorizationRuleInput) => request<CategorizationRule>('POST', '/api/categorization-rules', rule),
+    updateCategorizationRule: (ruleId: string, changes: CategorizationRuleChanges) =>
+      request<CategorizationRule>('PATCH', `/api/categorization-rules/${enc(ruleId)}`, changes),
+    deleteCategorizationRule: (ruleId: string) => request<null>('DELETE', `/api/categorization-rules/${enc(ruleId)}`),
   };
 }
 

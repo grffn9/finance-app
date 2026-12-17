@@ -12,6 +12,7 @@ import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
+import { loadAutoCategorizer } from './categorizationService.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -22,6 +23,8 @@ export interface SyncOutcome {
   accounts?: number;
   upserted?: number;
   removed?: number;
+  /** Transactions a saved categorization rule filed during this sync. */
+  categorized?: number;
   error?: string;
 }
 
@@ -127,7 +130,7 @@ export class SyncService {
     accounts: NormalizedAccount[],
     txns: TransactionSyncResult,
     debts: NormalizedDebtProfile[],
-  ): Promise<{ upserted: number; removed: number }> {
+  ): Promise<{ upserted: number; removed: number; categorized: number }> {
     const now = new Date();
     const accountIds = new Map<string, string>(); // externalId -> our id
 
@@ -171,7 +174,11 @@ export class SyncService {
       data: { isClosed: true },
     });
 
+    // The owner's saved merchant/description rules file new purchases (plain text matching, no AI).
+    // Inside this DB transaction, so a sync that fails leaves no half-categorized rows behind.
+    const autoCategory = await loadAutoCategorizer(tx, conn.userId);
     let upserted = 0;
+    let categorized = 0;
     for (const t of txns.upserted) {
       const accountId = accountIds.get(t.accountExternalId);
       if (!accountId) continue; // transaction for an account the user didn't share
@@ -186,12 +193,23 @@ export class SyncService {
         pending: t.pending,
         userId: conn.userId,
       };
-      await tx.transaction.upsert({
+      const row = await tx.transaction.upsert({
         where: { accountId_externalId: { accountId, externalId: t.externalId } },
         create: { accountId, externalId: t.externalId, ...data },
         update: data,
+        select: { id: true, categorySource: true, categoryTargetId: true },
       });
       upserted++;
+      // Only purchases never categorized: a category set by hand, or by a rule before, stays.
+      const filed = row.categorySource === null && row.categoryTargetId === null ? autoCategory(t) : null;
+      if (filed) {
+        categorized += (
+          await tx.transaction.updateMany({
+            where: { id: row.id, categorySource: null, categoryTargetId: null, splits: { none: {} } },
+            data: { categoryTargetId: filed.categoryTargetId, categorySource: 'rule', categoryRuleId: filed.ruleId },
+          })
+        ).count;
+      }
     }
 
     const scopeAccountIds = [...accountIds.values()];
@@ -229,7 +247,7 @@ export class SyncService {
       },
     });
 
-    return { upserted, removed };
+    return { upserted, removed, categorized };
   }
 
   private async handleFailure(conn: Connection, err: unknown): Promise<SyncOutcome> {

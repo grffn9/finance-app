@@ -1,0 +1,102 @@
+// Deterministic transaction categorization: which purchases count toward category spending, and
+// which saved merchant/description rule files a synced purchase. Plain text matching only (no AI).
+
+/** Provider categories for money moving between the household's own accounts. */
+export const TRANSFER_CATEGORIES: ReadonlySet<string> = new Set(['TRANSFER_IN', 'TRANSFER_OUT']);
+/** Provider category for payments on a loan or card. */
+export const DEBT_PAYMENT_CATEGORY = 'LOAN_PAYMENTS';
+
+/** Why a transaction never counts toward a category's spending, or null when it can. */
+export type SpendingExclusion = 'transfer' | 'debtPayment' | null;
+
+/** Where a rule looks for its text: the merchant name, the bank description, or either. */
+export const RULE_FIELDS = ['any', 'merchant', 'description'] as const;
+export type RuleField = (typeof RULE_FIELDS)[number];
+
+/** Who decided a transaction's category: the user by hand, or a saved rule during sync. */
+export type CategorySource = 'user' | 'rule';
+
+interface TextFields {
+  description: string;
+  merchantName: string | null;
+}
+
+/** Case- and surrounding-whitespace-insensitive key for rule text and debt payment matches. */
+export function matchKey(text: string): string {
+  return text.trim().toLowerCase();
+}
+
+/**
+ * Transfers (TRANSFER_IN / TRANSFER_OUT) and debt payments (LOAN_PAYMENTS, or a bank description that
+ * contains one of the owner's debt payment matches, `ManualDebtTerms.paymentMatch`, lower-cased) move
+ * money rather than spend it, so they never count toward a category.
+ */
+export function spendingExclusion(tx: TextFields & { category: string | null }, paymentMatches: readonly string[] = []): SpendingExclusion {
+  if (tx.category !== null && TRANSFER_CATEGORIES.has(tx.category)) return 'transfer';
+  if (tx.category === DEBT_PAYMENT_CATEGORY) return 'debtPayment';
+  const text = [tx.description, tx.merchantName ?? ''].map((s) => s.toLowerCase());
+  if (paymentMatches.some((m) => m && text.some((s) => s.includes(m)))) return 'debtPayment';
+  return null;
+}
+
+export interface RuleLike {
+  id: string;
+  field: string;
+  patternKey: string;
+  createdAt: Date | string;
+}
+
+/** True when `rule`'s text appears (case-insensitively) where the rule looks. */
+export function ruleMatches(rule: Pick<RuleLike, 'field' | 'patternKey'>, tx: TextFields): boolean {
+  if (!rule.patternKey) return false;
+  const merchant = (tx.merchantName ?? '').toLowerCase();
+  const description = tx.description.toLowerCase();
+  if (rule.field === 'merchant') return merchant.includes(rule.patternKey);
+  if (rule.field === 'description') return description.includes(rule.patternKey);
+  return merchant.includes(rule.patternKey) || description.includes(rule.patternKey);
+}
+
+const createdMs = (r: RuleLike) => (typeof r.createdAt === 'string' ? Date.parse(r.createdAt) : r.createdAt.getTime());
+
+/**
+ * The rule that files `tx`, or null. Always the same answer for the same rules: the longest matching
+ * text wins (it is the most specific), then the oldest rule, then the smallest id.
+ */
+export function pickRule<R extends RuleLike>(rules: readonly R[], tx: TextFields): R | null {
+  let best: R | null = null;
+  for (const rule of rules) {
+    if (!ruleMatches(rule, tx)) continue;
+    if (
+      best === null ||
+      rule.patternKey.length > best.patternKey.length ||
+      (rule.patternKey.length === best.patternKey.length &&
+        (createdMs(rule) < createdMs(best) || (createdMs(rule) === createdMs(best) && rule.id < best.id)))
+    ) {
+      best = rule;
+    }
+  }
+  return best;
+}
+
+/**
+ * A starting point for a rule's text from a bank description: drops store numbers and reference codes
+ * at the end ("TRADER JOES #123" → "TRADER JOES"). The user can always change it.
+ */
+export function suggestRulePattern(tx: TextFields): string {
+  if (tx.merchantName?.trim()) return tx.merchantName.trim();
+  const cut = tx.description.replace(/\s*[#*].*$/, '').replace(/(\s+[\w-]*\d[\w-]*)+$/, '').trim();
+  return cut || tx.description.trim();
+}
+
+/** Checks the lines of a split against the transaction amount; returns an error message or null. */
+export function splitError(transactionCents: number, lines: ReadonlyArray<{ amountCents: number }>): string | null {
+  if (lines.length < 2) return 'A split needs at least two categories';
+  if (transactionCents === 0) return "A $0.00 transaction can't be split";
+  const sign = Math.sign(transactionCents);
+  if (lines.some((l) => !Number.isInteger(l.amountCents) || l.amountCents === 0 || Math.sign(l.amountCents) !== sign)) {
+    return 'Every split amount must be more than $0.00';
+  }
+  const total = lines.reduce((s, l) => s + l.amountCents, 0);
+  if (total !== transactionCents) return 'The split amounts must add up to the transaction amount';
+  return null;
+}

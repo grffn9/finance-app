@@ -212,7 +212,14 @@ export interface ProfileData {
 
 export type { Scope } from '../../src/domain/ownership';
 export type { TargetCadence } from '../../src/domain/spending';
-export type { TransactionView as Transaction } from '../../src/services/recordsService';
+export type { TransactionSplitView as TransactionSplit, TransactionView as Transaction } from '../../src/services/recordsService';
+export type { CategorySource, RuleField, SpendingExclusion } from '../../src/domain/categorization';
+export type {
+  CategorizationInput,
+  CategorizationRuleView as CategorizationRule,
+  RuleCreateInput as CategorizationRuleInput,
+  RuleUpdateInput as CategorizationRuleChanges,
+} from '../../src/services/categorizationService';
 export type {
   CategoryTargetView as CategoryTarget,
   CategoryTargetSummary,

@@ -1,9 +1,10 @@
 import { vi } from 'vitest';
 import { buildPayoffPlan, isPayoffStrategyId } from '../../../src/domain/payoff';
+import { matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
 import { debtPaydownCapacity, isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, periodBounds, spendingTotals, targetNameKey, targetPeriod } from '../../../src/domain/spending';
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { effectiveStateTaxBps, stateTaxRateBps } from '../../../src/simulation/taxTables';
-import type { CategoryTarget, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, Scope, TargetCadence, Transaction } from '../types';
+import type { CategorizationRule, CategoryTarget, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, Scope, TargetCadence, Transaction } from '../types';
 import { connection, debt, debtsResponse } from './fixtures';
 
 export interface FakeRequest {
@@ -92,10 +93,12 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
   };
   const targets: CategoryTarget[] = [];
   const transactions: Transaction[] = [];
+  const rules: CategorizationRule[] = [];
   const payoffPlans = new Map<string, FakePayoffSettings>();
   const table: Routes = {
     ...defaultRoutes(), ...authRoutes(session, accounts), ...profileRoutes(session, profileFor),
     ...spendingRoutes(session, profileFor, targets, transactions, () => table),
+    ...categorizationRoutes(session, targets, transactions, rules),
     ...payoffRoutes(session, profileFor, targets, payoffPlans, () => table), ...routes,
   };
   const requests: FakeRequest[] = [];
@@ -117,7 +120,7 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     if (path.startsWith('/api/') && !open && !session.user) return json(401, { error: 'Unauthorized' });
 
     const exact = table[`${method} ${path}`];
-    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions)\/[^/]+/) : null;
+    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions|categorization-rules)\/[^/]+/) : null;
     const route = exact ?? (param ? table[`${method} /api/${param[1]}/:${param[1] === 'profile/accounts' ? 'accountId' : 'id'}${path.slice(param[0].length)}`] : undefined);
     if (route === undefined) return json(404, { error: `No fake route for ${method} ${path}` });
     const out = typeof route === 'function' ? await (route as Handler)(req) : route;
@@ -135,6 +138,8 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     profiles,
     targets,
     transactions,
+    /** Every member's categorization rules (the routes only ever show the signed-in member's own). */
+    rules,
     /** Each member's stored Debt Payoff strategy and extra override. */
     payoffPlans,
     /** Requests other than the initial page loads (GETs). */
@@ -275,7 +280,12 @@ function spendingRoutes(
   const txView = (tx: Transaction): Transaction => {
     const t = targets.find((x) => x.id === tx.categoryTargetId);
     const show = t !== undefined && sees(t);
-    return { ...tx, categoryTargetId: show ? t.id : null, categoryTargetName: show ? t.name : null };
+    const splits = tx.splits.map((line) => {
+      const lt = targets.find((x) => x.id === line.categoryTargetId);
+      const visible = lt !== undefined && sees(lt);
+      return { categoryTargetId: visible ? lt.id : null, categoryTargetName: visible ? lt.name : null, amountCents: line.amountCents };
+    });
+    return { ...tx, categoryTargetId: show ? t.id : null, categoryTargetName: show ? t.name : null, splits };
   };
 
   return {
@@ -318,7 +328,8 @@ function spendingRoutes(
         date: typeof b.date === 'string' ? b.date : localIsoDay(), description: String(b.description ?? ''), merchantName: null,
         // Like the server: the target's name is never copied onto the purchase.
         category: typeof b.category === 'string' && b.category.trim() ? b.category.trim() : null,
-        categoryTargetId: targetId, categoryTargetName: target?.name ?? null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
+        categoryTargetId: targetId, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null, spendingExclusion: null,
+        pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
       };
       transactions.push(created);
       return reply(201, created);
@@ -342,10 +353,14 @@ function spendingRoutes(
       const bounds = periodBounds(asOf);
       const shown = targets.filter((t) => sees(t, scope)).map((t) => {
         const { periodStart } = targetPeriod(bounds, t.cadence, 0, 0);
+        // Like the server: transfers and debt payments never count; a split counts each line toward its own target.
         const spent = transactions
-          .filter((tx) => !tx.pending && sees(tx, scope) && tx.date >= periodStart && tx.date <= asOf)
-          .filter((tx) => tx.categoryTargetId === t.id || (tx.categoryTargetId === null && tx.userId === t.userId && tx.category !== null && targetNameKey(tx.category) === targetNameKey(t.name)))
-          .reduce((s, tx) => s + tx.amountCents, 0);
+          .filter((tx) => !tx.pending && sees(tx, scope) && tx.date >= periodStart && tx.date <= asOf && spendingExclusion(tx) === null)
+          .reduce((s, tx) => {
+            if (tx.splits.length > 0) return s + tx.splits.reduce((sum, line) => sum + (line.categoryTargetId === t.id ? line.amountCents : 0), 0);
+            const byName = tx.categoryTargetId === null && tx.categorySource === null && tx.userId === t.userId && tx.category !== null && targetNameKey(tx.category) === targetNameKey(t.name);
+            return tx.categoryTargetId === t.id || byName ? s + tx.amountCents : s;
+          }, 0);
         return { ...t, ...targetPeriod(bounds, t.cadence, t.amountCents, spent) };
       });
       const active = shown.filter((t) => !t.isArchived);
@@ -353,6 +368,68 @@ function spendingRoutes(
         asOf, scope, ...bounds, targets: active, archivedTargets: shown.filter((t) => t.isArchived), totals: spendingTotals(active),
         capacity: await capacityFor(me().id, req, asOf, profileFor, targets, getTable),
       };
+    },
+  };
+}
+
+/**
+ * Categorizing transactions and the signed-in member's private rules, checked the way the server
+ * checks them: only the owner, only into their own active targets, splits that add up.
+ */
+function categorizationRoutes(session: { user: FakeAccount | null }, targets: CategoryTarget[], transactions: Transaction[], rules: CategorizationRule[]): Routes {
+  let seq = 1;
+  const NOW = '2026-12-17T12:00:00.000Z';
+  const me = () => session.user!;
+  const idOf = (req: FakeRequest) => req.path.split('/')[3]!;
+  const ownTarget = (targetId: unknown) => targets.find((t) => t.id === targetId && t.userId === me().id && !t.isArchived);
+  return {
+    'PUT /api/transactions/:id/categorization': (req: FakeRequest) => {
+      const tx = transactions.find((x) => x.id === idOf(req));
+      if (!tx || (tx.userId !== me().id && !tx.isShared && !tx.accountShared)) return reply(404, { error: 'Transaction not found' });
+      if (tx.userId !== me().id) return reply(403, { error: 'Only its owner can change this transaction' });
+      if (spendingExclusion(tx) !== null) return reply(400, { error: "Transfers and debt payments don't count toward a category" });
+      const b = req.body ?? {};
+      if (Array.isArray(b.splits)) {
+        const lines = b.splits as Array<{ categoryTargetId: string; amountCents: number }>;
+        const error = splitError(tx.amountCents, lines);
+        if (error) return reply(400, { error });
+        if (lines.some((l) => !ownTarget(l.categoryTargetId))) return reply(404, { error: 'Category target not found' });
+        tx.splits = lines.map((l) => ({ categoryTargetId: l.categoryTargetId, categoryTargetName: ownTarget(l.categoryTargetId)!.name, amountCents: l.amountCents }));
+        tx.categoryTargetId = null;
+        tx.categoryTargetName = null;
+      } else {
+        const id = (b.categoryTargetId as string | null | undefined) ?? null;
+        const target = id === null ? null : ownTarget(id);
+        if (id !== null && !target) return reply(404, { error: 'Category target not found' });
+        tx.splits = [];
+        tx.categoryTargetId = target?.id ?? null;
+        tx.categoryTargetName = target?.name ?? null;
+      }
+      tx.categorySource = 'user';
+      return { ...tx };
+    },
+    'GET /api/categorization-rules': () => rules.filter((r) => r.userId === me().id),
+    'POST /api/categorization-rules': (req: FakeRequest) => {
+      const b = req.body ?? {};
+      const pattern = String(b.pattern ?? '').trim();
+      const field = (RULE_FIELDS as readonly string[]).includes(String(b.field)) ? (b.field as RuleField) : 'any';
+      if (!pattern) return reply(400, { error: 'Enter the text to look for' });
+      const target = ownTarget(b.categoryTargetId);
+      if (!target) return reply(404, { error: 'Category target not found' });
+      if (rules.some((r) => r.userId === me().id && r.field === field && matchKey(r.pattern) === matchKey(pattern))) {
+        return reply(409, { error: `You already have a rule for "${pattern}"` });
+      }
+      const created: CategorizationRule = {
+        id: `rule_${seq++}`, userId: me().id, field, pattern, categoryTargetId: target.id, categoryTargetName: target.name, createdAt: NOW, updatedAt: NOW,
+      };
+      rules.push(created);
+      return reply(201, created);
+    },
+    'DELETE /api/categorization-rules/:id': (req: FakeRequest) => {
+      const idx = rules.findIndex((r) => r.id === idOf(req) && r.userId === me().id);
+      if (idx === -1) return reply(404, { error: 'Rule not found' });
+      rules.splice(idx, 1);
+      return reply(204);
     },
   };
 }

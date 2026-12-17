@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CategoryTarget } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
+import { spendingExclusion } from '../domain/categorization.js';
 import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
 import {
   debtPaydownCapacity,
@@ -19,11 +20,13 @@ import {
 } from '../domain/spending.js';
 import { estimateMonthlyAfterTaxCents } from '../simulation/tax.js';
 import { effectiveStateTaxBps } from '../simulation/taxTables.js';
+import { debtPaymentMatches } from './categorizationService.js';
 import { HttpError } from './connectionService.js';
 import type { DebtService } from './debtService.js';
 import type { TransactionView } from './recordsService.js';
 
 const MAX_STORED_CENTS = 2_147_483_647;
+/** Provider categories a purchase is never matched to a target by name for (transfers and debt payments never count at all). */
 const NOT_SPENDING = new Set(['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS', 'INCOME']);
 /** Prisma's error code: P2002 = unique index violated (a second active target with that name); P2025 = no row matched. */
 const prismaCode = (err: unknown) => (err as { code?: string } | null)?.code;
@@ -223,6 +226,7 @@ export class SpendingService {
         description: input.description,
         category: input.category ?? null,
         categoryTargetId: target?.id ?? null,
+        categorySource: target ? 'user' : null,
         isShared: input.isShared ?? false,
       },
     });
@@ -230,7 +234,8 @@ export class SpendingService {
     const { id, amountCents, currency, date, description, merchantName, category, pending, isShared } = row;
     return {
       id, userId, accountId: null, accountName: null, amountCents, currency, date, description, merchantName, category,
-      categoryTargetId: target?.id ?? null, categoryTargetName: target?.name ?? null, pending, isShared, accountShared: false, isManual: true,
+      categoryTargetId: target?.id ?? null, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null,
+      spendingExclusion: null, pending, isShared, accountShared: false, isManual: true,
     };
   }
 
@@ -262,6 +267,7 @@ export class SpendingService {
         where: { AND: [visibleTransactions(viewer, scope, ownerFilter), { pending: false, date: { gte: minDate, lte: asOf } }] },
         select: {
           userId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, categoryTargetId: true,
+          categorySource: true, splits: { select: { categoryTargetId: true, amountCents: true } },
           account: { select: { userId: true, connection: { select: { userId: true } } } },
         },
       }),
@@ -269,26 +275,12 @@ export class SpendingService {
     const ownerOf = (t: { userId: string | null; account: { userId: string | null; connection: { userId: string } } | null }) =>
       t.userId ?? t.account?.userId ?? t.account?.connection.userId ?? '';
 
-    // Use each purchase owner's debt-payment rules, including those on their private debts.
-    const txnOwnerIds = [...new Set(txns.map(ownerOf))].filter(Boolean);
-    const paymentMatchRows = txnOwnerIds.length === 0 ? [] : await this.db.manualDebtTerms.findMany({
-      where: {
-        paymentMatch: { not: null },
-        account: { isClosed: false, OR: [{ userId: { in: txnOwnerIds } }, { userId: null, connection: { userId: { in: txnOwnerIds } } }] },
-      },
-      select: { paymentMatch: true, account: { select: { userId: true, connection: { select: { userId: true } } } } },
-    });
-    const matchesByOwner = new Map<string, string[]>();
-    for (const r of paymentMatchRows) {
-      const m = r.paymentMatch?.trim().toLowerCase();
-      const ownerId = r.account.userId ?? r.account.connection.userId;
-      if (m) matchesByOwner.set(ownerId, [...(matchesByOwner.get(ownerId) ?? []), m]);
-    }
-    const purchases = txns.map((t) => {
+    // Use each purchase owner's debt-payment rules, including those on their private debts. Transfers
+    // and debt payments move money rather than spend it: they never count toward a category.
+    const matchesByOwner = await debtPaymentMatches(this.db, [...new Set(txns.map(ownerOf))].filter(Boolean));
+    const purchases = txns.flatMap((t) => {
       const ownerId = ownerOf(t);
-      const text = [t.description, t.merchantName ?? ''].map((s) => s.toLowerCase());
-      const isDebtPayment = (matchesByOwner.get(ownerId) ?? []).some((m) => text.some((s) => s.includes(m)));
-      return { ...t, ownerId, isDebtPayment };
+      return spendingExclusion(t, matchesByOwner.get(ownerId)) === null ? [{ ...t, ownerId }] : [];
     });
 
     // An active target (including a private one) claims its category name before archived namesakes.
@@ -305,8 +297,14 @@ export class SpendingService {
       let rawSpent = 0;
       for (const tx of purchases) {
         if (tx.date < periodStart) continue; // the query already caps dates at asOf
+        // A split counts each line toward its own category.
+        if (tx.splits.length > 0) {
+          for (const line of tx.splits) if (line.categoryTargetId === view.id) rawSpent += line.amountCents;
+          continue;
+        }
+        // Matching by name only for purchases nobody categorized (a cleared category stays cleared).
         const matchesName =
-          tx.categoryTargetId === null && ownsName && !tx.isDebtPayment && tx.category !== null && !NOT_SPENDING.has(tx.category) &&
+          tx.categoryTargetId === null && tx.categorySource === null && ownsName && tx.category !== null && !NOT_SPENDING.has(tx.category) &&
           tx.ownerId === view.userId && targetNameKey(tx.category) === targetNameKey(view.name);
         if (tx.categoryTargetId === view.id || matchesName) rawSpent += tx.amountCents;
       }
