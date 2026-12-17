@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { buildPayoffPlan, isPayoffStrategyId } from '../../../src/domain/payoff';
 import { debtPaydownCapacity, isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, periodBounds, spendingTotals, targetNameKey, targetPeriod } from '../../../src/domain/spending';
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { effectiveStateTaxBps, stateTaxRateBps } from '../../../src/simulation/taxTables';
@@ -91,9 +92,11 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
   };
   const targets: CategoryTarget[] = [];
   const transactions: Transaction[] = [];
+  const payoffPlans = new Map<string, FakePayoffSettings>();
   const table: Routes = {
     ...defaultRoutes(), ...authRoutes(session, accounts), ...profileRoutes(session, profileFor),
-    ...spendingRoutes(session, profileFor, targets, transactions, () => table), ...routes,
+    ...spendingRoutes(session, profileFor, targets, transactions, () => table),
+    ...payoffRoutes(session, profileFor, targets, payoffPlans, () => table), ...routes,
   };
   const requests: FakeRequest[] = [];
 
@@ -132,6 +135,8 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     profiles,
     targets,
     transactions,
+    /** Each member's stored Debt Payoff strategy and extra override. */
+    payoffPlans,
     /** Requests other than the initial page loads (GETs). */
     mutations: () => requests.filter((r) => r.method !== 'GET'),
   };
@@ -344,20 +349,87 @@ function spendingRoutes(
         return { ...t, ...targetPeriod(bounds, t.cadence, t.amountCents, spent) };
       });
       const active = shown.filter((t) => !t.isArchived);
-      const { profile } = profileFor(me().id);
-      const route = getTable()[`GET /api/users/${me().id}/debts`] ?? getTable()['GET /api/debts'];
-      const debts = (typeof route === 'function' ? await (route as Handler)(req) : route) as DebtsResponse | undefined;
-      const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === me().id).reduce((s, d) => s + (d.minimumPaymentCents ?? 0), 0);
-      const activeTargetsMonthlyCents = active.filter((t) => t.userId === me().id).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
-      // Taxed for the summary's own day, like the server: a new year can change take-home.
-      const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, new Date(`${asOf}T12:00:00Z`)).monthlyNetCents;
       return {
         asOf, scope, ...bounds, targets: active, archivedTargets: shown.filter((t) => t.isArchived), totals: spendingTotals(active),
-        capacity: {
-          userId: me().id, monthlyGrossIncomeCents: profile.incomeCents, estimatedMonthlyTakeHomeCents: takeHome, minimumDebtPaymentsCents,
-          activeTargetsMonthlyCents, ...debtPaydownCapacity(takeHome, minimumDebtPaymentsCents, activeTargetsMonthlyCents),
-        },
+        capacity: await capacityFor(me().id, req, asOf, profileFor, targets, getTable),
       };
+    },
+  };
+}
+
+/** Runs a route from the table, as the app would get it. */
+async function routeBody<T>(getTable: () => Routes, key: string, req: FakeRequest): Promise<T | undefined> {
+  const route = getTable()[key];
+  return (typeof route === 'function' ? await (route as Handler)(req) : route) as T | undefined;
+}
+
+/** Like SpendingService's capacity: take-home from the profile minus own active targets and own debts' minimums. */
+async function capacityFor(
+  userId: string,
+  req: FakeRequest,
+  asOf: string,
+  profileFor: (userId: string) => ProfileData,
+  targets: CategoryTarget[],
+  getTable: () => Routes,
+) {
+  const { profile } = profileFor(userId);
+  const debts = await routeBody<DebtsResponse>(getTable, getTable()[`GET /api/users/${userId}/debts`] ? `GET /api/users/${userId}/debts` : 'GET /api/debts', req);
+  const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId).reduce((s, d) => s + (d.minimumPaymentCents ?? 0), 0);
+  const activeTargetsMonthlyCents = targets.filter((t) => t.userId === userId && !t.isArchived).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
+  // Taxed for the summary's own day, like the server: a new year can change take-home.
+  const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, new Date(`${asOf}T12:00:00Z`)).monthlyNetCents;
+  return {
+    userId, monthlyGrossIncomeCents: profile.incomeCents, estimatedMonthlyTakeHomeCents: takeHome, minimumDebtPaymentsCents,
+    activeTargetsMonthlyCents, ...debtPaydownCapacity(takeHome, minimumDebtPaymentsCents, activeTargetsMonthlyCents),
+  };
+}
+
+/** A member's stored Debt Payoff choices (the server's PayoffPlan row). */
+export interface FakePayoffSettings {
+  activeStrategyId: string | null;
+  extraOverrideCents: number | null;
+}
+
+/**
+ * The Debt Payoff routes, built with the server's own plan code (src/domain/payoff.ts) over the
+ * debts the fake's debt routes return, so a test changes a balance by changing those routes.
+ */
+function payoffRoutes(
+  session: { user: FakeAccount | null },
+  profileFor: (userId: string) => ProfileData,
+  targets: CategoryTarget[],
+  plans: Map<string, FakePayoffSettings>,
+  getTable: () => Routes,
+): Routes {
+  const me = () => session.user!;
+  const settingsOf = (userId: string) => plans.get(userId) ?? { activeStrategyId: null, extraOverrideCents: null };
+  const save = (changes: Partial<FakePayoffSettings>) => {
+    const next = { ...settingsOf(me().id), ...changes };
+    plans.set(me().id, next);
+    return { userId: me().id, ...next };
+  };
+  return {
+    'GET /api/payoff-plan': async (req: FakeRequest) => {
+      const scope: Scope = new URLSearchParams(req.url.split('?')[1] ?? '').get('scope') === 'personal' ? 'personal' : 'household';
+      const asOf = localIsoDay();
+      const key = scope === 'personal' && getTable()[`GET /api/users/${me().id}/debts`] ? `GET /api/users/${me().id}/debts` : 'GET /api/debts';
+      const all = (await routeBody<DebtsResponse>(getTable, key, req))?.debts ?? [];
+      const debts = all.filter((d) => d.userId === me().id || (scope === 'household' && (d.isShared || d.connectionShared)));
+      const settings = settingsOf(me().id);
+      return buildPayoffPlan({
+        userId: me().id, scope, asOf, debts, sources: await capacityFor(me().id, req, asOf, profileFor, targets, getTable),
+        strategyId: settings.activeStrategyId, overrideCents: settings.extraOverrideCents,
+      });
+    },
+    'PUT /api/payoff-plan/strategy': (req: FakeRequest) => {
+      const strategyId = String(req.body?.strategyId ?? '');
+      if (!isPayoffStrategyId(strategyId)) return reply(400, { error: `Unknown payoff strategy "${strategyId}"` });
+      return save({ activeStrategyId: strategyId });
+    },
+    'PUT /api/payoff-plan/extra': (req: FakeRequest) => {
+      const cents = req.body?.extraOverrideCents;
+      if (cents !== null && !(typeof cents === 'number' && Number.isInteger(cents) && cents >= 0)) return reply(400, { error: 'extraOverrideCents must be whole cents of 0 or more' });
+      return save({ extraOverrideCents: cents });
     },
   };
 }

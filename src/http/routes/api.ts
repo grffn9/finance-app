@@ -348,6 +348,36 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
   app.get('/api/spending/summary', async (req) =>
     s.spending.getSummary(viewerOf(req), z.object({ scope, asOf: date.optional(), userId: id.optional() }).parse(req.query)),
   );
+
+  // ─── Debt Payoff (each member's own plan; APP_API_KEY names the member) ─────
+
+  /**
+   * The member's payment plan, rebuilt from current balances: every strategy compared, the extra
+   * (derived from the profile, or the override) and this month's recommended payment per debt. Over
+   * their own debts (personal) or their own plus what others shared (household, the default).
+   */
+  app.get('/api/payoff-plan', async (req) => {
+    const q = z.object({ scope, userId: id.optional() }).parse(req.query);
+    return s.payoff.getPlan(actingUserId(req, q.userId), q.scope);
+  });
+
+  /** Makes a strategy the member's active one. */
+  app.put('/api/payoff-plan/strategy', async (req) => {
+    const { userId, strategyId } = userBody.extend({ strategyId: z.string().min(1).max(64) }).parse(req.body ?? {});
+    return s.payoff.activateStrategy(actingUserId(req, userId), strategyId);
+  });
+
+  /** Overrides the extra money put toward debt each month (cents), or clears the override with `null`. */
+  app.put('/api/payoff-plan/extra', async (req) => {
+    const { userId, extraOverrideCents } = userBody.extend({ extraOverrideCents: cents.nullable() }).parse(req.body ?? {});
+    return s.payoff.setExtraOverride(actingUserId(req, userId), extraOverrideCents);
+  });
+
+  /** Clears the override: the extra is derived from the profile again. */
+  app.delete('/api/payoff-plan/extra', async (req) => {
+    const { userId } = userBody.parse(req.query);
+    return s.payoff.setExtraOverride(actingUserId(req, userId), null);
+  });
 }
 
 // ─── Simulation (a member's own records plus what others shared; APP_API_KEY: everyone's) ─

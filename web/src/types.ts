@@ -223,3 +223,5 @@ export type {
   TargetCreateInput as CategoryTargetInput,
   TargetUpdateInput as CategoryTargetChanges,
 } from '../../src/services/spendingService';
+export type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, PayoffStrategyId } from '../../src/domain/payoff';
+export type { PayoffSettings } from '../../src/services/payoffService';

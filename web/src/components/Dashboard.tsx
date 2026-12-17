@@ -2,21 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
 import { SimulationPage } from '../simulation/SimulationPage';
 import type { SimulationView } from '../simulation/types';
+import { refreshingPlansAfterChanges, usePayoffPlans } from '../payoffPlans';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import { KEYS, local } from '../storage';
 import { summarize } from '../summarize';
 import type { AppConfig, Connection, DebtsResponse, ProfileData, SessionUser, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
+import { DebtPayoffPage } from './DebtPayoffPage';
 import { DebtsList } from './DebtsList';
 import { MembersPage } from './MembersPage';
 import { ProfilePage } from './ProfilePage';
 import { SpendingPage } from './SpendingPage';
 import { SummaryCards } from './SummaryCards';
 
-type Tab = 'accounts' | 'spending' | 'simulation' | 'profile' | 'members';
+type Tab = 'accounts' | 'spending' | 'payoff' | 'simulation' | 'profile' | 'members';
 const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['accounts', 'Accounts'],
   ['spending', 'Spending'],
+  ['payoff', 'Debt Payoff'],
   ['simulation', 'Simulation'],
   ['profile', 'Profile'],
   ['members', 'Members'],
@@ -51,7 +54,7 @@ interface DashboardProps {
   onUnauthorized: () => void;
 }
 
-export function Dashboard({ api, user: me, profileData: externalProfile, onProfileChanged, onLogout, onUnauthorized }: DashboardProps) {
+export function Dashboard({ api: baseApi, user: me, profileData: externalProfile, onProfileChanged, onLogout, onUnauthorized }: DashboardProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [users, setUsers] = useState<User[] | null>(null);
   /** A member's id, or HOUSEHOLD. */
@@ -62,6 +65,10 @@ export function Dashboard({ api, user: me, profileData: externalProfile, onProfi
   const [linkRevision, setLinkRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(() => savedTab(me));
+  const payoff = usePayoffPlans(baseApi);
+  const refreshPlans = payoff.refresh;
+  /** Every page gets an API whose plan-changing calls also refresh the Debt Payoff plans. */
+  const api = useMemo(() => refreshingPlansAfterChanges(baseApi, () => refreshPlans()), [baseApi, refreshPlans]);
 
   const profileData = externalProfile ?? localProfile;
   const updateProfileData = useCallback(
@@ -275,7 +282,16 @@ export function Dashboard({ api, user: me, profileData: externalProfile, onProfi
           </div>
           <div role="tablist" aria-label="Sections" className="tabs">
             {tabsFor(me).map(([id, label]) => (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} className="tab" onClick={() => pickTab(id)}>
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                className="tab"
+                // Debt Payoff opens once its plans are loaded, so it never shows a stale or empty plan.
+                disabled={id === 'payoff' && !payoff.ready}
+                onClick={() => pickTab(id)}
+              >
                 {label}
               </button>
             ))}
@@ -346,6 +362,19 @@ export function Dashboard({ api, user: me, profileData: externalProfile, onProfi
           <SpendingPage
             api={api}
             me={me}
+            profileData={profileData}
+            refreshKey={linkRevision}
+            onError={handleError}
+          />
+        )}
+
+        {tab === 'payoff' && (
+          <DebtPayoffPage
+            api={api}
+            me={me}
+            plans={payoff.plans}
+            errors={payoff.errors}
+            refresh={refreshPlans}
             profileData={profileData}
             refreshKey={linkRevision}
             onError={handleError}

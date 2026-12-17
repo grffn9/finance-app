@@ -5,6 +5,7 @@ import { createProviders, type Providers } from './providers/registry.js';
 import { AuthService } from './services/authService.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtService } from './services/debtService.js';
+import { PayoffService } from './services/payoffService.js';
 import { ProfileService } from './services/profileService.js';
 import { RecordsService } from './services/recordsService.js';
 import { type SimulationEngine, SimulationService } from './services/simulationService.js';
@@ -20,6 +21,7 @@ export interface AppServices {
   records: RecordsService;
   profile: ProfileService;
   spending: SpendingService;
+  payoff: PayoffService;
   simulation: SimulationService;
   auth: AuthService;
 }
@@ -37,6 +39,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
   const sync = new SyncService(db, providers, cipher, log);
   const debts = new DebtService(db);
   const profile = new ProfileService(db);
+  const spending = new SpendingService(db, debts);
   return {
     db,
     providers,
@@ -45,7 +48,8 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     debts,
     records: new RecordsService(db),
     profile,
-    spending: new SpendingService(db, debts),
+    spending,
+    payoff: new PayoffService(db, debts, spending),
     auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),
   };

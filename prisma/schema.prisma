@@ -41,6 +41,7 @@ model User {
   financialProfile     FinancialProfile?
   manualAssetAccounts  ManualAssetAccount[]
   categoryTargets      CategoryTarget[]
+  payoffPlan           PayoffPlan?
 }
 
 /// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
@@ -293,4 +294,20 @@ model CategoryTarget {
 
   @@unique([userId, activeNameKey])
   @@index([userId, isArchived])
+}
+
+/// A user's Debt Payoff settings: the strategy they activated and an optional override of the extra
+/// money put toward debt each month. Owned by and private to its user: only they (or APP_API_KEY
+/// acting for them) read or change it. The payment plan itself is never stored; it is recomputed
+/// from current balances on every read (src/domain/payoff.ts).
+model PayoffPlan {
+  userId             String   @id
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// avalanche | snowball | minimums-only (PAYOFF_STRATEGY_IDS). Null until the user activates one.
+  activeStrategyId   String?
+  /// Extra toward debt each month in integer cents, used instead of the amount derived from the
+  /// profile (income minus category targets minus minimums). Null = use the derived amount.
+  extraOverrideCents Int?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 }

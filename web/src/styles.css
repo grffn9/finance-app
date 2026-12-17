@@ -1695,3 +1695,77 @@ tr.closed td {
   width: auto;
   height: auto;
 }
+
+/* ─── Debt Payoff ─────────────────────────────────────────────────────────── */
+.payoff-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.payoff-page h3 {
+  margin: 0 0 6px;
+}
+.payoff-extra-figure dd {
+  font-size: 1.35rem;
+}
+.payoff-override-pill {
+  margin-left: 8px;
+  font-size: 0.75rem;
+  vertical-align: middle;
+}
+.payoff-breakdown {
+  border-top: none;
+  padding-top: 0;
+}
+.payoff-override {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.payoff-override p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.payoff-strategies {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.payoff-strategy .section-title-row {
+  margin-bottom: 6px;
+}
+.payoff-strategy h4 {
+  margin: 0;
+  font-size: 15px;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--fg);
+  font-family: var(--font-serif);
+}
+.payoff-strategy.is-active {
+  border-color: var(--accent);
+}
+.payoff-table th[scope='row'] {
+  /* Row headers read like the cells beside them: the debt's name as typed, not a column label. */
+  font-size: inherit;
+  font-weight: 550;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--fg);
+  background: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.payoff-table tbody tr:last-child th {
+  border-bottom: 0;
+}
+.payoff-table th[scope='row'] .pill {
+  margin-left: 6px;
+}

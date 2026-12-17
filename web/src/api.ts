@@ -1,6 +1,6 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, NewMember, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+  AppConfig, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, NewMember, PayoffPlanView, PayoffSettings, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
 } from './types';
 
 export class ApiError extends Error {
@@ -127,6 +127,11 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     unarchiveCategoryTarget: (targetId: string) => request<CategoryTarget>('POST', `/api/category-targets/${enc(targetId)}/unarchive`, {}),
     setCategoryTargetSharing: (targetId: string, isShared: boolean) =>
       request<SharingResult>('PATCH', `/api/category-targets/${enc(targetId)}/sharing`, { isShared }),
+    /** The signed-in member's payment plan, rebuilt from current balances on every call. */
+    getPayoffPlan: (scope: Scope = 'personal') => request<PayoffPlanView>('GET', `/api/payoff-plan?scope=${enc(scope)}`),
+    activatePayoffStrategy: (strategyId: string) => request<PayoffSettings>('PUT', '/api/payoff-plan/strategy', { strategyId }),
+    /** Cents to use instead of the derived extra, or null to go back to the derived amount. */
+    setExtraOverride: (extraOverrideCents: number | null) => request<PayoffSettings>('PUT', '/api/payoff-plan/extra', { extraOverrideCents }),
     getTransactions: (scope: Scope = 'household', limit = 200) => request<Transaction[]>('GET', `/api/transactions?scope=${enc(scope)}&limit=${limit}`),
     createManualTransaction: (txn: ManualTransactionInput) => request<Transaction>('POST', '/api/transactions', txn),
     deleteManualTransaction: (transactionId: string) => request<null>('DELETE', `/api/transactions/${enc(transactionId)}`),

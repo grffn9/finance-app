@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CategoryTarget } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { canModify, canRead, isCategoryTargetVisible, type Scope, type Viewer, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
+import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
 import {
   debtPaydownCapacity,
   isIsoCalendarDay,
@@ -320,6 +320,17 @@ export class SpendingService {
     const capacityTargets = targets.filter((t) => t.userId === capacityUserId);
     const capacity = await this.computeCapacity(capacityUserId, viewer, isoDayToUtcDate(asOf, 12), capacityTargets);
     return { asOf, scope, ...bounds, targets, archivedTargets: all.filter((t) => t.isArchived), totals: spendingTotals(targets), capacity };
+  }
+
+  /**
+   * `userId`'s monthly money left for debt, as the Spending page shows it: profile income (after its
+   * estimated taxes) minus their active category targets' monthly equivalents minus their debts'
+   * minimum payments, floored at 0. Read fresh on every call.
+   */
+  async debtCapacity(userId: string, today: Date = new Date()): Promise<SpendingCapacitySummary> {
+    const active = await this.db.categoryTarget.findMany({ where: { userId, isArchived: false }, select: { cadence: true, amountCents: true } });
+    const targets = active.map((t) => ({ monthlyEquivalentCents: monthlyEquivalentCents(t.cadence as TargetCadence, t.amountCents) }));
+    return this.computeCapacity(userId, userViewer(userId), isoDayToUtcDate(localIsoDay(today), 12), targets);
   }
 
   private async computeCapacity(
