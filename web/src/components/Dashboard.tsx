@@ -20,6 +20,12 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [
 /** Admins only: the server refuses everyone else too. */
 const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' || user.isAdmin);
 
+/**
+ * The "Viewing" choice that shows the signed-in member's records plus what other members shared. The
+ * other choices are one member each: all of your own, or only what someone else shared.
+ */
+const HOUSEHOLD = 'household';
+
 function savedTab(user: SessionUser): Tab {
   const saved = local.get(KEYS.tab);
   return tabsFor(user).some(([id]) => id === saved) ? (saved as Tab) : 'accounts';
@@ -42,6 +48,7 @@ interface DashboardProps {
 export function Dashboard({ api, user: me, onLogout, onUnauthorized }: DashboardProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [users, setUsers] = useState<User[] | null>(null);
+  /** A member's id, or HOUSEHOLD. */
   const [userId, setUserId] = useState<string | null>(null);
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,13 +83,16 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
   );
 
   /**
-   * Loads a user's data. A response is dropped if another reload started after it or a different
-   * user is now selected, so a slow request can never replace newer data.
+   * Loads a member's data, or the household's. A response is dropped if another reload started after
+   * it or a different view is now selected, so a slow request can never replace newer data. The
+   * server leaves out whatever the signed-in member may not see.
    */
   const reload = useCallback(
     async (id: string) => {
       const generation = ++reloadGeneration.current;
-      const [connections, debts] = await Promise.all([api.getConnections(id), api.getDebts(id)]);
+      const [connections, debts] = await Promise.all(
+        id === HOUSEHOLD ? [api.getHouseholdConnections(), api.getHouseholdDebts()] : [api.getConnections(id), api.getDebts(id)],
+      );
       if (generation !== reloadGeneration.current || id !== activeUser.current) return;
       setData({ connections, debts });
     },
@@ -106,7 +116,7 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
             if (receivedRedirectUri) window.history.replaceState(null, '', window.location.pathname);
             if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
             else await api.exchangePublicToken(s.userId, publicToken);
-            await reload(s.userId);
+            await reload(activeUser.current ?? s.userId);
           }),
         onExit: (message) => {
           if (message) setError(message);
@@ -115,10 +125,11 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
     [api, reload, run],
   );
 
+  /** Banks are always linked for the signed-in member, whoever's data is on screen. */
   const startLink = (connectionId?: string) =>
     run(async () => {
-      const { linkToken } = await api.createLinkToken(userId!, connectionId);
-      const s: LinkSession = { linkToken, connectionId: connectionId ?? null, userId: userId! };
+      const { linkToken } = await api.createLinkToken(me.id, connectionId);
+      const s: LinkSession = { linkToken, connectionId: connectionId ?? null, userId: me.id };
       linkSession.save(s); // needed if an OAuth bank redirects the whole page away and back
       launchLink(s);
     });
@@ -137,7 +148,7 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
         // Back from an OAuth bank (Schwab, Capital One): resume the Link flow we started.
         if (isOAuthReturn()) {
           const saved = linkSession.load();
-          if (saved && list.some((u) => u.id === saved.userId)) {
+          if (saved && saved.userId === me.id) {
             selectUser(saved.userId);
             launchLink(saved, window.location.href);
             return;
@@ -147,7 +158,8 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
         }
 
         const remembered = local.get(KEYS.userId);
-        selectUser((list.find((u) => u.id === remembered) ?? list.find((u) => u.id === me.id) ?? list[0])?.id ?? null);
+        if (remembered === HOUSEHOLD && list.length > 0) selectUser(HOUSEHOLD);
+        else selectUser((list.find((u) => u.id === remembered) ?? list.find((u) => u.id === me.id) ?? list[0])?.id ?? null);
       } catch (err) {
         if (!discarded) handleError(err);
       }
@@ -185,7 +197,12 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
     [run, reload, userId],
   );
 
+  /** Owners only (the server refuses anyone else): shares a bank or an account/debt, then refreshes. */
+  const shareConnection = (connectionId: string, isShared: boolean) => saveThenRefresh(() => api.setConnectionSharing(connectionId, isShared));
+  const shareAccount = (accountId: string, isShared: boolean) => saveThenRefresh(() => api.setAccountSharing(accountId, isShared));
+
   const summary = useMemo(() => (data ? summarize(data.connections, data.debts) : null), [data]);
+  const viewing = users?.find((u) => u.id === userId);
 
   function pickTab(next: Tab) {
     local.set(KEYS.tab, next);
@@ -226,13 +243,14 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
                       {u.displayName}
                     </option>
                   ))}
+                  <option value={HOUSEHOLD}>Household</option>
                 </select>
               </label>
             )}
             <button
               type="button"
               className="primary"
-              disabled={!config?.plaid || !userId}
+              disabled={!config?.plaid}
               title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
               onClick={() => void startLink()}
             >
@@ -278,21 +296,33 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
 
         {tab === 'accounts' && data && summary && (
           <>
+            <p className="muted small view-hint">
+              {userId === HOUSEHOLD
+                ? 'Household: your own accounts and debts plus what other members have shared. Totals count only these.'
+                : userId !== me.id && viewing
+                  ? `Only what ${viewing.displayName} has shared with the household.`
+                  : 'Your accounts and debts. They are private to you until you share them with the household.'}
+            </p>
             <SummaryCards summary={summary} />
             <DebtsList
               debts={data.debts.debts}
-              onSaveTerms={(d, terms) => saveThenRefresh(() => api.saveDebtTerms(d.accountId, userId!, terms))}
-              onAddDebt={(debt) => saveThenRefresh(() => api.addManualDebt(userId!, debt))}
-              onUpdateBalance={(d, balanceCents) => saveThenRefresh(() => api.updateManualDebt(d.accountId, userId!, { balanceCents }))}
-              onDelete={(d) => saveThenRefresh(() => api.deleteManualDebt(d.accountId, userId!))}
+              meId={me.id}
+              onSaveTerms={(d, terms) => saveThenRefresh(() => api.saveDebtTerms(d.accountId, me.id, terms))}
+              onAddDebt={(debt) => saveThenRefresh(() => api.addManualDebt(me.id, debt))}
+              onUpdateBalance={(d, balanceCents) => saveThenRefresh(() => api.updateManualDebt(d.accountId, me.id, { balanceCents }))}
+              onDelete={(d) => saveThenRefresh(() => api.deleteManualDebt(d.accountId, me.id))}
+              onShare={(d, isShared) => shareAccount(d.accountId, isShared)}
             />
             <AccountsByBank
               connections={data.connections}
+              meId={me.id}
+              onShareConnection={(c, isShared) => shareConnection(c.id, isShared)}
+              onShareAccount={(a, isShared) => shareAccount(a.id, isShared)}
               onSync={(c) =>
                 run(async () => {
                   let syncError: unknown = null;
                   try {
-                    await api.syncConnection(c.id, userId!);
+                    await api.syncConnection(c.id, me.id);
                   } catch (err) {
                     if (err instanceof UnauthorizedError) throw err;
                     syncError = err;
@@ -310,7 +340,7 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
               onReconnect={(c) => startLink(c.id)}
               onRemove={(c) =>
                 run(async () => {
-                  await api.removeConnection(c.id, userId!);
+                  await api.removeConnection(c.id, me.id);
                   await reload(userId!);
                 })
               }

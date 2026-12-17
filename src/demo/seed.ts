@@ -1,6 +1,8 @@
 import type { Db } from '../db.js';
+import { API_KEY_VIEWER, userViewer } from '../domain/ownership.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
 import { hashPassword } from '../lib/password.js';
+import { simulationFormId } from '../services/simulationService.js';
 import { buildDemoForm, buildDemoRows, DEMO_ID_PREFIX } from './build.js';
 
 export { DEMO_ID_PREFIX };
@@ -71,7 +73,7 @@ export async function seedDemo(db: Db, opts: SeedOptions = {}): Promise<SeedSumm
   await db.$transaction(
     async (tx) => {
       await assertOnlyDemoData(tx);
-      // Everything below a user cascades. The form and runs are household-wide, so they go too.
+      // Everything below a user cascades. Forms and runs aren't tied to a user row, so they go too.
       await tx.user.deleteMany({ where: { id: { startsWith: DEMO_ID_PREFIX } } });
       await tx.simulationRun.deleteMany();
       await tx.simulationForm.deleteMany();
@@ -83,7 +85,12 @@ export async function seedDemo(db: Db, opts: SeedOptions = {}): Promise<SeedSumm
       await tx.manualDebtTerms.createMany({ data: rows.manualTerms });
       await tx.balanceSnapshot.createMany({ data: rows.snapshots });
       await tx.transaction.createMany({ data: rows.transactions });
-      if (form) await tx.simulationForm.create({ data: { id: 'household', formJson: JSON.stringify(form) } });
+      // The same answers for APP_API_KEY ("household") and each demo member's own form: the demo shares
+      // everything, so each member sees the whole household.
+      if (form) {
+        const formJson = JSON.stringify(form);
+        await tx.simulationForm.createMany({ data: [API_KEY_VIEWER, ...rows.users.map((u) => userViewer(u.id!))].map((v) => ({ id: simulationFormId(v), formJson })) });
+      }
     },
     { timeout: 60_000 },
   );

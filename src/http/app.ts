@@ -108,6 +108,12 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
       : reply.type('text/html; charset=utf-8').send(notBuiltPage),
   );
 
+  // Databases from before per-record ownership: give old accounts and transactions their owner.
+  // (Optional call: some tests build the app around a partial set of services.)
+  app.addHook('onReady', async () => {
+    await services.records?.backfillOwnership();
+  });
+
   registerAuthRoutes(app, env, services);
   registerApiRoutes(app, env, services);
   registerWebhookRoutes(app, services);

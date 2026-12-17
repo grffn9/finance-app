@@ -5,6 +5,7 @@ import { createProviders, type Providers } from './providers/registry.js';
 import { AuthService } from './services/authService.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtService } from './services/debtService.js';
+import { RecordsService } from './services/recordsService.js';
 import { type SimulationEngine, SimulationService } from './services/simulationService.js';
 import { SyncService, type Logger } from './services/syncService.js';
 
@@ -14,6 +15,7 @@ export interface AppServices {
   sync: SyncService;
   connections: ConnectionService;
   debts: DebtService;
+  records: RecordsService;
   simulation: SimulationService;
   auth: AuthService;
 }
@@ -36,6 +38,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     sync,
     connections: new ConnectionService(db, providers, cipher, sync),
     debts,
+    records: new RecordsService(db),
     auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine),
   };

@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
+import type { Prisma } from '@prisma/client';
+import { API_KEY_VIEWER, ownedAccount, type Scope, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { DEBT_ACCOUNT_TYPES, MANUAL_INSTITUTION_NAME, MANUAL_PROVIDER, type AccountType } from '../domain/types.js';
 
 export type TermSource = 'provider' | 'manual' | null;
 
 export interface DebtView {
   accountId: string;
+  /** Owner of the debt. Only they can change it or its sharing. */
+  userId: string;
+  ownerDisplayName: string;
+  /** Shared with the household on its own (the owner's switch). */
+  isShared: boolean;
+  /** Shared because its whole bank is shared. */
+  connectionShared: boolean;
   connectionId: string;
   institutionName: string;
   connectionStatus: string;
@@ -42,6 +51,8 @@ export interface ManualTermsInput {
 }
 
 export interface ManualDebtInput extends ManualTermsInput {
+  /** Private unless the owner shares it with the household. */
+  isShared?: boolean;
   name: string;
   type: 'loan' | 'credit';
   subtype?: string | null;
@@ -79,10 +90,20 @@ function pick<T>(manual: T | null | undefined, provider: T | null | undefined): 
 export class DebtService {
   constructor(private readonly db: Db) {}
 
-  async listDebts(userId: string, today: Date = new Date()): Promise<DebtView[]> {
+  /** `userId`'s open debts that `viewer` may see: all of them for the owner and APP_API_KEY, only shared ones for anyone else. */
+  listDebts(userId: string, today: Date = new Date(), viewer: Viewer = API_KEY_VIEWER): Promise<DebtView[]> {
+    return this.query(visibleAccounts(viewer, 'household', userId), today);
+  }
+
+  /** Every open debt `viewer` may see: their own, plus (household scope) what other members shared. */
+  listVisibleDebts(viewer: Viewer, scope: Scope, today: Date = new Date()): Promise<DebtView[]> {
+    return this.query(visibleAccounts(viewer, scope), today);
+  }
+
+  private async query(visible: Prisma.AccountWhereInput, today: Date): Promise<DebtView[]> {
     const accounts = await this.db.account.findMany({
-      where: { isClosed: false, type: { in: [...DEBT_ACCOUNT_TYPES] }, connection: { userId } },
-      include: { connection: true, debtProfile: true, manualDebtTerms: true },
+      where: { AND: [visible, { isClosed: false, type: { in: [...DEBT_ACCOUNT_TYPES] } }] },
+      include: { connection: { include: { user: { select: { displayName: true } } } }, debtProfile: true, manualDebtTerms: true },
       orderBy: [{ currentBalanceCents: 'desc' }],
     });
 
@@ -102,6 +123,10 @@ export class DebtService {
 
       return {
         accountId: a.id,
+        userId: a.userId ?? a.connection.userId,
+        ownerDisplayName: a.connection.user.displayName,
+        isShared: a.isShared,
+        connectionShared: a.connection.isShared,
         connectionId: a.connectionId,
         institutionName: a.connection.institutionName,
         connectionStatus: a.connection.status,
@@ -127,8 +152,9 @@ export class DebtService {
     });
   }
 
+  /** Null unless the account is `userId`'s. */
   async setManualTerms(userId: string, accountId: string, input: ManualTermsInput) {
-    const account = await this.db.account.findFirst({ where: { id: accountId, connection: { userId } } });
+    const account = await this.db.account.findFirst({ where: { AND: [{ id: accountId }, ownedAccount(userId)] } });
     if (!account) return null;
     return this.db.manualDebtTerms.upsert({
       where: { accountId },
@@ -143,7 +169,7 @@ export class DebtService {
    */
   async addManualDebt(userId: string, input: ManualDebtInput, now: Date = new Date()): Promise<DebtView | null> {
     if (!(await this.db.user.findUnique({ where: { id: userId } }))) return null;
-    const { name, type, subtype, balanceCents, creditLimitCents, ...terms } = input;
+    const { name, type, subtype, balanceCents, creditLimitCents, isShared, ...terms } = input;
     const hasTerms = Object.values(terms).some((v) => v !== null && v !== undefined);
 
     const account = await this.db.$transaction(async (tx) => {
@@ -155,6 +181,8 @@ export class DebtService {
       return tx.account.create({
         data: {
           connectionId: conn.id,
+          userId,
+          isShared: isShared ?? false,
           externalId: randomUUID(),
           name,
           type,
@@ -213,7 +241,7 @@ export class DebtService {
   }
 
   private async getDebt(userId: string, accountId: string, today: Date) {
-    return (await this.listDebts(userId, today)).find((d) => d.accountId === accountId) ?? null;
+    return (await this.query({ AND: [{ id: accountId }, ownedAccount(userId)] }, today))[0] ?? null;
   }
 }
 

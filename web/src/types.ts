@@ -34,8 +34,17 @@ export interface AppConfig {
   plaid: { environment: string } | null;
 }
 
+/**
+ * Every bank, account and debt belongs to one member (`userId`) and is private to them until they
+ * share it with the household (`isShared`). Only the owner can change or share it; the server
+ * enforces this and leaves out what the signed-in member may not see.
+ */
 export interface Account {
   id: string;
+  /** Owner. */
+  userId: string;
+  /** Shared with the household on its own. */
+  isShared: boolean;
   name: string;
   mask: string | null;
   type: AccountType;
@@ -49,17 +58,30 @@ export interface Account {
 
 export interface Connection {
   id: string;
+  /** Owner. */
+  userId: string;
+  ownerDisplayName: string;
+  /** The whole bank, every account under it, is shared with the household. */
+  isShared: boolean;
   provider: string;
   institutionName: string;
   status: ConnectionStatus;
   statusReason: string | null;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  /** For another member's bank, only the accounts they shared. */
   accounts: Account[];
 }
 
 export interface Debt {
   accountId: string;
+  /** Owner. */
+  userId: string;
+  ownerDisplayName: string;
+  /** Shared with the household on its own. */
+  isShared: boolean;
+  /** Shared because its whole bank is shared. */
+  connectionShared: boolean;
   connectionId: string;
   institutionName: string;
   connectionStatus: string;
@@ -113,6 +135,14 @@ export interface ManualDebtInput extends DebtTermsInput {
   subtype: string;
   balanceCents: number;
   creditLimitCents?: number | null;
+}
+
+/** What a sharing switch saved. */
+export interface SharingResult {
+  id: string;
+  kind: 'connection' | 'account' | 'transaction';
+  userId: string;
+  isShared: boolean;
 }
 
 export interface ManualDebtChanges {

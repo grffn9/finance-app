@@ -136,6 +136,8 @@ export class SyncService {
         creditLimitCents: a.creditLimitCents,
         apyBps: a.apyBps,
         balanceAsOf: now,
+        // The bank's owner owns its accounts; setting it on update too repairs rows from before ownership existed.
+        userId: conn.userId,
       };
       const row = await tx.account.upsert({
         where: { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } },
@@ -173,6 +175,7 @@ export class SyncService {
         category: t.category,
         categoryDetailed: t.categoryDetailed,
         pending: t.pending,
+        userId: conn.userId,
       };
       await tx.transaction.upsert({
         where: { accountId_externalId: { accountId, externalId: t.externalId } },

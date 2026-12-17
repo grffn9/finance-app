@@ -33,6 +33,7 @@ This service collects account, balance, transaction and debt-terms data through 
 | **Webhooks only trigger the same idempotent sync.** | Duplicate, out-of-order or missed webhooks do no harm. The scheduled sync remains the source of truth. |
 | **`DebtProfile` (from Plaid Liabilities) and `ManualDebtTerms` (typed by the user) are stored separately and merged per field when read.** | Liabilities doesn't cover every institution or account. You fill in any gaps once, and later syncs never overwrite them. |
 | **Append-only `BalanceSnapshot`.** | Supports "you paid down $X this month" without extra work. |
+| **Every bank connection, account and transaction has an owner (`userId`) and is private until its owner shares it (`isShared`). Checked on the server (`src/domain/ownership.ts`, `src/services/recordsService.ts`).** | Household members keep their own finances to themselves and choose what the household sees. Sharing a bank shares its accounts and their transactions; an account (or debt) or a single transaction can also be shared on its own. Debts added by hand are only ever shared one at a time, so each keeps its own switch and a new one starts private. Only owners change or share their records; `APP_API_KEY` scripts can act for any user. |
 
 ## Running with Docker Compose
 
@@ -79,10 +80,11 @@ The developer console (raw tables, logs) is still at http://127.0.0.1:3000/conso
 Run `npm run dev` and `npm run web:dev` side by side, then open http://localhost:5173. Vite reloads on every save and forwards `/api` to the server on :3000. Rebuild with `npm run web:build` when you want `:3000` to serve the latest version. No server restart is needed.
 
 The dashboard shows:
+- **Viewing:** your own records (private to you until shared), another member (only what they shared), or **Household** (yours plus everything shared with the household). Summary totals count only what is on screen.
 - **Summary:** total owed, minimum payments (noting any that are unknown), cash in checking and savings, and the next payment due.
-- **Debts:** balance, APR, minimum payment and due date for each card and loan, with overdue and missing-details flags. **Add details / Edit** saves manual terms. Leave a field blank to fall back to the bank's value. **Add a debt** adds one no bank reports (an IRS payment plan, a private lender); those get **Update balance** and **Delete**. A debt's "Payments show in the bank as" text keeps its payments out of spending when the bank files them as something other than a loan payment.
-- **Accounts:** every account grouped by bank login, with **Sync now**, **Reconnect** (update mode; no new Plaid slot) and **Remove**.
-- **Simulation:** the household's simulation inputs, and the results of the latest run (see [Simulation engine](#simulation-engine)).
+- **Debts:** balance, APR, minimum payment and due date for each card and loan, with overdue and missing-details flags. **Add details / Edit** saves manual terms. Leave a field blank to fall back to the bank's value. **Add a debt** adds one no bank reports (an IRS payment plan, a private lender); those get **Update balance** and **Delete**. **Share** on your own debt shows it to the household; another member's shared debt says who shared it and can't be changed. A debt's "Payments show in the bank as" text keeps its payments out of spending when the bank files them as something other than a loan payment.
+- **Accounts:** every account grouped by bank login, with **Sync now**, **Reconnect** (update mode; no new Plaid slot) and **Remove**, and a **Share** switch for the whole bank and for each account. Only on your own banks.
+- **Simulation:** your simulation inputs (your records plus what others shared), and the results of the latest run (see [Simulation engine](#simulation-engine)).
 
 If you set `PLAID_REDIRECT_URI`, it must be the exact origin where you clicked **Connect a bank**. The saved Link session lives in that origin's browser storage, so `localhost` and `127.0.0.1` count as different sites:
 
@@ -96,7 +98,7 @@ Restart the server after changing it, and register the same URI in the Plaid das
 Code layout: `web/src/api.ts` (typed API client), `summarize.ts` and `format.ts` (pure helpers), `plaid.ts` (Link wrapper), `components/`. Tests sit next to the code and run with `npm test`, in a simulated browser with a fake API and a fake Plaid.
 
 ### Demo household
-`npm run demo:seed` fills a separate `prisma/demo.db` with a detailed made-up household: 2 earners, 21 debts, 13 months of transactions and a filled-in simulation form. `npm run dev:demo` runs the app on it. Add `-- --blank-form` to seed the bank data only. Log in as `alex` (admin) or `sam` with the password `demo-password`. Your real `dev.db` is never touched. See [docs/demo-household.md](docs/demo-household.md).
+`npm run demo:seed` fills a separate `prisma/demo.db` with a detailed made-up household: 2 earners, 21 debts, 13 months of transactions and a filled-in simulation form. The demo members share everything with each other (each linked bank whole, each debt added by hand on its own), so either one sees the whole household; a debt added later starts private. `npm run dev:demo` runs the app on it. Add `-- --blank-form` to seed the bank data only. Log in as `alex` (admin) or `sam` with the password `demo-password`. Your real `dev.db` is never touched. See [docs/demo-household.md](docs/demo-household.md).
 
 ### Strategies
 The simulation compares the seven strategies in spec section 2 (minimums only, avalanche, snowball, emergency fund first, match first, invest the spread, hybrid). They're defined as templates in `src/simulation/strategies.ts`: each is a list of steps that monthly leftover money flows through, plus optional overrides of the household's strategy settings. To try another strategy, add one entry to `STRATEGY_TEMPLATES`; to rank debts another way, add one entry to `DEBT_ORDERS`. Both are checked when the module loads, and new strategies show up on the Simulation page, in each run's stored inputs and in its results on their own.
@@ -134,26 +136,32 @@ Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of
 
 Every `/api/*` route except login and logout needs either `Authorization: Bearer $APP_API_KEY` (CLI, scripts, console) or a signed-in session: the HTTP-only `finance_session` cookie the browser gets from login, or the same token sent as a bearer token (for the mobile app). Without one the answer is `401`. `/health`, `/healthz`, the static pages and `/webhooks/plaid` need no login. Passwords are hashed with scrypt; only a SHA-256 of each session token is stored.
 
+**Privacy.** A signed-in member sees their own connections, accounts, debts and transactions plus what other members shared with the household; anything else is left out of lists and totals, and asking for it by id is a `404`. Only the owner can change, delete, sync or share a record: another member gets `403` for a shared record (`404` for an unshared one). Members always act as themselves, so `userId` in bodies and queries may be left out; naming someone else in a change is a `403`. With `APP_API_KEY`, `userId` names the user the call acts for (required when creating records; a record that isn't theirs is a `404`), and lists cover every user. Older databases get their owners filled in on startup and by `npm run sync`.
+
 | Method & path | Purpose |
 |---|---|
 | `POST /api/auth/login` `{username, password}` | Sets the session cookie and returns `{user, token, expiresAt}`. `401` for a wrong username or password. Open without a login. |
 | `GET /api/auth/me` · `POST /api/auth/logout` | The signed-in user (`401` when nobody is); end this session and clear the cookie (`204`, open). |
 | `GET /api/members` · `POST /api/members` `{username, password, displayName?, isAdmin?}` | Admins only (`403` for other members; `APP_API_KEY` counts as admin). List household members; add one (`201`, `409` if the username is taken). |
-| `GET /api/users` | Everyone the dashboard can view: `id`, `displayName`, `username`, `isAdmin`, `createdAt`. Never a password hash. |
-| `POST /api/link/plaid/token` `{userId, connectionId?}` | Link token. Pass `connectionId` for update mode (re-auth). |
-| `POST /api/link/plaid/exchange` `{userId, publicToken}` | Save the Item and run the first sync. |
-| `GET /api/users/:id/connections` | Connections, statuses and accounts. The token is never returned. |
-| `GET /api/users/:id/debts` | **Main read model.** Each debt with its effective APR, minimum payment, due date and source, plus a `missing[]` list of fields still to fill in. |
+| `GET /api/users` | Every household member's `id`, `displayName`, `username`, `isAdmin`, `createdAt` (not what they own). Never a password hash. |
+| `POST /api/link/plaid/token` `{userId?, connectionId?}` | Link token. Pass `connectionId` for update mode (re-auth; owner only). |
+| `POST /api/link/plaid/exchange` `{userId?, publicToken}` | Save the Item (owned by that user, private) and run the first sync. |
+| `GET /api/users/:id/connections` | One member's connections, statuses and accounts, each with `userId`, `ownerDisplayName` and `isShared`. All of your own; for another member only what they shared (a bank they shared whole, or the accounts they shared, without sync errors). The token is never returned. |
+| `GET /api/connections?scope=household\|personal` | Connections you may see: your own, plus (household, the default) what others shared. |
+| `GET /api/users/:id/debts` | **Main read model.** Each debt with its effective APR, minimum payment, due date and source, plus a `missing[]` list of fields still to fill in, its owner (`userId`, `ownerDisplayName`), `isShared` and `connectionShared` (shared through its bank). Same visibility as connections; `totalOwedCents` counts only what is listed. |
+| `GET /api/debts?scope=household\|personal` | Debts you may see and their total: the household view (yours plus shared) or just yours. |
+| `PATCH /api/connections/:id/sharing` · `PATCH /api/accounts/:id/sharing` · `PATCH /api/transactions/:id/sharing` `{isShared}` | Owner only. Share a whole bank, one account or debt, or one transaction with the household, or make it private again. Returns `{id, kind, userId, isShared}`. The "Added by hand" connection can't be shared whole (`400`): share each of its debts instead. |
 | `PUT /api/accounts/:id/debt-terms` `{userId, aprBps?, minimumPaymentCents?, paymentDueDay?, paymentMatch?, notes?}` | Manual terms where Plaid has none. `paymentMatch` is text from the bank description of this debt's payments; matching transactions are left out of spending. |
-| `POST /api/users/:id/manual-debts` `{name, type: loan\|credit, subtype?, balanceCents, creditLimitCents?, …terms}` | Add a debt no bank reports. It goes under the user's one "Added by hand" connection (provider `manual`), which is never synced and has no Plaid Item. `201` with the debt. |
+| `POST /api/users/:id/manual-debts` `{name, type: loan\|credit, subtype?, balanceCents, creditLimitCents?, isShared?, …terms}` | Add a debt no bank reports (private unless `isShared`; members only for themselves). It goes under the user's one "Added by hand" connection (provider `manual`), which is never synced and has no Plaid Item. `201` with the debt. |
 | `PATCH /api/accounts/:id/manual-debt` `{userId, name?, balanceCents?, creditLimitCents?}` · `DELETE /api/accounts/:id?userId` | Update or delete a debt added by hand (balance changes are kept in balance history). `404` for a bank's account. |
-| `GET /api/accounts/:id/transactions?userId&from&to&limit` | Transactions for one account. |
-| `GET /api/accounts/:id/balance-history?userId` | Balance snapshots over time. |
-| `POST /api/connections/:id/sync` · `/reauth-complete` · `DELETE /api/connections/:id?userId` | Sync now, finish re-auth, revoke and delete. |
-| `GET /api/simulation` | Simulation form for the whole household: inputs derived from bank data (paychecks, spending, debt terms, balances), the saved form, assumption defaults, and required answers still `missing[]`. |
-| `PUT /api/simulation/form` | Save the form as a draft. |
+| `GET /api/accounts/:id/transactions?userId&from&to&limit` | Transactions for one account you own or that is shared with you. |
+| `GET /api/transactions?scope&userId&from&to&limit` · `GET /api/transactions/:id` | Transactions you may see: yours, plus (household) those shared on their own or through their account or bank. `accountId`/`accountName` are null when you may see the transaction but not its account. |
+| `GET /api/accounts/:id/balance-history?userId` | Balance snapshots over time (owner, or shared). |
+| `POST /api/connections/:id/sync` · `/reauth-complete` · `DELETE /api/connections/:id?userId` | Sync now, finish re-auth, revoke and delete (owner only). |
+| `GET /api/simulation` | Simulation form over what you may see (your records plus shared ones; `APP_API_KEY`: everyone's): inputs derived from bank data (paychecks, spending, debt terms, balances), your saved form, assumption defaults, and required answers still `missing[]`. Each member has their own form (blank until they save one) and runs. |
+| `PUT /api/simulation/form` | Save your form as a draft. |
 | `POST /api/simulation/runs` | Save the form and submit it. `422` with `missing[]` until required answers are filled in; otherwise `202` with a `runId` and status `running`. The engine runs in the server process, in the background. |
-| `GET /api/simulation/runs/:id` · `GET /api/simulation/runs/latest` | A run's `status` (`running`, `done` or `failed`), its `results` (scorecard, percentile bands over time, sensitivity runs) once done, or its `error`. `404` if there's no such run, or nothing has been simulated yet. |
+| `GET /api/simulation/runs/:id` · `GET /api/simulation/runs/latest` | One of your runs' (`APP_API_KEY`: any run's) `status` (`running`, `done` or `failed`), its `results` (scorecard, percentile bands over time, sensitivity runs) once done, or its `error`. `404` if there's no such run, or nothing has been simulated yet. |
 | `GET /api/simulation/runs/:id/paths/:strategyId?run=N` | One strategy's path month by month (each debt, pay, cash, savings, credit, events), replayed from the run's saved inputs: the expected path, or Monte Carlo run `N` (1 = the first). Money is in each month's dollars; divide by `deflators[i]` for today's. `404` for an unknown run or strategy, `400` for a run number out of range. |
 | `POST /webhooks/plaid` | Verifies the `Plaid-Verification` JWT. Unsigned requests get a 401. |
 
@@ -186,7 +194,7 @@ Every `/api/*` route except login and logout needs either `Authorization: Bearer
 
 ### 5. Keep these safe
 - **Back up `TOKEN_ENCRYPTION_KEY`** in a password manager. If you lose it, every bank has to be re-linked.
-- The server listens on `127.0.0.1`. Everyone signed in can currently see every user's data; per-owner privacy is still to come. Put it behind HTTPS before hosting it anywhere (set `PUBLIC_BASE_URL` to the https address so the session cookie is marked `Secure`), and keep `APP_API_KEY` as secret as an admin password.
+- The server listens on `127.0.0.1`. Members see only their own records and what others chose to share. Put it behind HTTPS before hosting it anywhere (set `PUBLIC_BASE_URL` to the https address so the session cookie is marked `Secure`), and keep `APP_API_KEY` as secret as an admin password.
 
 ## Known limits / next steps
 - After the first real Capital One link, check `GET /api/users/:id/debts`. If its `missing[]` lists APR, minimum payment or due date, Plaid Liabilities isn't covering that card, and you fill those in once through `debt-terms`.

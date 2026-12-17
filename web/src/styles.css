@@ -509,6 +509,25 @@ pre {
   gap: 8px;
   align-items: center;
 }
+
+/* Household sharing switch on an item its owner may share. */
+.share-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.share-toggle input {
+  margin: 0;
+}
+.share-toggle:has(input:disabled) {
+  cursor: default;
+  color: var(--muted);
+}
+.view-hint {
+  margin: 0 0 16px;
+}
 .debt-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));

@@ -1,5 +1,7 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
-import type { AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, Member, NewMember, SessionUser, User } from './types';
+import type {
+  AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, Member, NewMember, SessionUser, SharingResult, User,
+} from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -71,8 +73,19 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     createMember: (member: NewMember) => request<Member>('POST', '/api/members', member),
     getConfig: () => request<AppConfig>('GET', '/api/config'),
     getUsers: () => request<User[]>('GET', '/api/users'),
+    /** One member's banks: all of the signed-in member's own, only what they shared for anyone else. */
     getConnections: (userId: string) => request<Connection[]>('GET', `/api/users/${enc(userId)}/connections`),
     getDebts: (userId: string) => request<DebtsResponse>('GET', `/api/users/${enc(userId)}/debts`),
+    /** The household view: the signed-in member's own banks plus what other members shared. */
+    getHouseholdConnections: () => request<Connection[]>('GET', '/api/connections?scope=household'),
+    /** The household view of debts, with a total over only those. */
+    getHouseholdDebts: () => request<DebtsResponse>('GET', '/api/debts?scope=household'),
+    /** Owners only: shares a whole bank (every account under it) with the household, or stops. */
+    setConnectionSharing: (connectionId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/connections/${enc(connectionId)}/sharing`, { isShared }),
+    /** Owners only: shares one account or debt with the household, or stops. */
+    setAccountSharing: (accountId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/accounts/${enc(accountId)}/sharing`, { isShared }),
     saveDebtTerms: (accountId: string, userId: string, terms: DebtTermsInput) =>
       request<unknown>('PUT', `/api/accounts/${enc(accountId)}/debt-terms`, { userId, ...terms }),
     addManualDebt: (userId: string, debt: ManualDebtInput) => request<Debt>('POST', `/api/users/${enc(userId)}/manual-debts`, debt),

@@ -8,6 +8,12 @@
 //   * Calendar dates (transaction date, due dates) are "YYYY-MM-DD" strings, not DateTimes,
 //     so they never shift across time zones.
 //   * Enum-like columns are strings so the schema runs unchanged on SQLite and Postgres.
+//   * Privacy: every Connection, Account and Transaction belongs to a user (`userId`) and is
+//     private to them until its owner sets `isShared`. Sharing a Connection shares the whole bank
+//     (its accounts and their transactions); sharing an Account shares it and its transactions;
+//     a Transaction can also be shared on its own. Enforced server-side in src/domain/ownership.ts.
+//     Account.userId and Transaction.userId are nullable only so `prisma db push` can add them to
+//     an existing database; startup backfills them from the connection (RecordsService.backfillOwnership).
 
 generator client {
   provider = "prisma-client-js"
@@ -19,16 +25,18 @@ datasource db {
 }
 
 model User {
-  id          String       @id @default(cuid())
-  displayName String
-  createdAt   DateTime     @default(now())
+  id           String        @id @default(cuid())
+  displayName  String
+  createdAt    DateTime      @default(now())
   /// Login name, stored lowercase. Null for people added without a login (`npm run user:create -- "Alex"`).
-  username     String?      @unique
+  username     String?       @unique
   /// scrypt hash from src/lib/password.ts. Null when the person has no login.
   passwordHash String?
   /// Admins can add members.
-  isAdmin      Boolean      @default(false)
+  isAdmin      Boolean       @default(false)
   connections  Connection[]
+  accounts     Account[]
+  transactions Transaction[]
   sessions     Session[]
 }
 
@@ -65,6 +73,8 @@ model Connection {
   transactionsCursor    String?
   lastSyncedAt          DateTime?
   lastSyncError         String?
+  /// Shared with the household: every account under it (and their transactions) is visible to other members.
+  isShared              Boolean   @default(false)
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
   accounts              Account[]
@@ -77,6 +87,9 @@ model Account {
   id                    String            @id @default(cuid())
   connectionId          String
   connection            Connection        @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  /// Owner; always the connection's user. Null only on rows from before ownership columns existed.
+  userId                String?
+  user                  User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
   externalId            String
   name                  String
   officialName          String?
@@ -85,6 +98,8 @@ model Account {
   subtype               String?
   currency              String            @default("USD")
   isClosed              Boolean           @default(false)
+  /// Shared with the household: other members see this account, its debt terms and its transactions.
+  isShared              Boolean           @default(false)
   // Latest balance, denormalized for cheap reads. History lives in BalanceSnapshot.
   currentBalanceCents   Int?
   availableBalanceCents Int?
@@ -100,6 +115,7 @@ model Account {
   manualDebtTerms       ManualDebtTerms?
 
   @@unique([connectionId, externalId])
+  @@index([userId])
 }
 
 /// Append-only balance history — this is what powers "your debt went down $X this month".
@@ -116,24 +132,30 @@ model BalanceSnapshot {
 }
 
 model Transaction {
-  id           String   @id @default(cuid())
-  accountId    String
-  account      Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  externalId   String
-  amountCents  Int
-  currency     String   @default("USD")
-  date         String // YYYY-MM-DD
-  description  String
-  merchantName String?
-  category     String?
+  id               String   @id @default(cuid())
+  accountId        String
+  account          Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Owner; always the account's user. Null only on rows from before ownership columns existed.
+  userId           String?
+  user             User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  externalId       String
+  amountCents      Int
+  currency         String   @default("USD")
+  date             String // YYYY-MM-DD
+  description      String
+  merchantName     String?
+  category         String?
   /// Detailed personal-finance category (INCOME_WAGES, FOOD_AND_DRINK_GROCERIES, ...).
   categoryDetailed String?
-  pending      Boolean  @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  pending          Boolean  @default(false)
+  /// Shared with the household on its own, even when its account is private.
+  isShared         Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   @@unique([accountId, externalId])
   @@index([accountId, date])
+  @@index([userId, date])
 }
 
 /// Debt terms as reported by the provider (Plaid Liabilities). Overwritten on every sync.
@@ -172,7 +194,8 @@ model ManualDebtTerms {
   updatedAt           DateTime @updatedAt
 }
 
-/// The household's simulation form (what the user typed). One row; id is always "household".
+/// A simulation form (what the user typed). One per signed-in member (id "user:<userId>"), over the
+/// records they can see; id "household" is the APP_API_KEY form, which sees every record.
 model SimulationForm {
   id        String   @id @default("household")
   /// JSON-encoded SimulationForm (src/simulation/form.ts), validated on every read and write.
@@ -183,6 +206,9 @@ model SimulationForm {
 /// One click of "Simulate": the form as submitted and the inputs resolved from it.
 model SimulationRun {
   id          String   @id @default(cuid())
+  /// The member who ran it; only they can read it. Null for APP_API_KEY runs and runs from before
+  /// ownership existed, which only APP_API_KEY can read.
+  userId      String?
   /// engine_not_implemented | queued | running | done | failed
   status      String
   formJson    String
@@ -190,4 +216,6 @@ model SimulationRun {
   /// Engine output, once the engine exists.
   resultsJson String?
   createdAt   DateTime @default(now())
+
+  @@index([userId])
 }

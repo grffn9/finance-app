@@ -44,6 +44,9 @@ export const defaultRoutes = (): Routes => ({
   'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }],
   'GET /api/users/u_alex/connections': [connection()],
   'GET /api/users/u_alex/debts': debtsResponse([debt()]),
+  // The household view: the signed-in member's records plus what others shared.
+  'GET /api/connections': [connection()],
+  'GET /api/debts': debtsResponse([debt()]),
 });
 
 /**

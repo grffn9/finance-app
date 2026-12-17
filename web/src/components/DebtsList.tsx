@@ -3,6 +3,7 @@ import { formatApr, formatCents, formatDueDate } from '../format';
 import { type Debt, type DebtTermsInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
 import { AddDebtForm } from './AddDebtForm';
 import { EditTermsForm, FormInput, TOO_LARGE } from './EditTermsForm';
+import { SharedBy, ShareToggle } from './ShareToggle';
 
 const MISSING_LABEL: Record<MissingTerm, string> = { apr: 'APR', minimumPayment: 'minimum payment', dueDate: 'due date' };
 
@@ -10,12 +11,17 @@ type Open = { accountId: string; form: 'terms' | 'balance' } | null;
 
 export function DebtsList({
   debts,
+  meId,
   onSaveTerms,
   onAddDebt,
   onUpdateBalance,
   onDelete,
+  onShare,
 }: {
   debts: Debt[];
+  /** The signed-in member: only their own debts can be edited, deleted or shared. */
+  meId: string;
+  onShare: (debt: Debt, isShared: boolean) => Promise<unknown>;
   onSaveTerms: (debt: Debt, terms: DebtTermsInput) => Promise<boolean>;
   onAddDebt: (debt: ManualDebtInput) => Promise<boolean>;
   onUpdateBalance: (debt: Debt, balanceCents: number) => Promise<boolean>;
@@ -57,6 +63,8 @@ export function DebtsList({
         <ul className="debts">
           {debts.map((d) => {
             const nameId = `debt-${d.accountId}`;
+            // Another member's debt, here because they shared it: only they can change it.
+            const mine = d.userId === meId;
             return (
               <li key={d.accountId} aria-labelledby={nameId} className="card debt">
                 <div className="debt-head">
@@ -71,17 +79,21 @@ export function DebtsList({
                   </div>
                   <div className="flags">
                     {d.isOverdue && <span className="pill pill-bad">Overdue</span>}
-                    {d.isManual && !isOpen(d, 'balance') && (
+                    {!mine && <SharedBy name={d.ownerDisplayName} />}
+                    {mine && (
+                      <ShareToggle name={d.name} shared={d.isShared} inherited={d.connectionShared} onChange={(next) => onShare(d, next)} />
+                    )}
+                    {mine && d.isManual && !isOpen(d, 'balance') && (
                       <button type="button" onClick={() => setOpen({ accountId: d.accountId, form: 'balance' })}>
                         Update balance
                       </button>
                     )}
-                    {!isOpen(d, 'terms') && (
+                    {mine && !isOpen(d, 'terms') && (
                       <button type="button" onClick={() => setOpen({ accountId: d.accountId, form: 'terms' })}>
                         {d.missing.length ? 'Add details' : 'Edit'}
                       </button>
                     )}
-                    {d.isManual && (
+                    {mine && d.isManual && (
                       <button type="button" className="danger" onClick={() => remove(d)}>
                         Delete
                       </button>
@@ -96,7 +108,7 @@ export function DebtsList({
                   <Term label="Due" value={formatDueDate(d.nextPaymentDueDate)} source={d.dueDateSource} />
                 </dl>
 
-                {d.missing.length > 0 && (
+                {mine && d.missing.length > 0 && (
                   <p className="notice notice-warn small">
                     Missing: {d.missing.map((m, i) => (i === 0 ? MISSING_LABEL[m].replace(/^\w/, (c) => c.toUpperCase()) : MISSING_LABEL[m])).join(', ')}.
                     You can find {d.missing.length === 1 ? 'it' : 'these'} on your statement.

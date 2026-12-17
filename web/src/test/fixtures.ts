@@ -2,6 +2,8 @@ import type { Account, Connection, Debt, DebtsResponse } from '../types';
 
 export const account = (over: Partial<Account> = {}): Account => ({
   id: 'acc_checking',
+  userId: 'u_alex',
+  isShared: false,
   name: 'Checking',
   mask: '1111',
   type: 'depository',
@@ -16,6 +18,9 @@ export const account = (over: Partial<Account> = {}): Account => ({
 
 export const connection = (over: Partial<Connection> = {}): Connection => ({
   id: 'conn_schwab',
+  userId: 'u_alex',
+  ownerDisplayName: 'Alex',
+  isShared: false,
   provider: 'plaid',
   institutionName: 'Charles Schwab',
   status: 'active',
@@ -28,6 +33,10 @@ export const connection = (over: Partial<Connection> = {}): Connection => ({
 
 export const debt = (over: Partial<Debt> = {}): Debt => ({
   accountId: 'acc_venture',
+  userId: 'u_alex',
+  ownerDisplayName: 'Alex',
+  isShared: false,
+  connectionShared: false,
   connectionId: 'conn_capone',
   institutionName: 'Capital One',
   connectionStatus: 'active',

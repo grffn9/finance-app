@@ -1,4 +1,5 @@
 import type { Db } from '../db.js';
+import { API_KEY_VIEWER, type Viewer } from '../domain/ownership.js';
 import { type MonthRecord, replayPathAsync, simulateAsync } from '../simulation/engine.js';
 import { alignForm, emptyForm, parseForm, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
@@ -7,7 +8,10 @@ import { monthDeflator, type SimulationResults } from '../simulation/scorecard.j
 import type { DebtService } from './debtService.js';
 import type { Logger } from './syncService.js';
 
-const FORM_ID = 'household';
+/** The APP_API_KEY form, over every user's records (and the one form from before members had their own). */
+const HOUSEHOLD_FORM_ID = 'household';
+/** Each member's form covers only the records they may see, so it is theirs alone. */
+export const simulationFormId = (viewer: Viewer) => (viewer.kind === 'apiKey' ? HOUSEHOLD_FORM_ID : `user:${viewer.userId}`);
 const INTERRUPTED = 'The server restarted before this run finished. Simulate again.';
 const STOPPED = 'The server stopped before this run finished. Simulate again.';
 /** Waits before each retry of saving a finished run. */
@@ -57,7 +61,11 @@ export type ReplayResult = { ok: true; path: PathView } | { ok: false; status: 4
 /** Runs the engine over resolved inputs, giving up when `signal` aborts. Swappable so tests can make it fail. */
 export type SimulationEngine = (inputs: SimulationInputs, signal: AbortSignal) => Promise<SimulationResults>;
 
-/** The simulation form: derived bank data, what the household typed, and submitted runs. */
+/**
+ * The simulation form: derived bank data, what was typed, and submitted runs. Each is per viewer: a
+ * member simulates over their own records plus what others shared, and only they see their form and
+ * runs. APP_API_KEY simulates over everything (the "household" form) and can read every run.
+ */
 export class SimulationService {
   /** Runs still working in this process, so shutdown can wait for them to be saved. */
   private readonly inFlight = new Set<Promise<void>>();
@@ -71,17 +79,18 @@ export class SimulationService {
     private readonly engine: SimulationEngine = (inputs, signal) => simulateAsync(inputs, { signal, sensitivity: true }),
   ) {}
 
-  async getForm(today: Date = new Date()): Promise<SimulationFormView> {
-    const derived = await deriveHousehold(this.db, this.debts, today);
-    const saved = await this.loadForm();
+  async getForm(today: Date = new Date(), viewer: Viewer = API_KEY_VIEWER): Promise<SimulationFormView> {
+    const derived = await deriveHousehold(this.db, this.debts, today, viewer);
+    const saved = await this.loadForm(viewer);
     const form = saved ? alignForm(saved, derived) : emptyForm(derived);
     return { derived, form, saved: saved !== null, defaults: DEFAULTS, missing: resolveInputs(form, derived).missing };
   }
 
-  async saveForm(input: unknown): Promise<SimulationForm> {
+  async saveForm(input: unknown, viewer: Viewer = API_KEY_VIEWER): Promise<SimulationForm> {
     const form = parseForm(input);
     const formJson = JSON.stringify(form);
-    await this.db.simulationForm.upsert({ where: { id: FORM_ID }, create: { id: FORM_ID, formJson }, update: { formJson } });
+    const id = simulationFormId(viewer);
+    await this.db.simulationForm.upsert({ where: { id }, create: { id, formJson }, update: { formJson } });
     return form;
   }
 
@@ -89,14 +98,14 @@ export class SimulationService {
    * Saves the form, then resolves it against current bank data. With every required answer
    * present, records a run and starts the engine on it in the background; poll `getRun`.
    */
-  async run(input: unknown, today: Date = new Date()): Promise<RunResult> {
-    const form = await this.saveForm(input);
-    const derived = await deriveHousehold(this.db, this.debts, today);
+  async run(input: unknown, today: Date = new Date(), viewer: Viewer = API_KEY_VIEWER): Promise<RunResult> {
+    const form = await this.saveForm(input, viewer);
+    const derived = await deriveHousehold(this.db, this.debts, today, viewer);
     const { inputs, missing } = resolveInputs(form, derived);
     if (missing.length) return { ok: false, missing };
 
     const run = await this.db.simulationRun.create({
-      data: { status: 'running', formJson: JSON.stringify(form), inputsJson: JSON.stringify(inputs), createdAt: today },
+      data: { userId: viewer.kind === 'user' ? viewer.userId : null, status: 'running', formJson: JSON.stringify(form), inputsJson: JSON.stringify(inputs), createdAt: today },
     });
     // A background job must never reject: nothing would handle it, and it would take the server down.
     const job = this.execute(run.id, inputs)
@@ -106,13 +115,13 @@ export class SimulationService {
     return { ok: true, runId: run.id, status: 'running' };
   }
 
-  async getRun(id: string): Promise<RunView | null> {
-    const row = await this.db.simulationRun.findUnique({ where: { id } });
+  async getRun(id: string, viewer: Viewer = API_KEY_VIEWER): Promise<RunView | null> {
+    const row = await this.db.simulationRun.findFirst({ where: { id, ...runsOf(viewer) } });
     return row ? toView(row) : null;
   }
 
-  async latestRun(): Promise<RunView | null> {
-    const row = await this.db.simulationRun.findFirst({ orderBy: { createdAt: 'desc' } });
+  async latestRun(viewer: Viewer = API_KEY_VIEWER): Promise<RunView | null> {
+    const row = await this.db.simulationRun.findFirst({ where: runsOf(viewer), orderBy: { createdAt: 'desc' } });
     return row ? toView(row) : null;
   }
 
@@ -121,8 +130,8 @@ export class SimulationService {
    * path, or Monte Carlo run `run` (1 = the first). This uses today's engine, so a run saved before
    * an engine change may replay differently from what its scorecard summarized.
    */
-  async replay(runId: string, strategyId: string, run: number | null): Promise<ReplayResult> {
-    const row = await this.db.simulationRun.findUnique({ where: { id: runId } });
+  async replay(runId: string, strategyId: string, run: number | null, viewer: Viewer = API_KEY_VIEWER): Promise<ReplayResult> {
+    const row = await this.db.simulationRun.findFirst({ where: { id: runId, ...runsOf(viewer) } });
     if (!row) return { ok: false, status: 404, error: 'Simulation run not found' };
     const inputs = JSON.parse(row.inputsJson) as Partial<SimulationInputs>;
     const strategy = inputs.strategies?.find((s) => s.id === strategyId);
@@ -180,8 +189,17 @@ export class SimulationService {
     }
   }
 
-  private async loadForm(): Promise<SimulationForm | null> {
-    const row = await this.db.simulationForm.findUnique({ where: { id: FORM_ID } });
+  /**
+   * The viewer's own saved form, or null. A member never starts from another form: the "household"
+   * form is APP_API_KEY's, typed over everyone's records, so its answers may describe things the
+   * member may not see.
+   */
+  private loadForm(viewer: Viewer): Promise<SimulationForm | null> {
+    return this.readForm(simulationFormId(viewer));
+  }
+
+  private async readForm(id: string): Promise<SimulationForm | null> {
+    const row = await this.db.simulationForm.findUnique({ where: { id } });
     if (!row) return null;
     try {
       return parseForm(JSON.parse(row.formJson));
@@ -191,6 +209,9 @@ export class SimulationService {
     }
   }
 }
+
+/** Runs a viewer may read: a member only their own; APP_API_KEY every run. */
+const runsOf = (viewer: Viewer) => (viewer.kind === 'user' ? { userId: viewer.userId } : {});
 
 function toView(row: { id: string; status: string; createdAt: Date; resultsJson: string | null }): RunView {
   const stored = row.resultsJson ? (JSON.parse(row.resultsJson) as SimulationResults | { error: string }) : null;
