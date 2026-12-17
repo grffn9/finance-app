@@ -15,6 +15,7 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # Minutes between background syncs of every connection; 0 (default) disables the scheduler.
       SYNC_INTERVAL_MINUTES: ${SYNC_INTERVAL_MINUTES:-0}
       PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
       PLAID_SECRET: ${PLAID_SECRET:-}

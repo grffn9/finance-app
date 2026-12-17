@@ -61,7 +61,16 @@ export class SyncService {
     const results: SyncOutcome[] = [];
     // Sequential on purpose: a household's worth of connections doesn't need parallelism,
     // and it keeps us far from provider rate limits.
-    for (const c of connections) results.push(await this.syncConnection(c.id));
+    // One connection failing in a way syncOnce doesn't catch (e.g. a DB error) must not stop the rest.
+    for (const c of connections) {
+      try {
+        results.push(await this.syncConnection(c.id));
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        this.log.error({ connectionId: c.id, err: error }, 'sync failed');
+        results.push({ connectionId: c.id, ok: false, status: 'error', error });
+      }
+    }
     return results;
   }
 
