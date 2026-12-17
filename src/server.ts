@@ -1,6 +1,7 @@
 import { loadEnv, plaidEnabled } from './config/env.js';
 import { consoleLogger, createServices } from './container.js';
 import { buildApp } from './http/app.js';
+import { registerHealthRoutes } from './http/routes/health.js';
 
 const env = loadEnv();
 const services = createServices(env, consoleLogger);
@@ -14,6 +15,7 @@ try {
 }
 
 const app = await buildApp(env, services);
+registerHealthRoutes(app, services.db);
 
 await app.listen({ host: env.HOST, port: env.PORT });
 app.log.info(

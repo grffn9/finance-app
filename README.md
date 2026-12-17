@@ -34,6 +34,15 @@ This service collects account, balance, transaction and debt-terms data through 
 | **`DebtProfile` (from Plaid Liabilities) and `ManualDebtTerms` (typed by the user) are stored separately and merged per field when read.** | Liabilities doesn't cover every institution or account. You fill in any gaps once, and later syncs never overwrite them. |
 | **Append-only `BalanceSnapshot`.** | Supports "you paid down $X this month" without extra work. |
 
+## Running with Docker Compose
+
+1. Copy `.env.example` to `.env`, run `npm run keys:generate`, and paste `APP_API_KEY` and `TOKEN_ENCRYPTION_KEY` into `.env`. Optionally set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 8 characters) to create the initial admin user on first start, and `APP_PORT` (defaults to `3000`).
+2. Start the server, built dashboard, and persistent SQLite volume with one command:
+   ```bash
+   docker compose up -d --build
+   ```
+3. Open http://127.0.0.1:3000 (or your `APP_PORT`). Database data is stored on the `finance_data` named volume and persists across `docker compose down` and `docker compose up`. Container health is checked via `GET /healthz`.
+
 ## Running it locally
 
 Requires Node 22.22.2+, 24.15.0+ or 26+. jsdom, which the dashboard tests use, requires these versions.
@@ -123,7 +132,7 @@ Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of
 
 ## API
 
-Every `/api/*` route except login and logout needs either `Authorization: Bearer $APP_API_KEY` (CLI, scripts, console) or a signed-in session: the HTTP-only `finance_session` cookie the browser gets from login, or the same token sent as a bearer token (for the mobile app). Without one the answer is `401`. `/health`, the static pages and `/webhooks/plaid` need no login. Passwords are hashed with scrypt; only a SHA-256 of each session token is stored.
+Every `/api/*` route except login and logout needs either `Authorization: Bearer $APP_API_KEY` (CLI, scripts, console) or a signed-in session: the HTTP-only `finance_session` cookie the browser gets from login, or the same token sent as a bearer token (for the mobile app). Without one the answer is `401`. `/health`, `/healthz`, the static pages and `/webhooks/plaid` need no login. Passwords are hashed with scrypt; only a SHA-256 of each session token is stored.
 
 | Method & path | Purpose |
 |---|---|

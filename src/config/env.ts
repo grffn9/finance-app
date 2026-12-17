@@ -16,6 +16,7 @@ const schema = z
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     HOST: z.string().default('127.0.0.1'),
     PORT: z.coerce.number().int().positive().default(3000),
+    APP_PORT: z.coerce.number().int().positive().default(3000),
     DATABASE_URL: z.string().min(1),
     APP_API_KEY: z.string().min(32, 'APP_API_KEY must be at least 32 chars (npm run keys:generate)'),
     TOKEN_ENCRYPTION_KEY: z
