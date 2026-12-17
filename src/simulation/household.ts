@@ -99,13 +99,14 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const since = new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
   // Only transactions on accounts the viewer sees whole: one shared on its own, from a private account,
   // would skew income and spending detection with a partial picture.
-  const txns = await db.transaction.findMany({
+  const rows = await db.transaction.findMany({
     where: { date: { gte: since }, account: { AND: [visibleAccounts(viewer), { isClosed: false, type: { in: ['depository', 'credit'] } }] } },
     select: {
       id: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true,
       category: true, categoryDetailed: true, pending: true,
     },
   });
+  const txns = rows.filter((t): t is typeof t & { accountId: string } => t.accountId !== null);
 
   // How payments on debts the bank doesn't file as loan payments show up (an IRS plan, as a tax payment).
   const paymentMatches = (

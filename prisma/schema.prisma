@@ -40,6 +40,7 @@ model User {
   sessions             Session[]
   financialProfile     FinancialProfile?
   manualAssetAccounts  ManualAssetAccount[]
+  categoryTargets      CategoryTarget[]
 }
 
 /// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
@@ -134,30 +135,33 @@ model BalanceSnapshot {
 }
 
 model Transaction {
-  id               String   @id @default(cuid())
-  accountId        String
-  account          Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  /// Owner; always the account's user. Null only on rows from before ownership columns existed.
+  id               String          @id @default(cuid())
+  accountId        String?
+  account          Account?        @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Owner; always the account's user (or creator for manual transactions). Null only on rows from before ownership columns existed.
   userId           String?
-  user             User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user             User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
   externalId       String
   amountCents      Int
-  currency         String   @default("USD")
+  currency         String          @default("USD")
   date             String // YYYY-MM-DD
   description      String
   merchantName     String?
   category         String?
   /// Detailed personal-finance category (INCOME_WAGES, FOOD_AND_DRINK_GROCERIES, ...).
   categoryDetailed String?
-  pending          Boolean  @default(false)
+  categoryTargetId String?
+  categoryTarget   CategoryTarget? @relation(fields: [categoryTargetId], references: [id], onDelete: SetNull)
+  pending          Boolean         @default(false)
   /// Shared with the household on its own, even when its account is private.
-  isShared         Boolean  @default(false)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  isShared         Boolean         @default(false)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
 
   @@unique([accountId, externalId])
   @@index([accountId, date])
   @@index([userId, date])
+  @@index([categoryTargetId, date])
 }
 
 /// Debt terms as reported by the provider (Plaid Liabilities). Overwritten on every sync.
@@ -263,4 +267,30 @@ model ManualAssetAccount {
   updatedAt    DateTime @updatedAt
 
   @@index([userId])
+}
+
+/// Weekly or monthly spending target for a category, owned by a user and private by default.
+model CategoryTarget {
+  id            String        @id @default(cuid())
+  userId        String
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  /// weekly | monthly
+  cadence       String
+  /// Target spending limit in integer minor units (cents).
+  amountCents   Int
+  isArchived    Boolean       @default(false)
+  archivedAt    DateTime?
+  /// Trimmed, lower-cased name while the target is active; null once archived. The unique index
+  /// below makes the database refuse two active targets with the same name for one user, even
+  /// when two requests race (NULLs never collide, so archived targets may repeat a name).
+  activeNameKey String?
+  /// Shared with the household: visible in household spending views and totals.
+  isShared      Boolean       @default(false)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  transactions  Transaction[]
+
+  @@unique([userId, activeNameKey])
+  @@index([userId, isArchived])
 }

@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { type Api, UnauthorizedError } from '../api';
-import { formatCents } from '../format';
 import { SimulationPage } from '../simulation/SimulationPage';
 import type { SimulationView } from '../simulation/types';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
@@ -12,6 +10,7 @@ import { AccountsByBank } from './AccountsByBank';
 import { DebtsList } from './DebtsList';
 import { MembersPage } from './MembersPage';
 import { ProfilePage } from './ProfilePage';
+import { SpendingPage } from './SpendingPage';
 import { SummaryCards } from './SummaryCards';
 
 type Tab = 'accounts' | 'spending' | 'simulation' | 'profile' | 'members';
@@ -264,25 +263,6 @@ export function Dashboard({ api, user: me, profileData: externalProfile, onProfi
     };
   }, [api, profileData, data]);
 
-  const myMinimumsCents = useMemo(
-    () =>
-      data
-        ? data.debts.debts
-            .filter((d) => d.userId === me.id)
-            .reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0)
-        : 0,
-    [data, me.id],
-  );
-  const myIncomeCents = profileData?.profile.incomeCents ?? null;
-  const estimatedTakeHomeCents = useMemo(
-    () =>
-      myIncomeCents !== null
-        ? estimateMonthlyAfterTaxCents(myIncomeCents, profileData?.profile.effectiveStateTaxBps).monthlyNetCents
-        : null,
-    [myIncomeCents, profileData?.profile.effectiveStateTaxBps],
-  );
-  const budgetCapacityCents = estimatedTakeHomeCents !== null ? Math.max(0, estimatedTakeHomeCents - myMinimumsCents) : null;
-
   return (
     <div className="app">
       <header className="topbar">
@@ -363,36 +343,13 @@ export function Dashboard({ api, user: me, profileData: externalProfile, onProfi
         {tab === 'members' && me.isAdmin && <MembersPage api={api} onError={handleError} onChanged={refreshUsers} />}
 
         {tab === 'spending' && (
-          <section aria-labelledby="spending-heading" className="card">
-            <h2 id="spending-heading">Spending</h2>
-            {myIncomeCents !== null && estimatedTakeHomeCents !== null && budgetCapacityCents !== null ? (
-              <div className="spending-capacity">
-                <dl className="debt-stats">
-                  <div>
-                    <dt className="muted small">Monthly gross income</dt>
-                    <dd>{formatCents(myIncomeCents)}</dd>
-                  </div>
-                  <div>
-                    <dt className="muted small">Estimated monthly take-home</dt>
-                    <dd>{formatCents(estimatedTakeHomeCents)}</dd>
-                  </div>
-                  <div>
-                    <dt className="muted small">Minimum debt payments</dt>
-                    <dd>{formatCents(myMinimumsCents)}</dd>
-                  </div>
-                  <div>
-                    <dt className="muted small">Monthly budget capacity</dt>
-                    <dd>{formatCents(budgetCapacityCents)}</dd>
-                  </div>
-                </dl>
-                <p className="muted small" style={{ marginTop: 12 }}>
-                  Estimated after-tax monthly capacity from your profile gross income and tax location, minus minimum debt payments.
-                </p>
-              </div>
-            ) : (
-              <p className="muted">Set your monthly gross income in Profile to see your monthly budget capacity.</p>
-            )}
-          </section>
+          <SpendingPage
+            api={api}
+            me={me}
+            profileData={profileData}
+            refreshKey={linkRevision}
+            onError={handleError}
+          />
         )}
 
         {tab === 'accounts' && users && users.length === 0 && (

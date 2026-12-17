@@ -54,6 +54,28 @@ export function visibleConnections(viewer: Viewer, scope: Scope = 'household', o
   return scope === 'personal' ? ownedConnection(viewer.userId) : { OR: [ownedConnection(viewer.userId), shared] };
 }
 
+/** Category targets `viewer` may read: their own, plus (household scope) what other members shared. */
+export function visibleCategoryTargets(viewer: Viewer, scope: Scope = 'household', ownerId?: string): Prisma.CategoryTargetWhereInput {
+  if (viewer.kind === 'apiKey') return ownerId ? { userId: ownerId } : {};
+  if (ownerId) return ownerId === viewer.userId ? { userId: ownerId } : { userId: ownerId, isShared: true };
+  return scope === 'personal' ? { userId: viewer.userId } : { OR: [{ userId: viewer.userId }, { isShared: true }] };
+}
+
+/**
+ * The same rule as `visibleCategoryTargets`, for rows already read: true exactly when the row
+ * matches that filter. Lets one query read a wider set of targets and still pick out the visible ones.
+ */
+export function isCategoryTargetVisible(
+  viewer: Viewer,
+  scope: Scope,
+  ownerId: string | undefined,
+  row: { userId: string; isShared: boolean },
+): boolean {
+  if (viewer.kind === 'apiKey') return ownerId ? row.userId === ownerId : true;
+  if (ownerId) return row.userId === ownerId && (ownerId === viewer.userId || row.isShared);
+  return row.userId === viewer.userId || (scope === 'household' && row.isShared);
+}
+
 /** True when `viewer` may change a record owned by `ownerId`. Only owners change their records; APP_API_KEY may change any. */
 export const canModify = (viewer: Viewer, ownerId: string) => viewer.kind === 'apiKey' || viewer.userId === ownerId;
 

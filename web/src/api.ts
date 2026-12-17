@@ -1,6 +1,6 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, Member, NewMember, ProfileData, SessionUser, SharingResult, User,
+  AppConfig, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, NewMember, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
 } from './types';
 
 export class ApiError extends Error {
@@ -118,6 +118,20 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     updateProfileAccount: (accountId: string, changes: ManualAssetAccountChanges) =>
       request<ManualAssetAccount>('PATCH', `/api/profile/accounts/${enc(accountId)}`, changes),
     deleteProfileAccount: (accountId: string) => request<null>('DELETE', `/api/profile/accounts/${enc(accountId)}`),
+    getSpendingSummary: (scope: Scope = 'household', asOf?: string) =>
+      request<SpendingSummaryResponse>('GET', `/api/spending/summary?${new URLSearchParams({ scope, ...(asOf ? { asOf } : {}) })}`),
+    createCategoryTarget: (target: CategoryTargetInput) => request<CategoryTarget>('POST', '/api/category-targets', target),
+    updateCategoryTarget: (targetId: string, changes: CategoryTargetChanges) =>
+      request<CategoryTarget>('PATCH', `/api/category-targets/${enc(targetId)}`, changes),
+    archiveCategoryTarget: (targetId: string) => request<CategoryTarget>('POST', `/api/category-targets/${enc(targetId)}/archive`, {}),
+    unarchiveCategoryTarget: (targetId: string) => request<CategoryTarget>('POST', `/api/category-targets/${enc(targetId)}/unarchive`, {}),
+    setCategoryTargetSharing: (targetId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/category-targets/${enc(targetId)}/sharing`, { isShared }),
+    getTransactions: (scope: Scope = 'household', limit = 200) => request<Transaction[]>('GET', `/api/transactions?scope=${enc(scope)}&limit=${limit}`),
+    createManualTransaction: (txn: ManualTransactionInput) => request<Transaction>('POST', '/api/transactions', txn),
+    deleteManualTransaction: (transactionId: string) => request<null>('DELETE', `/api/transactions/${enc(transactionId)}`),
+    setTransactionSharing: (transactionId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/transactions/${enc(transactionId)}/sharing`, { isShared }),
   };
 }
 

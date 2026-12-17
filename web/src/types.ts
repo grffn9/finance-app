@@ -140,7 +140,7 @@ export interface ManualDebtInput extends DebtTermsInput {
 /** What a sharing switch saved. */
 export interface SharingResult {
   id: string;
-  kind: 'connection' | 'account' | 'transaction';
+  kind: 'connection' | 'account' | 'transaction' | 'categoryTarget';
   userId: string;
   isShared: boolean;
 }
@@ -209,3 +209,17 @@ export interface ProfileData {
   profile: FinancialProfile;
   accounts: ManualAssetAccount[];
 }
+
+export type { Scope } from '../../src/domain/ownership';
+export type { TargetCadence } from '../../src/domain/spending';
+export type { TransactionView as Transaction } from '../../src/services/recordsService';
+export type {
+  CategoryTargetView as CategoryTarget,
+  CategoryTargetSummary,
+  ManualTransactionCreateInput as ManualTransactionInput,
+  SpendingCapacitySummary,
+  SpendingSummaryResponse,
+  SpendingTotals,
+  TargetCreateInput as CategoryTargetInput,
+  TargetUpdateInput as CategoryTargetChanges,
+} from '../../src/services/spendingService';

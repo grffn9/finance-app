@@ -50,7 +50,7 @@ export interface ConnectionView {
 export interface TransactionView {
   id: string;
   userId: string;
-  /** Null when the viewer may see this transaction but not its account. */
+  /** Null when the viewer may see this transaction but not its account, or for manual purchases. */
   accountId: string | null;
   accountName: string | null;
   amountCents: number;
@@ -59,11 +59,19 @@ export interface TransactionView {
   description: string;
   merchantName: string | null;
   category: string | null;
+  /**
+   * The category target this purchase is logged against, with its current name. Both are null when
+   * the viewer may not read that target (another member's purchase shared while its target stays
+   * private), so sharing a purchase never reveals a private target.
+   */
+  categoryTargetId: string | null;
+  categoryTargetName: string | null;
   pending: boolean;
   /** Shared on its own. */
   isShared: boolean;
   /** Visible to the household through its account or bank. */
   accountShared: boolean;
+  isManual: boolean;
 }
 
 export interface TransactionQuery {
@@ -155,9 +163,11 @@ export class RecordsService {
       select: { userId: true, isShared: true, account: { select: { userId: true, isShared: true, connection: { select: { userId: true, isShared: true } } } } },
     });
     if (!t) return null;
+    const ownerId = t.userId ?? t.account?.userId ?? t.account?.connection.userId;
+    if (!ownerId) return null;
     return {
-      ownerId: t.userId ?? t.account.userId ?? t.account.connection.userId,
-      shared: t.isShared || t.account.isShared || t.account.connection.isShared,
+      ownerId,
+      shared: t.isShared || Boolean(t.account?.isShared) || Boolean(t.account?.connection.isShared),
     };
   }
 
@@ -269,21 +279,27 @@ export class RecordsService {
         description: true,
         merchantName: true,
         category: true,
+        categoryTargetId: true,
+        categoryTarget: { select: { name: true, userId: true, isShared: true } },
         pending: true,
         isShared: true,
         account: { select: { name: true, userId: true, isShared: true, connection: { select: { userId: true, isShared: true } } } },
       },
     });
-    return rows.map(({ account, ...t }) => {
-      const ownerId = t.userId ?? account.userId ?? account.connection.userId;
-      const accountShared = account.isShared || account.connection.isShared;
-      const showAccount = canRead(viewer, ownerId, accountShared);
+    return rows.map(({ account, categoryTarget, ...t }) => {
+      const ownerId = (t.userId ?? account?.userId ?? account?.connection.userId)!;
+      const accountShared = account ? account.isShared || account.connection.isShared : false;
+      const showAccount = account ? canRead(viewer, ownerId, accountShared) : false;
+      const showTarget = categoryTarget ? canRead(viewer, categoryTarget.userId, categoryTarget.isShared) : false;
       return {
         ...t,
         userId: ownerId,
         accountId: showAccount ? t.accountId : null,
-        accountName: showAccount ? account.name : null,
+        accountName: showAccount && account ? account.name : null,
+        categoryTargetId: showTarget ? t.categoryTargetId : null,
+        categoryTargetName: showTarget && categoryTarget ? categoryTarget.name : null,
         accountShared,
+        isManual: t.accountId === null,
       };
     });
   }

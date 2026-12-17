@@ -133,7 +133,7 @@ describe('ownership', () => {
     const txns = await db.transaction.findMany({ include: { account: { include: { connection: true } } } });
     expect(txns).toHaveLength(2);
     for (const t of txns) {
-      expect(t.userId).toBe(t.account.connection.userId);
+      expect(t.userId).toBe(t.account!.connection.userId);
       expect(t.isShared).toBe(false);
     }
   });

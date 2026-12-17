@@ -1,6 +1,8 @@
 import { vi } from 'vitest';
+import { debtPaydownCapacity, isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, periodBounds, spendingTotals, targetNameKey, targetPeriod } from '../../../src/domain/spending';
+import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { effectiveStateTaxBps, stateTaxRateBps } from '../../../src/simulation/taxTables';
-import type { FinancialProfile, ManualAssetAccount, ProfileData } from '../types';
+import type { CategoryTarget, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, Scope, TargetCadence, Transaction } from '../types';
 import { connection, debt, debtsResponse } from './fixtures';
 
 export interface FakeRequest {
@@ -87,7 +89,12 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     }
     return entry;
   };
-  const table: Routes = { ...defaultRoutes(), ...authRoutes(session, accounts), ...profileRoutes(session, profileFor), ...routes };
+  const targets: CategoryTarget[] = [];
+  const transactions: Transaction[] = [];
+  const table: Routes = {
+    ...defaultRoutes(), ...authRoutes(session, accounts), ...profileRoutes(session, profileFor),
+    ...spendingRoutes(session, profileFor, targets, transactions, () => table), ...routes,
+  };
   const requests: FakeRequest[] = [];
 
   const fetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -107,8 +114,8 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     if (path.startsWith('/api/') && !open && !session.user) return json(401, { error: 'Unauthorized' });
 
     const exact = table[`${method} ${path}`];
-    const accountMatch = exact === undefined ? path.match(/^\/api\/profile\/accounts\/([^/]+)$/) : null;
-    const route = exact ?? (accountMatch ? table[`${method} /api/profile/accounts/:accountId`] : undefined);
+    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions)\/[^/]+/) : null;
+    const route = exact ?? (param ? table[`${method} /api/${param[1]}/:${param[1] === 'profile/accounts' ? 'accountId' : 'id'}${path.slice(param[0].length)}`] : undefined);
     if (route === undefined) return json(404, { error: `No fake route for ${method} ${path}` });
     const out = typeof route === 'function' ? await (route as Handler)(req) : route;
     if (isReply(out)) return json(out.status, out.body);
@@ -123,6 +130,8 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     session,
     accounts,
     profiles,
+    targets,
+    transactions,
     /** Requests other than the initial page loads (GETs). */
     mutations: () => requests.filter((r) => r.method !== 'GET'),
   };
@@ -227,6 +236,130 @@ function json(status: number, body: unknown) {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function spendingRoutes(
+  session: { user: FakeAccount | null },
+  profileFor: (userId: string) => ProfileData,
+  targets: CategoryTarget[],
+  transactions: Transaction[],
+  getTable: () => Routes,
+): Routes {
+  let seq = 1;
+  const NOW = '2026-12-17T12:00:00.000Z';
+  const me = () => session.user!;
+  const query = (req: FakeRequest) => new URLSearchParams(req.url.split('?')[1] ?? '');
+  const scopeOf = (req: FakeRequest): Scope => (query(req).get('scope') === 'personal' ? 'personal' : 'household');
+  const idOf = (req: FakeRequest) => req.path.split('/')[3]!;
+  const sees = (r: { userId: string; isShared: boolean; accountShared?: boolean }, scope: Scope = 'household') =>
+    r.userId === me().id || (scope === 'household' && (r.isShared || Boolean(r.accountShared)));
+  /** Only the owner changes a target; others get a 404 (can't see it) or 403 (shared with them). */
+  const owned = (req: FakeRequest, then: (t: CategoryTarget) => unknown) => {
+    const t = targets.find((x) => x.id === idOf(req));
+    if (!t || !sees(t)) return reply(404, { error: 'Category target not found' });
+    return t.userId === me().id ? then(t) : reply(403, { error: 'Only its owner can change this category target' });
+  };
+  /** Like the server's unique (userId, activeNameKey) index: one active target per name per owner. */
+  const duplicate = (t: Pick<CategoryTarget, 'userId' | 'name'>, exceptId?: string) =>
+    targets.some((x) => x.userId === t.userId && x.id !== exceptId && !x.isArchived && targetNameKey(x.name) === targetNameKey(t.name))
+      ? reply(409, { error: `An active target named "${t.name}" already exists` })
+      : null;
+  const archive = (isArchived: boolean) => (req: FakeRequest) =>
+    owned(req, (t) => (!isArchived && duplicate(t, t.id)) || Object.assign(t, { isArchived, archivedAt: isArchived ? NOW : null }));
+  /** Like RecordsService: a purchase shows its target only to viewers who may read that target. */
+  const txView = (tx: Transaction): Transaction => {
+    const t = targets.find((x) => x.id === tx.categoryTargetId);
+    const show = t !== undefined && sees(t);
+    return { ...tx, categoryTargetId: show ? t.id : null, categoryTargetName: show ? t.name : null };
+  };
+
+  return {
+    'POST /api/category-targets': (req: FakeRequest) => {
+      const b = req.body ?? {};
+      const name = String(b.name ?? '').trim();
+      const cadence = (b.cadence === 'weekly' ? 'weekly' : 'monthly') as TargetCadence;
+      const amountCents = Number(b.amountCents ?? 0);
+      const created: CategoryTarget = {
+        id: `ct_${seq++}`, userId: me().id, ownerDisplayName: me().displayName, name, cadence, amountCents,
+        monthlyEquivalentCents: monthlyEquivalentCents(cadence, amountCents), isArchived: false, archivedAt: null,
+        isShared: Boolean(b.isShared), createdAt: NOW, updatedAt: NOW,
+      };
+      return duplicate(created) ?? (targets.push(created), reply(201, created));
+    },
+    'PATCH /api/category-targets/:id': (req: FakeRequest) =>
+      owned(req, (t) => {
+        const { name, cadence, amountCents, isShared } = (req.body ?? {}) as Partial<CategoryTarget>;
+        const next = { ...t, ...(name === undefined ? {} : { name: name.trim() }), ...(cadence && { cadence }), ...(amountCents === undefined ? {} : { amountCents }), ...(isShared === undefined ? {} : { isShared }) };
+        if (!next.isArchived && duplicate(next, t.id)) return duplicate(next, t.id);
+        return { ...Object.assign(t, next, { monthlyEquivalentCents: monthlyEquivalentCents(next.cadence, next.amountCents), updatedAt: NOW }) };
+      }),
+    'PATCH /api/category-targets/:id/sharing': (req: FakeRequest) =>
+      owned(req, (t) => {
+        t.isShared = req.body?.isShared === true;
+        return { id: t.id, kind: 'categoryTarget', userId: t.userId, isShared: t.isShared };
+      }),
+    'POST /api/category-targets/:id/archive': archive(true),
+    'POST /api/category-targets/:id/unarchive': archive(false),
+    'GET /api/transactions': (req: FakeRequest) =>
+      transactions.filter((tx) => sees(tx, scopeOf(req))).sort((a, b) => b.date.localeCompare(a.date)).map(txView),
+    'POST /api/transactions': (req: FakeRequest) => {
+      const b = req.body ?? {};
+      const targetId = typeof b.categoryTargetId === 'string' ? b.categoryTargetId : null;
+      const target = targets.find((t) => t.id === targetId && t.userId === me().id);
+      if (targetId && !target) return reply(404, { error: 'Category target not found' });
+      if (b.date !== undefined && !(typeof b.date === 'string' && isIsoCalendarDay(b.date))) return reply(400, { error: 'Use a real date written YYYY-MM-DD' });
+      const created: Transaction = {
+        id: `tx_${seq++}`, userId: me().id, accountId: null, accountName: null, amountCents: Number(b.amountCents ?? 0), currency: 'USD',
+        date: typeof b.date === 'string' ? b.date : localIsoDay(), description: String(b.description ?? ''), merchantName: null,
+        // Like the server: the target's name is never copied onto the purchase.
+        category: typeof b.category === 'string' && b.category.trim() ? b.category.trim() : null,
+        categoryTargetId: targetId, categoryTargetName: target?.name ?? null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
+      };
+      transactions.push(created);
+      return reply(201, created);
+    },
+    'PATCH /api/transactions/:id/sharing': (req: FakeRequest) => {
+      const tx = transactions.find((x) => x.id === idOf(req));
+      if (!tx || !sees(tx)) return reply(404, { error: 'Transaction not found' });
+      if (tx.userId !== me().id) return reply(403, { error: 'Only its owner can change this transaction' });
+      tx.isShared = req.body?.isShared === true;
+      return { id: tx.id, kind: 'transaction', userId: tx.userId, isShared: tx.isShared };
+    },
+    'DELETE /api/transactions/:id': (req: FakeRequest) => {
+      const idx = transactions.findIndex((x) => x.id === idOf(req) && x.userId === me().id && x.isManual);
+      if (idx === -1) return reply(404, { error: 'Transaction not found' });
+      transactions.splice(idx, 1);
+      return reply(204);
+    },
+    'GET /api/spending/summary': async (req: FakeRequest) => {
+      const scope = scopeOf(req);
+      const asOf = query(req).get('asOf') ?? localIsoDay();
+      const bounds = periodBounds(asOf);
+      const shown = targets.filter((t) => sees(t, scope)).map((t) => {
+        const { periodStart } = targetPeriod(bounds, t.cadence, 0, 0);
+        const spent = transactions
+          .filter((tx) => !tx.pending && sees(tx, scope) && tx.date >= periodStart && tx.date <= asOf)
+          .filter((tx) => tx.categoryTargetId === t.id || (tx.categoryTargetId === null && tx.userId === t.userId && tx.category !== null && targetNameKey(tx.category) === targetNameKey(t.name)))
+          .reduce((s, tx) => s + tx.amountCents, 0);
+        return { ...t, ...targetPeriod(bounds, t.cadence, t.amountCents, spent) };
+      });
+      const active = shown.filter((t) => !t.isArchived);
+      const { profile } = profileFor(me().id);
+      const route = getTable()[`GET /api/users/${me().id}/debts`] ?? getTable()['GET /api/debts'];
+      const debts = (typeof route === 'function' ? await (route as Handler)(req) : route) as DebtsResponse | undefined;
+      const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === me().id).reduce((s, d) => s + (d.minimumPaymentCents ?? 0), 0);
+      const activeTargetsMonthlyCents = active.filter((t) => t.userId === me().id).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
+      // Taxed for the summary's own day, like the server: a new year can change take-home.
+      const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, new Date(`${asOf}T12:00:00Z`)).monthlyNetCents;
+      return {
+        asOf, scope, ...bounds, targets: active, archivedTargets: shown.filter((t) => t.isArchived), totals: spendingTotals(active),
+        capacity: {
+          userId: me().id, monthlyGrossIncomeCents: profile.incomeCents, estimatedMonthlyTakeHomeCents: takeHome, minimumDebtPaymentsCents,
+          activeTargetsMonthlyCents, ...debtPaydownCapacity(takeHome, minimumDebtPaymentsCents, activeTargetsMonthlyCents),
+        },
+      };
+    },
+  };
 }
 
 /** A promise you resolve by hand, to hold a fake API response open. */

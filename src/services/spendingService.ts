@@ -1,0 +1,353 @@
+import { randomUUID } from 'node:crypto';
+import type { CategoryTarget } from '@prisma/client';
+import { z } from 'zod';
+import type { Db } from '../db.js';
+import { canModify, canRead, isCategoryTargetVisible, type Scope, type Viewer, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
+import {
+  debtPaydownCapacity,
+  isIsoCalendarDay,
+  isoDayToUtcDate,
+  localIsoDay,
+  monthlyEquivalentCents,
+  periodBounds,
+  type SpendingTotals,
+  spendingTotals,
+  TARGET_CADENCES,
+  type TargetCadence,
+  targetNameKey,
+  targetPeriod,
+} from '../domain/spending.js';
+import { estimateMonthlyAfterTaxCents } from '../simulation/tax.js';
+import { effectiveStateTaxBps } from '../simulation/taxTables.js';
+import { HttpError } from './connectionService.js';
+import type { DebtService } from './debtService.js';
+import type { TransactionView } from './recordsService.js';
+
+const MAX_STORED_CENTS = 2_147_483_647;
+const NOT_SPENDING = new Set(['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS', 'INCOME']);
+/** Prisma's error code: P2002 = unique index violated (a second active target with that name); P2025 = no row matched. */
+const prismaCode = (err: unknown) => (err as { code?: string } | null)?.code;
+/** Attempts at a conditional update before giving up on a target that keeps changing underneath. */
+const MAX_UPDATE_ATTEMPTS = 5;
+const withOwner = { user: { select: { displayName: true } } } as const;
+
+/** A real calendar day, YYYY-MM-DD. */
+export const isoCalendarDay = z.string().refine(isIsoCalendarDay, 'Use a real date written YYYY-MM-DD');
+
+const duplicateName = (name: string) => new HttpError(409, `An active target named "${name.trim()}" already exists`);
+
+export const targetCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Category name is required').max(80),
+  cadence: z.enum(TARGET_CADENCES),
+  amountCents: z.number().int().min(0).max(MAX_STORED_CENTS),
+  isShared: z.boolean().optional(),
+});
+export type TargetCreateInput = z.infer<typeof targetCreateSchema>;
+
+export const targetUpdateSchema = targetCreateSchema.partial().extend({ isArchived: z.boolean().optional() });
+export type TargetUpdateInput = z.infer<typeof targetUpdateSchema>;
+
+export const manualTransactionCreateSchema = z.object({
+  description: z.string().trim().min(1, 'Description is required').max(200),
+  amountCents: z.number().int().min(1, 'Amount must be greater than $0.00').max(MAX_STORED_CENTS),
+  date: isoCalendarDay.optional(),
+  category: z.string().trim().max(80).transform((s) => s || null).nullable().optional(),
+  categoryTargetId: z.string().min(1).max(64).nullable().optional(),
+  isShared: z.boolean().optional(),
+});
+export type ManualTransactionCreateInput = z.infer<typeof manualTransactionCreateSchema>;
+
+export interface CategoryTargetView {
+  id: string;
+  userId: string;
+  ownerDisplayName: string;
+  name: string;
+  cadence: TargetCadence;
+  amountCents: number;
+  monthlyEquivalentCents: number;
+  isArchived: boolean;
+  archivedAt: string | null;
+  isShared: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CategoryTargetSummary = CategoryTargetView & ReturnType<typeof targetPeriod>;
+
+export interface SpendingCapacitySummary {
+  userId: string | null;
+  monthlyGrossIncomeCents: number | null;
+  estimatedMonthlyTakeHomeCents: number | null;
+  minimumDebtPaymentsCents: number;
+  activeTargetsMonthlyCents: number;
+  remainingDebtPaydownCapacityCents: number | null;
+  overCommittedCents: number;
+}
+
+export type { SpendingTotals };
+
+export interface SpendingSummaryResponse extends ReturnType<typeof periodBounds> {
+  asOf: string;
+  scope: Scope;
+  targets: CategoryTargetSummary[];
+  archivedTargets: CategoryTargetSummary[];
+  totals: SpendingTotals;
+  capacity: SpendingCapacitySummary;
+}
+
+function toTargetView({ user, activeNameKey: _key, ...row }: CategoryTarget & { user: { displayName: string } }): CategoryTargetView {
+  const cadence = row.cadence as TargetCadence;
+  return {
+    ...row,
+    ownerDisplayName: user.displayName,
+    cadence,
+    monthlyEquivalentCents: monthlyEquivalentCents(cadence, row.amountCents),
+    archivedAt: row.archivedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+/**
+ * False when `viewer` may not see a record owned by `ownerId` (callers answer 404); throws 403 when
+ * they may see it but not change it. APP_API_KEY callers must name the owner if they name anyone.
+ */
+function mayChange(viewer: Viewer, ownerId: string, isShared: boolean, claimedUserId: string | undefined, what: string): boolean {
+  if (viewer.kind === 'apiKey') return claimedUserId === undefined || claimedUserId === ownerId;
+  if (!canRead(viewer, ownerId, isShared)) return false;
+  if (claimedUserId !== undefined && claimedUserId !== viewer.userId) throw new HttpError(403, 'You can only change your own records');
+  if (!canModify(viewer, ownerId)) throw new HttpError(403, `Only its owner can ${what}`);
+  return true;
+}
+
+/**
+ * Category targets (weekly and monthly), manual purchase logging, live period spending totals,
+ * and remaining debt-paydown capacity derived from profile income and minimum debt payments.
+ */
+export class SpendingService {
+  constructor(
+    private readonly db: Db,
+    private readonly debts: DebtService,
+  ) {}
+
+  /** Checks `viewer` may change `targetId` and returns its owner's id. */
+  private async authorizeChange(viewer: Viewer, targetId: string, claimedUserId?: string): Promise<string> {
+    const found = await this.db.categoryTarget.findUnique({ where: { id: targetId }, select: { userId: true, isShared: true } });
+    if (!found || !mayChange(viewer, found.userId, found.isShared, claimedUserId, 'change this category target')) {
+      throw new HttpError(404, 'Category target not found');
+    }
+    return found.userId;
+  }
+
+  async listTargets(viewer: Viewer, opts: { scope?: Scope; includeArchived?: boolean; ownerId?: string } = {}): Promise<CategoryTargetView[]> {
+    const rows = await this.db.categoryTarget.findMany({
+      where: { AND: [visibleCategoryTargets(viewer, opts.scope ?? 'household', opts.ownerId), opts.includeArchived ? {} : { isArchived: false }] },
+      include: withOwner,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(toTargetView);
+  }
+
+  async getTarget(viewer: Viewer, targetId: string, claimedUserId?: string): Promise<CategoryTargetView> {
+    // Check visibility in the same query that reads the target.
+    const owner = viewer.kind === 'apiKey' ? claimedUserId : undefined;
+    const row = await this.db.categoryTarget.findFirst({
+      where: { AND: [{ id: targetId }, visibleCategoryTargets(viewer, 'household', owner)] },
+      include: withOwner,
+    });
+    if (!row) throw new HttpError(404, 'Category target not found');
+    return toTargetView(row);
+  }
+
+  async createTarget(userId: string, input: TargetCreateInput): Promise<CategoryTargetView> {
+    if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
+    try {
+      const { isShared = false, ...fields } = input;
+      const created = await this.db.categoryTarget.create({
+        data: { userId, ...fields, isShared, activeNameKey: targetNameKey(input.name) },
+        include: withOwner,
+      });
+      return toTargetView(created);
+    } catch (err) {
+      // The (userId, activeNameKey) unique index decides, so two racing creates can't both win.
+      if (prismaCode(err) === 'P2002') throw duplicateName(input.name);
+      throw err;
+    }
+  }
+
+  async updateTarget(viewer: Viewer, targetId: string, changes: TargetUpdateInput, claimedUserId?: string, now: Date = new Date()): Promise<CategoryTargetView> {
+    await this.authorizeChange(viewer, targetId, claimedUserId);
+    const { isArchived, ...fields } = changes;
+
+    // Derive the unique key from the name and archive state. Retry if either changed after the read.
+    for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+      const existing = await this.db.categoryTarget.findUnique({ where: { id: targetId } });
+      if (!existing) throw new HttpError(404, 'Category target not found');
+      const nextName = changes.name ?? existing.name;
+      const archived = isArchived === undefined ? {} : { isArchived, archivedAt: isArchived ? (existing.archivedAt ?? now) : null };
+      try {
+        const updated = await this.db.categoryTarget.update({
+          where: { id: targetId, name: existing.name, isArchived: existing.isArchived },
+          data: { ...fields, ...archived, activeNameKey: (isArchived ?? existing.isArchived) ? null : targetNameKey(nextName) },
+          include: withOwner,
+        });
+        return toTargetView(updated);
+      } catch (err) {
+        if (prismaCode(err) === 'P2002') throw duplicateName(nextName);
+        if (prismaCode(err) !== 'P2025') throw err;
+      }
+    }
+    throw new HttpError(409, 'This category target was changed by another request; try again');
+  }
+
+  async setSharing(viewer: Viewer, targetId: string, isShared: boolean, claimedUserId?: string) {
+    const userId = await this.authorizeChange(viewer, targetId, claimedUserId);
+    await this.db.categoryTarget.update({ where: { id: targetId }, data: { isShared } });
+    return { id: targetId, kind: 'categoryTarget' as const, userId, isShared };
+  }
+
+  async createManualTransaction(userId: string, input: ManualTransactionCreateInput, today: Date = new Date()): Promise<TransactionView> {
+    if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
+    // RecordsService resolves the linked name only for viewers who may read the target.
+    const target = input.categoryTargetId
+      ? await this.db.categoryTarget.findUnique({ where: { id: input.categoryTargetId }, select: { id: true, userId: true, name: true } })
+      : null;
+    if (input.categoryTargetId && target?.userId !== userId) throw new HttpError(404, 'Category target not found');
+
+    const row = await this.db.transaction.create({
+      data: {
+        userId,
+        externalId: `manual:${randomUUID()}`,
+        amountCents: input.amountCents,
+        date: input.date ?? localIsoDay(today),
+        description: input.description,
+        category: input.category ?? null,
+        categoryTargetId: target?.id ?? null,
+        isShared: input.isShared ?? false,
+      },
+    });
+    // Only the owner gets here, and they may always read their own target.
+    const { id, amountCents, currency, date, description, merchantName, category, pending, isShared } = row;
+    return {
+      id, userId, accountId: null, accountName: null, amountCents, currency, date, description, merchantName, category,
+      categoryTargetId: target?.id ?? null, categoryTargetName: target?.name ?? null, pending, isShared, accountShared: false, isManual: true,
+    };
+  }
+
+  async deleteManualTransaction(viewer: Viewer, transactionId: string, claimedUserId?: string): Promise<boolean> {
+    const row = await this.db.transaction.findUnique({ where: { id: transactionId }, select: { userId: true, accountId: true, isShared: true } });
+    if (!row?.userId || !mayChange(viewer, row.userId, row.isShared, claimedUserId, 'delete this transaction')) return false;
+    if (row.accountId !== null) throw new HttpError(400, 'Synced bank transactions cannot be deleted manually');
+    return (await this.db.transaction.deleteMany({ where: { id: transactionId, accountId: null } })).count > 0;
+  }
+
+  async getSummary(viewer: Viewer, opts: { scope?: Scope; asOf?: string; userId?: string } = {}, today: Date = new Date()): Promise<SpendingSummaryResponse> {
+    const scope: Scope = opts.scope ?? 'household';
+    if (viewer.kind === 'user' && opts.userId !== undefined && opts.userId !== viewer.userId) {
+      throw new HttpError(403, 'You can only view your own spending summary');
+    }
+    const asOf = opts.asOf ?? localIsoDay(today);
+    const bounds = periodBounds(asOf);
+    const minDate = bounds.weekStart < bounds.monthStart ? bounds.weekStart : bounds.monthStart;
+    const ownerFilter = viewer.kind === 'apiKey' ? opts.userId : undefined;
+
+    const [ownerTargetRows, txns] = await Promise.all([
+      // The cards, category matching and capacity use one snapshot of each visible target owner's rows.
+      this.db.categoryTarget.findMany({
+        where: { user: { categoryTargets: { some: visibleCategoryTargets(viewer, scope, ownerFilter) } } },
+        include: withOwner,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      this.db.transaction.findMany({
+        where: { AND: [visibleTransactions(viewer, scope, ownerFilter), { pending: false, date: { gte: minDate, lte: asOf } }] },
+        select: {
+          userId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, categoryTargetId: true,
+          account: { select: { userId: true, connection: { select: { userId: true } } } },
+        },
+      }),
+    ]);
+    const ownerOf = (t: { userId: string | null; account: { userId: string | null; connection: { userId: string } } | null }) =>
+      t.userId ?? t.account?.userId ?? t.account?.connection.userId ?? '';
+
+    // Use each purchase owner's debt-payment rules, including those on their private debts.
+    const txnOwnerIds = [...new Set(txns.map(ownerOf))].filter(Boolean);
+    const paymentMatchRows = txnOwnerIds.length === 0 ? [] : await this.db.manualDebtTerms.findMany({
+      where: {
+        paymentMatch: { not: null },
+        account: { isClosed: false, OR: [{ userId: { in: txnOwnerIds } }, { userId: null, connection: { userId: { in: txnOwnerIds } } }] },
+      },
+      select: { paymentMatch: true, account: { select: { userId: true, connection: { select: { userId: true } } } } },
+    });
+    const matchesByOwner = new Map<string, string[]>();
+    for (const r of paymentMatchRows) {
+      const m = r.paymentMatch?.trim().toLowerCase();
+      const ownerId = r.account.userId ?? r.account.connection.userId;
+      if (m) matchesByOwner.set(ownerId, [...(matchesByOwner.get(ownerId) ?? []), m]);
+    }
+    const purchases = txns.map((t) => {
+      const ownerId = ownerOf(t);
+      const text = [t.description, t.merchantName ?? ''].map((s) => s.toLowerCase());
+      const isDebtPayment = (matchesByOwner.get(ownerId) ?? []).some((m) => text.some((s) => s.includes(m)));
+      return { ...t, ownerId, isDebtPayment };
+    });
+
+    // An active target (including a private one) claims its category name before archived namesakes.
+    const claimKey = (userId: string, name: string) => `${userId}\u0000${targetNameKey(name)}`;
+    const nameClaims = new Map<string, string>();
+    for (const row of [...ownerTargetRows].sort((a, b) => Number(a.isArchived) - Number(b.isArchived))) {
+      if (!nameClaims.has(claimKey(row.userId, row.name))) nameClaims.set(claimKey(row.userId, row.name), row.id);
+    }
+
+    const summarize = (row: (typeof ownerTargetRows)[number]): CategoryTargetSummary => {
+      const view = toTargetView(row);
+      const { periodStart } = targetPeriod(bounds, view.cadence, 0, 0);
+      const ownsName = nameClaims.get(claimKey(view.userId, view.name)) === view.id;
+      let rawSpent = 0;
+      for (const tx of purchases) {
+        if (tx.date < periodStart) continue; // the query already caps dates at asOf
+        const matchesName =
+          tx.categoryTargetId === null && ownsName && !tx.isDebtPayment && tx.category !== null && !NOT_SPENDING.has(tx.category) &&
+          tx.ownerId === view.userId && targetNameKey(tx.category) === targetNameKey(view.name);
+        if (tx.categoryTargetId === view.id || matchesName) rawSpent += tx.amountCents;
+      }
+      return { ...view, ...targetPeriod(bounds, view.cadence, view.amountCents, rawSpent) };
+    };
+
+    const all = ownerTargetRows.filter((r) => isCategoryTargetVisible(viewer, scope, ownerFilter, r)).map(summarize);
+    const targets = all.filter((t) => !t.isArchived);
+    const capacityUserId = viewer.kind === 'user' ? viewer.userId : (opts.userId ?? null);
+    // The capacity user's active targets are in the displayed snapshot in either scope.
+    const capacityTargets = targets.filter((t) => t.userId === capacityUserId);
+    const capacity = await this.computeCapacity(capacityUserId, viewer, isoDayToUtcDate(asOf, 12), capacityTargets);
+    return { asOf, scope, ...bounds, targets, archivedTargets: all.filter((t) => t.isArchived), totals: spendingTotals(targets), capacity };
+  }
+
+  private async computeCapacity(
+    userId: string | null,
+    viewer: Viewer,
+    asOfDate: Date,
+    activeTargets: ReadonlyArray<{ monthlyEquivalentCents: number }>,
+  ): Promise<SpendingCapacitySummary> {
+    if (!userId) {
+      return { userId: null, monthlyGrossIncomeCents: null, estimatedMonthlyTakeHomeCents: null, minimumDebtPaymentsCents: 0, activeTargetsMonthlyCents: 0, ...debtPaydownCapacity(null, 0, 0) };
+    }
+    const [profile, userDebts] = await Promise.all([
+      this.db.financialProfile.findUnique({ where: { userId } }),
+      this.debts.listDebts(userId, asOfDate, viewer),
+    ]);
+    const monthlyGrossIncomeCents = profile?.incomeCents ?? null;
+    const taxBps = profile ? effectiveStateTaxBps(profile.taxState, profile.taxRateOverrideBps) : null;
+    const estimatedMonthlyTakeHomeCents =
+      monthlyGrossIncomeCents === null ? null : estimateMonthlyAfterTaxCents(monthlyGrossIncomeCents, taxBps, asOfDate).monthlyNetCents;
+    const minimumDebtPaymentsCents = userDebts.reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0);
+    const activeTargetsMonthlyCents = activeTargets.reduce((sum, t) => sum + t.monthlyEquivalentCents, 0);
+    return {
+      userId,
+      monthlyGrossIncomeCents,
+      estimatedMonthlyTakeHomeCents,
+      minimumDebtPaymentsCents,
+      activeTargetsMonthlyCents,
+      ...debtPaydownCapacity(estimatedMonthlyTakeHomeCents, minimumDebtPaymentsCents, activeTargetsMonthlyCents),
+    };
+  }
+}

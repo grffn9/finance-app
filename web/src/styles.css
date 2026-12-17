@@ -1645,3 +1645,53 @@ tr.closed td {
   padding-top: 0;
   border-top: 0;
 }
+
+/* ─── Spending & Category Targets ────────────────────────────────────────── */
+
+.spending-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.spending-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.spending-targets-section {
+  order: 1;
+}
+.spending-purchases-section {
+  order: 2;
+}
+.target-title-block {
+  margin: 0;
+}
+.target-progress-track {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.target-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.target-progress-fill.is-over {
+  background: var(--bad);
+}
+.text-bad {
+  color: var(--bad);
+}
+.check input[type='checkbox'],
+.share-toggle input[type='checkbox'] {
+  width: auto;
+  height: auto;
+}

@@ -6,12 +6,14 @@ import type { AppServices } from '../../container.js';
 import { publicUserSelect } from '../../services/authService.js';
 import { HttpError } from '../../services/connectionService.js';
 import { manualAssetCreateSchema, manualAssetUpdateSchema, profileUpdateSchema } from '../../services/profileService.js';
+import { isoCalendarDay, manualTransactionCreateSchema, targetCreateSchema, targetUpdateSchema } from '../../services/spendingService.js';
 import { API_KEY_VIEWER, userViewer, type Viewer } from '../../domain/ownership.js';
 
 const id = z.string().min(1).max(64);
 /** Members act as themselves, so `userId` may be left out; APP_API_KEY callers name the user they act for. */
 const userBody = z.object({ userId: id.optional() });
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A real calendar day, YYYY-MM-DD (2027-02-30 is refused, not rolled into March). */
+const date = isoCalendarDay;
 const scope = z.enum(['personal', 'household']).default('household');
 const sharingBody = userBody.extend({ isShared: z.boolean() });
 /** Money stored on Account, BalanceSnapshot and ManualDebtTerms: Prisma Int columns, which end at 2,147,483,647 (about $21.4M). */
@@ -252,6 +254,21 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     return s.records.setSharing(viewerOf(req), 'transaction', transactionId, isShared, userId);
   });
 
+  app.post('/api/transactions', async (req, reply) => {
+    const { userId, ...body } = userBody.merge(manualTransactionCreateSchema).parse(req.body ?? {});
+    const created = await s.spending.createManualTransaction(actingUserId(req, userId), body);
+    return reply.status(201).send(created);
+  });
+
+  app.delete('/api/transactions/:transactionId', async (req, reply) => {
+    const { transactionId } = z.object({ transactionId: id }).parse(req.params);
+    const { userId } = userBody.parse(req.query);
+    if (!(await s.spending.deleteManualTransaction(viewerOf(req), transactionId, userId))) {
+      throw new HttpError(404, 'Transaction not found');
+    }
+    return reply.status(204).send();
+  });
+
   app.get('/api/accounts/:accountId/balance-history', async (req) => {
     const { accountId } = z.object({ accountId: id }).parse(req.params);
     const { userId } = userBody.parse(req.query);
@@ -292,6 +309,45 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     if (!(await s.profile.deleteAccount(actingUserId(req, userId), accountId))) throw new HttpError(404, 'Account not found');
     return reply.status(204).send();
   });
+
+  // ─── Category targets & spending summaries ──────────────────────────────────
+
+  const targetIdOf = (req: FastifyRequest) => z.object({ targetId: id }).parse(req.params).targetId;
+  const includeArchived = z.enum(['true', 'false']).transform((v) => v === 'true').optional();
+
+  app.get('/api/category-targets', async (req) => {
+    const q = z.object({ scope, includeArchived, userId: id.optional() }).parse(req.query);
+    return s.spending.listTargets(viewerOf(req), { scope: q.scope, includeArchived: q.includeArchived, ownerId: q.userId });
+  });
+
+  app.get('/api/category-targets/:targetId', async (req) =>
+    s.spending.getTarget(viewerOf(req), targetIdOf(req), userBody.parse(req.query).userId),
+  );
+
+  app.post('/api/category-targets', async (req, reply) => {
+    const { userId, ...body } = userBody.merge(targetCreateSchema).parse(req.body ?? {});
+    return reply.status(201).send(await s.spending.createTarget(actingUserId(req, userId), body));
+  });
+
+  app.patch('/api/category-targets/:targetId', async (req) => {
+    const { userId, ...changes } = userBody.merge(targetUpdateSchema).parse(req.body ?? {});
+    return s.spending.updateTarget(viewerOf(req), targetIdOf(req), changes, userId);
+  });
+
+  app.patch('/api/category-targets/:targetId/sharing', async (req) => {
+    const { userId, isShared } = sharingBody.parse(req.body ?? {});
+    return s.spending.setSharing(viewerOf(req), targetIdOf(req), isShared, userId);
+  });
+
+  for (const [action, isArchived] of [['archive', true], ['unarchive', false]] as const) {
+    app.post(`/api/category-targets/:targetId/${action}`, async (req) =>
+      s.spending.updateTarget(viewerOf(req), targetIdOf(req), { isArchived }, userBody.parse(req.body ?? {}).userId),
+    );
+  }
+
+  app.get('/api/spending/summary', async (req) =>
+    s.spending.getSummary(viewerOf(req), z.object({ scope, asOf: date.optional(), userId: id.optional() }).parse(req.query)),
+  );
 }
 
 // ─── Simulation (a member's own records plus what others shared; APP_API_KEY: everyone's) ─

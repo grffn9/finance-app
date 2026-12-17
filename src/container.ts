@@ -8,6 +8,7 @@ import { DebtService } from './services/debtService.js';
 import { ProfileService } from './services/profileService.js';
 import { RecordsService } from './services/recordsService.js';
 import { type SimulationEngine, SimulationService } from './services/simulationService.js';
+import { SpendingService } from './services/spendingService.js';
 import { SyncService, type Logger } from './services/syncService.js';
 
 export interface AppServices {
@@ -18,6 +19,7 @@ export interface AppServices {
   debts: DebtService;
   records: RecordsService;
   profile: ProfileService;
+  spending: SpendingService;
   simulation: SimulationService;
   auth: AuthService;
 }
@@ -43,6 +45,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     debts,
     records: new RecordsService(db),
     profile,
+    spending: new SpendingService(db, debts),
     auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),
   };
