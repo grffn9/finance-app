@@ -34,10 +34,12 @@ model User {
   passwordHash String?
   /// Admins can add members.
   isAdmin      Boolean       @default(false)
-  connections  Connection[]
-  accounts     Account[]
-  transactions Transaction[]
-  sessions     Session[]
+  connections          Connection[]
+  accounts             Account[]
+  transactions         Transaction[]
+  sessions             Session[]
+  financialProfile     FinancialProfile?
+  manualAssetAccounts  ManualAssetAccount[]
 }
 
 /// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
@@ -216,6 +218,49 @@ model SimulationRun {
   /// Engine output, once the engine exists.
   resultsJson String?
   createdAt   DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// Per-user financial profile from the one-time setup wizard and editable in Profile anytime.
+/// Owned by and private to its user.
+model FinancialProfile {
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Monthly income in cents.
+  incomeCents        Int?
+  /// WEEKLY | BIWEEKLY | SEMI_MONTHLY | MONTHLY
+  payFrequency       String?
+  /// Expected annual bonus in cents.
+  bonusCents         Int?
+  /// JSON-encoded array of calendar months (1-12) when bonuses are paid.
+  bonusMonthsJson    String?
+  /// Two-letter US state code for built-in static tax rate lookup.
+  taxState           String?
+  /// User override of the state tax rate in basis points. Null uses the built-in static table.
+  taxRateOverrideBps Int?
+  /// Setup wizard step index (0-based) so an unfinished setup resumes where the user left off.
+  setupStep          Int       @default(0)
+  /// Set when the user finishes the one-time setup wizard; null while incomplete.
+  setupCompletedAt   DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+/// Non-Plaid savings, investment, and retirement accounts owned by and private to a user.
+model ManualAssetAccount {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  /// savings | investment | retirement
+  kind         String
+  /// Optional simulation bucket: savings | taxable | traditional | roth | hsa
+  subtype      String?
+  balanceCents Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   @@index([userId])
 }

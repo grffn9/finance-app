@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { deferralLimitCents, federalTax, payrollTax, saltCapCents, taxYear } from '../src/simulation/tax.js';
-import { TAX_TABLES } from '../src/simulation/taxTables.js';
+import { deferralLimitCents, estimateMonthlyAfterTaxCents, federalTax, payrollTax, saltCapCents, taxYear } from '../src/simulation/tax.js';
+import { effectiveStateTaxBps, findStateTaxRate, STATE_TAX_RATES, stateTaxRateBps, TAX_TABLES } from '../src/simulation/taxTables.js';
 
 const t2026 = taxYear(2026, 0);
 
@@ -74,5 +74,29 @@ describe('SALT cap', () => {
     expect(saltCapCents(2026, 'married_joint', 70_000_000)).toBe(1_000_000);
     // Married filing separately: half the threshold and half the floor.
     expect(saltCapCents(2026, 'married_separate', 35_250_000)).toBe(500_000);
+  });
+});
+
+describe('state tax rate tables', () => {
+  it('covers all 50 states plus DC and resolves built-in rates with user overrides winning', () => {
+    expect(STATE_TAX_RATES).toHaveLength(51);
+    expect(findStateTaxRate('or')).toEqual({ code: 'OR', name: 'Oregon', rateBps: 990 });
+    expect(stateTaxRateBps('TX')).toBe(0);
+    expect(stateTaxRateBps('ZZ')).toBeNull();
+    expect(effectiveStateTaxBps('OR', null)).toBe(990);
+    expect(effectiveStateTaxBps('OR', 525)).toBe(525);
+    expect(effectiveStateTaxBps('TX', 300)).toBe(300);
+    expect(effectiveStateTaxBps('OR', 0)).toBe(0);
+  });
+});
+
+describe('monthly after-tax estimation', () => {
+  it('estimates monthly take-home from monthly gross income and state tax rate', () => {
+    const tx = estimateMonthlyAfterTaxCents(600_000, 0, new Date('2026-11-05T12:00:00Z'));
+    const or = estimateMonthlyAfterTaxCents(600_000, 990, new Date('2026-11-05T12:00:00Z'));
+    expect(tx.monthlyNetCents).toBeGreaterThan(400_000);
+    expect(tx.monthlyNetCents).toBeLessThan(600_000);
+    expect(or.monthlyNetCents).toBeLessThan(tx.monthlyNetCents);
+    expect(estimateMonthlyAfterTaxCents(0, 500)).toEqual({ monthlyNetCents: 0, annualTaxCents: 0 });
   });
 });

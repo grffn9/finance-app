@@ -236,6 +236,49 @@ export function emptyForm(h: Pick<DerivedHousehold, 'users' | 'debts'>): Simulat
   });
 }
 
+export interface ProfilePrefill {
+  userId: string;
+  incomeCents: number | null;
+  payFrequency: (typeof PAY_FREQUENCIES)[number] | null;
+  bonusCents: number | null;
+  bonusMonths: number[];
+  taxState: string | null;
+  effectiveStateTaxBps: number | null;
+  manualAssets: {
+    cashCents: number;
+    taxableCents: number;
+    traditionalCents: number;
+    rothCents: number;
+    hsaCents: number;
+  };
+}
+
+/**
+ * Fills blank (`null`) simulation form inputs from a member's saved financial profile without
+ * overwriting values the user already entered on the simulation form itself. Asset balances
+ * stay `null` here so live bank + manual account totals flow through `deriveHousehold`.
+ */
+export function prefillFormFromProfile(form: SimulationForm, profile: ProfilePrefill): SimulationForm {
+  return {
+    ...form,
+    earners: form.earners.map((e) => {
+      if (e.userId !== profile.userId) return e;
+      return {
+        ...e,
+        grossSalaryCents: e.grossSalaryCents ?? (profile.incomeCents !== null ? profile.incomeCents * 12 : null),
+        payFrequency: e.payFrequency ?? profile.payFrequency,
+        bonusTargetCents: e.bonusTargetCents ?? profile.bonusCents,
+        bonusMonths: e.bonusMonths ?? (profile.bonusMonths.length > 0 ? [...profile.bonusMonths] : null),
+      };
+    }),
+    taxes: {
+      ...form.taxes,
+      state: form.taxes.state ?? profile.taxState,
+      stateTaxBps: form.taxes.stateTaxBps ?? profile.effectiveStateTaxBps,
+    },
+  };
+}
+
 /**
  * A saved form brought up to date with the household: earners and debts that appeared since it
  * was saved get blank rows, and rows for ones that are gone are dropped.

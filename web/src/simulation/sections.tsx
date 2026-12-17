@@ -180,6 +180,12 @@ function IncomeSectionImpl({ view, form, update }: SectionProps) {
         const mine = streams.filter((s) => ownerOf(s.key, s.ownerUserId) === e.userId);
         const main = mine.find((s) => s.frequency !== 'UNKNOWN');
         const netMonthly = mine.reduce((sum, s) => sum + (s.monthlyNetCents ?? 0), 0);
+        const profileNote =
+          view.profile?.userId === e.userId && view.profile.incomeCents !== null
+            ? `From your profile: ${formatCents(view.profile.incomeCents)}/month gross (${formatCents(view.profile.incomeCents * 12)}/year)${
+                view.profile.payFrequency ? `, paid ${FREQUENCY_LABEL[view.profile.payFrequency]!.toLowerCase()}` : ''
+              }.`
+            : null;
         return (
           <EarnerFields
             key={e.userId}
@@ -187,6 +193,7 @@ function IncomeSectionImpl({ view, form, update }: SectionProps) {
             earner={e}
             netMonthlyCents={mine.length ? netMonthly : null}
             frequencyFallback={main?.frequency ?? null}
+            profileNote={profileNote}
             defaults={defaults.earner}
             set={(change) => update((f) => change(f.earners[i]!))}
           />
@@ -201,6 +208,7 @@ function EarnerFields({
   earner: e,
   netMonthlyCents,
   frequencyFallback,
+  profileNote,
   defaults: d,
   set,
 }: {
@@ -208,6 +216,7 @@ function EarnerFields({
   earner: EarnerForm;
   netMonthlyCents: number | null;
   frequencyFallback: string | null;
+  profileNote: string | null;
   defaults: SimulationView['defaults']['earner'];
   set(change: (e: EarnerForm) => void): void;
 }) {
@@ -220,15 +229,14 @@ function EarnerFields({
     onChange: (v: EarnerForm[K] | null) => set((x) => void (x[key] = v as EarnerForm[K])),
   });
 
+  const bankNote =
+    netMonthlyCents !== null
+      ? `Take-home pay in the bank: ${formatCents(netMonthlyCents)} a month${frequencyFallback ? `, paid ${FREQUENCY_LABEL[frequencyFallback]!.toLowerCase()}` : ''}.`
+      : null;
+  const groupNote = [profileNote, bankNote].filter(Boolean).join(' ') || undefined;
+
   return (
-    <Group
-      legend={name}
-      note={
-        netMonthlyCents !== null
-          ? `Take-home pay in the bank: ${formatCents(netMonthlyCents)} a month${frequencyFallback ? `, paid ${FREQUENCY_LABEL[frequencyFallback]!.toLowerCase()}` : ''}.`
-          : undefined
-      }
-    >
+    <Group legend={name} note={groupNote}>
       <Subgroup title="Pay">
         <TextField {...field('grossSalaryCents')} label="Gross salary per year ($)" kind="money" needed />
         <ChoiceField
@@ -560,16 +568,25 @@ function DebtFields({ debt: d, form: f, view, set }: { debt: DerivedDebt; form: 
 // ─── Savings and retirement ───────────────────────────────────────────────────
 
 function AssetsSectionImpl({ view, form, update }: SectionProps) {
-  const { derived, defaults } = view;
+  const { derived, defaults, profile } = view;
   const da = derived.assets;
   const a = form.assets;
   const linked = da.investmentAccounts.length > 0;
+  const m = profile?.manualAssets;
+  const hasManual = Boolean(m && (m.cashCents > 0 || m.traditionalCents > 0 || m.rothCents > 0 || m.taxableCents > 0 || m.hsaCents > 0));
   const field = <K extends keyof SimulationForm['assets']>(key: K) => ({
     name: `assets.${key}`,
     value: a[key],
     onChange: (v: SimulationForm['assets'][K] | null) => update((f) => void (f.assets[key] = v as SimulationForm['assets'][K])),
   });
-  const bucket = (k: keyof typeof da.buckets) => (linked || da.buckets[k] > 0 ? fallback('bank', 'money', da.buckets[k]) : undefined);
+  const cashSource = (m?.cashCents ?? 0) > 0 && da.cashAccounts.length === 0 ? 'profile' : 'bank';
+  const bucketSource = (k: keyof typeof da.buckets) => {
+    const manualCents =
+      k === 'traditional' ? (m?.traditionalCents ?? 0) : k === 'roth' ? (m?.rothCents ?? 0) : k === 'taxable' ? (m?.taxableCents ?? 0) : (m?.hsaCents ?? 0);
+    const hasBankBucket = da.investmentAccounts.some((x) => x.bucket === k);
+    return manualCents > 0 && !hasBankBucket ? 'profile' : 'bank';
+  };
+  const bucket = (k: keyof typeof da.buckets) => (linked || da.buckets[k] > 0 ? fallback(bucketSource(k), 'money', da.buckets[k]) : undefined);
 
   return (
     <section className="section" aria-labelledby="sim-assets">
@@ -577,10 +594,11 @@ function AssetsSectionImpl({ view, form, update }: SectionProps) {
         {linked
           ? 'Balances come from your linked accounts.'
           : "Investment accounts aren't linked (Plaid charges for investment data), so enter retirement balances by hand."}
+        {hasManual && ' Totals include your non-Plaid Profile accounts and stay live while fields are left blank.'}
       </SectionHead>
       <Group legend="Balances">
         <Subgroup title="Cash">
-          <TextField {...field('cashCents')} label="Cash on hand ($)" kind="money" fallback={fallback('bank', 'money', da.cashCents)} hint="Checking, savings and money market." />
+          <TextField {...field('cashCents')} label="Cash on hand ($)" kind="money" fallback={fallback(cashSource, 'money', da.cashCents)} hint="Checking, savings and money market." />
           <TextField {...field('minimumCheckingCents')} label="Always keep in checking ($)" kind="money" fallback={fallback('default', 'money', defaults.assets.minimumCheckingCents)} />
           <TextField
             {...field('savingsApyBps')}

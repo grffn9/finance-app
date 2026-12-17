@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { type Api, UnauthorizedError } from '../api';
+import { formatCents } from '../format';
 import { SimulationPage } from '../simulation/SimulationPage';
+import type { SimulationView } from '../simulation/types';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import { KEYS, local } from '../storage';
 import { summarize } from '../summarize';
-import type { AppConfig, Connection, DebtsResponse, SessionUser, User } from '../types';
+import type { AppConfig, Connection, DebtsResponse, ProfileData, SessionUser, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
 import { DebtsList } from './DebtsList';
 import { MembersPage } from './MembersPage';
+import { ProfilePage } from './ProfilePage';
 import { SummaryCards } from './SummaryCards';
 
-type Tab = 'accounts' | 'spending' | 'simulation' | 'members';
+type Tab = 'accounts' | 'spending' | 'simulation' | 'profile' | 'members';
 const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['accounts', 'Accounts'],
   ['spending', 'Spending'],
   ['simulation', 'Simulation'],
+  ['profile', 'Profile'],
   ['members', 'Members'],
 ];
 /** Admins only: the server refuses everyone else too. */
@@ -40,19 +45,33 @@ interface DashboardProps {
   api: Api;
   /** Who is signed in. */
   user: SessionUser;
+  profileData?: ProfileData | null;
+  onProfileChanged?: (next: ProfileData) => void;
   onLogout: () => void;
   /** The server no longer recognises this session; the app returns to the login form. */
   onUnauthorized: () => void;
 }
 
-export function Dashboard({ api, user: me, onLogout, onUnauthorized }: DashboardProps) {
+export function Dashboard({ api, user: me, profileData: externalProfile, onProfileChanged, onLogout, onUnauthorized }: DashboardProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [users, setUsers] = useState<User[] | null>(null);
   /** A member's id, or HOUSEHOLD. */
   const [userId, setUserId] = useState<string | null>(null);
   const [data, setData] = useState<Data | null>(null);
+  const [localProfile, setLocalProfile] = useState<ProfileData | null>(externalProfile ?? null);
+  const [simView, setSimView] = useState<SimulationView | null>(null);
+  const [linkRevision, setLinkRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(() => savedTab(me));
+
+  const profileData = externalProfile ?? localProfile;
+  const updateProfileData = useCallback(
+    (next: ProfileData) => {
+      setLocalProfile(next);
+      onProfileChanged?.(next);
+    },
+    [onProfileChanged],
+  );
 
   /** The user whose data should be on screen, readable from async callbacks without going stale. */
   const activeUser = useRef<string | null>(null);
@@ -116,6 +135,7 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
             if (receivedRedirectUri) window.history.replaceState(null, '', window.location.pathname);
             if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
             else await api.exchangePublicToken(s.userId, publicToken);
+            setLinkRevision((n) => n + 1);
             await reload(activeUser.current ?? s.userId);
           }),
         onExit: (message) => {
@@ -216,6 +236,53 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
     selectUser(id);
   }
 
+  useEffect(() => {
+    if (externalProfile !== undefined) return;
+    let discarded = false;
+    api.getProfile().then(
+      (p) => !discarded && setLocalProfile(p),
+      (err: unknown) => {
+        if (!discarded && err instanceof UnauthorizedError) onUnauthorized();
+      },
+    );
+    return () => {
+      discarded = true;
+    };
+  }, [api, externalProfile, onUnauthorized]);
+
+  useEffect(() => {
+    let discarded = false;
+    setSimView(null);
+    api.getSimulation().then(
+      (v) => !discarded && setSimView(v),
+      () => {
+        // SimulationPage handles surface errors if the user opens the Simulation tab.
+      },
+    );
+    return () => {
+      discarded = true;
+    };
+  }, [api, profileData, data]);
+
+  const myMinimumsCents = useMemo(
+    () =>
+      data
+        ? data.debts.debts
+            .filter((d) => d.userId === me.id)
+            .reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0)
+        : 0,
+    [data, me.id],
+  );
+  const myIncomeCents = profileData?.profile.incomeCents ?? null;
+  const estimatedTakeHomeCents = useMemo(
+    () =>
+      myIncomeCents !== null
+        ? estimateMonthlyAfterTaxCents(myIncomeCents, profileData?.profile.effectiveStateTaxBps).monthlyNetCents
+        : null,
+    [myIncomeCents, profileData?.profile.effectiveStateTaxBps],
+  );
+  const budgetCapacityCents = estimatedTakeHomeCents !== null ? Math.max(0, estimatedTakeHomeCents - myMinimumsCents) : null;
+
   return (
     <div className="app">
       <header className="topbar">
@@ -274,14 +341,57 @@ export function Dashboard({ api, user: me, onLogout, onUnauthorized }: Dashboard
           </div>
         )}
 
-        {tab === 'simulation' && <SimulationPage api={api} onError={handleError} />}
+        {tab === 'simulation' && <SimulationPage api={api} initialView={simView} onError={handleError} />}
+
+        {tab === 'profile' && (
+          profileData ? (
+            <ProfilePage
+              api={api}
+              user={me}
+              config={config}
+              profileData={profileData}
+              linkRevision={linkRevision}
+              onProfileChanged={updateProfileData}
+              onStartLink={() => startLink()}
+              onError={handleError}
+            />
+          ) : (
+            <p className="muted">Loading…</p>
+          )
+        )}
 
         {tab === 'members' && me.isAdmin && <MembersPage api={api} onError={handleError} onChanged={refreshUsers} />}
 
         {tab === 'spending' && (
-          <section aria-labelledby="spending-heading" className="card empty">
+          <section aria-labelledby="spending-heading" className="card">
             <h2 id="spending-heading">Spending</h2>
-            <p className="muted">Weekly and monthly category targets will show up here. They are not built yet.</p>
+            {myIncomeCents !== null && estimatedTakeHomeCents !== null && budgetCapacityCents !== null ? (
+              <div className="spending-capacity">
+                <dl className="debt-stats">
+                  <div>
+                    <dt className="muted small">Monthly gross income</dt>
+                    <dd>{formatCents(myIncomeCents)}</dd>
+                  </div>
+                  <div>
+                    <dt className="muted small">Estimated monthly take-home</dt>
+                    <dd>{formatCents(estimatedTakeHomeCents)}</dd>
+                  </div>
+                  <div>
+                    <dt className="muted small">Minimum debt payments</dt>
+                    <dd>{formatCents(myMinimumsCents)}</dd>
+                  </div>
+                  <div>
+                    <dt className="muted small">Monthly budget capacity</dt>
+                    <dd>{formatCents(budgetCapacityCents)}</dd>
+                  </div>
+                </dl>
+                <p className="muted small" style={{ marginTop: 12 }}>
+                  Estimated after-tax monthly capacity from your profile gross income and tax location, minus minimum debt payments.
+                </p>
+              </div>
+            ) : (
+              <p className="muted">Set your monthly gross income in Profile to see your monthly budget capacity.</p>
+            )}
           </section>
         )}
 

@@ -150,3 +150,62 @@ export interface ManualDebtChanges {
   balanceCents?: number;
   creditLimitCents?: number | null;
 }
+
+export type PayFrequency = 'WEEKLY' | 'BIWEEKLY' | 'SEMI_MONTHLY' | 'MONTHLY';
+export type AssetKind = 'savings' | 'investment' | 'retirement';
+export type AssetSubtype = 'savings' | 'taxable' | 'traditional' | 'roth' | 'hsa';
+
+export interface FinancialProfile {
+  userId: string;
+  incomeCents: number | null;
+  payFrequency: PayFrequency | null;
+  bonusCents: number | null;
+  bonusMonths: number[];
+  taxState: string | null;
+  taxRateOverrideBps: number | null;
+  builtinStateTaxBps: number | null;
+  effectiveStateTaxBps: number | null;
+  setupStep: number;
+  setupCompletedAt: string | null;
+}
+
+export interface FinancialProfileUpdate {
+  incomeCents?: number | null;
+  payFrequency?: PayFrequency | null;
+  bonusCents?: number | null;
+  bonusMonths?: number[] | null;
+  taxState?: string | null;
+  taxRateOverrideBps?: number | null;
+  setupStep?: number;
+  completeSetup?: boolean;
+}
+
+export interface ManualAssetAccount {
+  id: string;
+  userId: string;
+  name: string;
+  kind: AssetKind;
+  subtype: AssetSubtype | null;
+  balanceCents: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManualAssetAccountInput {
+  name: string;
+  kind: AssetKind;
+  subtype?: AssetSubtype | null;
+  balanceCents: number;
+}
+
+export interface ManualAssetAccountChanges {
+  name?: string;
+  kind?: AssetKind;
+  subtype?: AssetSubtype | null;
+  balanceCents?: number;
+}
+
+export interface ProfileData {
+  profile: FinancialProfile;
+  accounts: ManualAssetAccount[];
+}

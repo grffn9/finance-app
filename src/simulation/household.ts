@@ -7,6 +7,7 @@ import {
   classifyRetirement,
   detectIncomeStreams,
   type IncomeStream,
+  inferAssetBucket,
   monthsUntil,
   type RetirementBucket,
   type SpendingSummary,
@@ -173,6 +174,21 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const buckets: Record<RetirementBucket, number> = { traditional: 0, roth: 0, taxable: 0, hsa: 0 };
   for (const a of investmentAccounts) buckets[a.bucket] += a.balanceCents;
 
+  // Non-Plaid savings/investment/retirement accounts belong strictly to their owner and stay live
+  // in derived assets rather than being frozen into SimulationForm fields.
+  let manualCashCents = 0;
+  if (viewer.kind === 'user') {
+    const manualAssets = await db.manualAssetAccount.findMany({
+      where: { userId: viewer.userId },
+      select: { name: true, kind: true, subtype: true, balanceCents: true },
+    });
+    for (const a of manualAssets) {
+      const bucket = inferAssetBucket(a);
+      if (bucket === 'cash') manualCashCents += a.balanceCents;
+      else buckets[bucket] += a.balanceCents;
+    }
+  }
+
   const cards = derivedDebts.filter((d) => d.type === 'credit' && d.creditLimitCents);
   const limit = cards.reduce((s, d) => s + d.creditLimitCents!, 0);
 
@@ -183,7 +199,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     spending: summarizeSpending(txns, today, paymentMatches),
     debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type)),
     assets: {
-      cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0),
+      cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0) + manualCashCents,
       cashAccounts,
       savingsApyBps: apyWeight ? Math.round(withApy.reduce((s, a) => s + a.apyBps! * a.balanceCents, 0) / apyWeight) : null,
       buckets,

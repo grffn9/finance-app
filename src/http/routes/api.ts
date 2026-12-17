@@ -5,6 +5,7 @@ import { plaidEnabled } from '../../config/env.js';
 import type { AppServices } from '../../container.js';
 import { publicUserSelect } from '../../services/authService.js';
 import { HttpError } from '../../services/connectionService.js';
+import { manualAssetCreateSchema, manualAssetUpdateSchema, profileUpdateSchema } from '../../services/profileService.js';
 import { API_KEY_VIEWER, userViewer, type Viewer } from '../../domain/ownership.js';
 
 const id = z.string().min(1).max(64);
@@ -256,6 +257,40 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     const { userId } = userBody.parse(req.query);
     await s.records.authorize(viewerOf(req), 'account', accountId, 'read', userId);
     return s.records.balanceHistory(accountId);
+  });
+
+  // ─── Financial profile & non-Plaid asset accounts (strictly private to owner) ─
+
+  app.get('/api/profile', async (req) => {
+    const { userId } = userBody.parse(req.query);
+    return s.profile.getProfile(actingUserId(req, userId));
+  });
+
+  const updateProfile = async (req: FastifyRequest) => {
+    const { userId, ...body } = userBody.merge(profileUpdateSchema).parse(req.body ?? {});
+    return s.profile.updateProfile(actingUserId(req, userId), body);
+  };
+  app.patch('/api/profile', updateProfile);
+  app.put('/api/profile', updateProfile);
+
+  app.post('/api/profile/accounts', async (req, reply) => {
+    const { userId, ...body } = userBody.merge(manualAssetCreateSchema).parse(req.body ?? {});
+    return reply.status(201).send(await s.profile.addAccount(actingUserId(req, userId), body));
+  });
+
+  app.patch('/api/profile/accounts/:accountId', async (req) => {
+    const { accountId } = z.object({ accountId: id }).parse(req.params);
+    const { userId, ...body } = userBody.merge(manualAssetUpdateSchema).parse(req.body ?? {});
+    const updated = await s.profile.updateAccount(actingUserId(req, userId), accountId, body);
+    if (!updated) throw new HttpError(404, 'Account not found');
+    return updated;
+  });
+
+  app.delete('/api/profile/accounts/:accountId', async (req, reply) => {
+    const { accountId } = z.object({ accountId: id }).parse(req.params);
+    const { userId } = userBody.parse(req.query);
+    if (!(await s.profile.deleteAccount(actingUserId(req, userId), accountId))) throw new HttpError(404, 'Account not found');
+    return reply.status(204).send();
   });
 }
 

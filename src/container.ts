@@ -5,6 +5,7 @@ import { createProviders, type Providers } from './providers/registry.js';
 import { AuthService } from './services/authService.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtService } from './services/debtService.js';
+import { ProfileService } from './services/profileService.js';
 import { RecordsService } from './services/recordsService.js';
 import { type SimulationEngine, SimulationService } from './services/simulationService.js';
 import { SyncService, type Logger } from './services/syncService.js';
@@ -16,6 +17,7 @@ export interface AppServices {
   connections: ConnectionService;
   debts: DebtService;
   records: RecordsService;
+  profile: ProfileService;
   simulation: SimulationService;
   auth: AuthService;
 }
@@ -32,6 +34,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
   const cipher = new TokenCipher(env.TOKEN_ENCRYPTION_KEY);
   const sync = new SyncService(db, providers, cipher, log);
   const debts = new DebtService(db);
+  const profile = new ProfileService(db);
   return {
     db,
     providers,
@@ -39,8 +42,9 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     connections: new ConnectionService(db, providers, cipher, sync),
     debts,
     records: new RecordsService(db),
+    profile,
     auth: new AuthService(db),
-    simulation: new SimulationService(db, debts, log, overrides.simulationEngine),
+    simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),
   };
 }
 

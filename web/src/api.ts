@@ -1,6 +1,6 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, Member, NewMember, SessionUser, SharingResult, User,
+  AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, Member, NewMember, ProfileData, SessionUser, SharingResult, User,
 } from './types';
 
 export class ApiError extends Error {
@@ -111,6 +111,13 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
       request<PathView>('GET', `/api/simulation/runs/${enc(runId)}/paths/${enc(strategyId)}${run === null ? '' : `?run=${run}`}`),
     completeReauth: (connectionId: string, userId: string) =>
       request<unknown>('POST', `/api/connections/${enc(connectionId)}/reauth-complete`, { userId }),
+    getProfile: () => request<ProfileData>('GET', '/api/profile'),
+    updateProfile: (changes: FinancialProfileUpdate) => request<ProfileData>('PATCH', '/api/profile', changes),
+    saveProfile: (profile: FinancialProfileUpdate) => request<ProfileData>('PUT', '/api/profile', profile),
+    addProfileAccount: (account: ManualAssetAccountInput) => request<ManualAssetAccount>('POST', '/api/profile/accounts', account),
+    updateProfileAccount: (accountId: string, changes: ManualAssetAccountChanges) =>
+      request<ManualAssetAccount>('PATCH', `/api/profile/accounts/${enc(accountId)}`, changes),
+    deleteProfileAccount: (accountId: string) => request<null>('DELETE', `/api/profile/accounts/${enc(accountId)}`),
   };
 }
 

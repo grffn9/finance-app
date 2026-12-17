@@ -1545,3 +1545,103 @@ tr.closed td {
 .signed-in {
   font-size: 13px;
 }
+
+/* ─── Profile setup & Profile page ───────────────────────────────────────── */
+
+.setup-shell {
+  max-width: 760px;
+}
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.setup-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.setup-header h2 {
+  font-size: 22px;
+}
+.setup-header p {
+  margin: 0;
+}
+.setup-step {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.setup-step h3 {
+  font-size: 18px;
+}
+.setup-step > p {
+  margin: 0;
+}
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: flex-end;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.profile-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.profile-tax-fields {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.profile-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.profile-account-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.profile-account-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+}
+.profile-account-row + .profile-account-row {
+  border-top: 1px solid var(--line);
+}
+.profile-account-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.profile-account-name {
+  font-weight: 600;
+}
+.profile-account-balance {
+  font-weight: 600;
+}
+.profile-modal {
+  width: 100%;
+  max-width: 560px;
+  margin: auto;
+}
+.profile-modal .terms-form {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}

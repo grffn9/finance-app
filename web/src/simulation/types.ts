@@ -337,12 +337,30 @@ export interface MissingInput {
   label: string;
 }
 
+export interface ProfilePrefillSummary {
+  userId: string;
+  incomeCents: number | null;
+  payFrequency: PayFrequency | null;
+  bonusCents: number | null;
+  bonusMonths: number[];
+  taxState: string | null;
+  effectiveStateTaxBps: number | null;
+  manualAssets: {
+    cashCents: number;
+    taxableCents: number;
+    traditionalCents: number;
+    rothCents: number;
+    hsaCents: number;
+  };
+}
+
 export interface SimulationView {
   derived: DerivedHousehold;
   form: SimulationForm;
   saved: boolean;
   defaults: SimulationDefaults;
   missing: MissingInput[];
+  profile?: ProfilePrefillSummary | null;
 }
 
 export interface RunAccepted {

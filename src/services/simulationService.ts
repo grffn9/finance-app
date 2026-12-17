@@ -1,11 +1,12 @@
 import type { Db } from '../db.js';
 import { API_KEY_VIEWER, type Viewer } from '../domain/ownership.js';
 import { type MonthRecord, replayPathAsync, simulateAsync } from '../simulation/engine.js';
-import { alignForm, emptyForm, parseForm, type SimulationForm } from '../simulation/form.js';
+import { alignForm, emptyForm, parseForm, prefillFormFromProfile, type ProfilePrefill, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
 import { DEFAULTS, type MissingInput, resolveInputs, type SimulationInputs } from '../simulation/resolve.js';
 import { monthDeflator, type SimulationResults } from '../simulation/scorecard.js';
 import type { DebtService } from './debtService.js';
+import { inferAssetBucket, ProfileService } from './profileService.js';
 import type { Logger } from './syncService.js';
 
 /** The APP_API_KEY form, over every user's records (and the one form from before members had their own). */
@@ -19,12 +20,14 @@ const SAVE_RETRY_MS = [200, 1000];
 
 export interface SimulationFormView {
   derived: DerivedHousehold;
-  /** The saved form aligned to today's household, or a blank one. */
+  /** The saved form aligned to today's household, or a blank one, pre-filled from the viewer's financial profile. */
   form: SimulationForm;
   saved: boolean;
   defaults: typeof DEFAULTS;
   /** Required answers still missing from the form as it stands. */
   missing: MissingInput[];
+  /** Private summary of the viewer's saved financial profile used for pre-filling, or null. */
+  profile: ProfilePrefill | null;
 }
 
 export type RunResult = { ok: true; runId: string; status: 'running' } | { ok: false; missing: MissingInput[] };
@@ -77,13 +80,16 @@ export class SimulationService {
     private readonly debts: DebtService,
     private readonly log: Logger,
     private readonly engine: SimulationEngine = (inputs, signal) => simulateAsync(inputs, { signal, sensitivity: true }),
+    private readonly profileService: ProfileService = new ProfileService(db),
   ) {}
 
   async getForm(today: Date = new Date(), viewer: Viewer = API_KEY_VIEWER): Promise<SimulationFormView> {
     const derived = await deriveHousehold(this.db, this.debts, today, viewer);
     const saved = await this.loadForm(viewer);
-    const form = saved ? alignForm(saved, derived) : emptyForm(derived);
-    return { derived, form, saved: saved !== null, defaults: DEFAULTS, missing: resolveInputs(form, derived).missing };
+    const baseForm = saved ? alignForm(saved, derived) : emptyForm(derived);
+    const profile = await this.loadProfilePrefill(viewer);
+    const form = profile ? prefillFormFromProfile(baseForm, profile) : baseForm;
+    return { derived, form, saved: saved !== null, defaults: DEFAULTS, missing: resolveInputs(form, derived).missing, profile };
   }
 
   async saveForm(input: unknown, viewer: Viewer = API_KEY_VIEWER): Promise<SimulationForm> {
@@ -207,6 +213,47 @@ export class SimulationService {
       // A form saved by an older, incompatible version: start fresh rather than fail the page.
       return null;
     }
+  }
+
+  /**
+   * Loads only the signed-in viewer's own financial profile and manual asset accounts.
+   * Profiles are private per user and never shared across household members or APP_API_KEY.
+   */
+  private async loadProfilePrefill(viewer: Viewer): Promise<ProfilePrefill | null> {
+    if (viewer.kind !== 'user') return null;
+    const data = await this.profileService.getProfile(viewer.userId).catch(() => null);
+    if (!data) return null;
+    const { profile: p, accounts } = data;
+    const hasProfileData =
+      p.incomeCents !== null ||
+      p.payFrequency !== null ||
+      p.bonusCents !== null ||
+      p.taxState !== null ||
+      p.taxRateOverrideBps !== null ||
+      accounts.length > 0;
+    if (!hasProfileData) return null;
+
+    const manualAssets = { cashCents: 0, taxableCents: 0, traditionalCents: 0, rothCents: 0, hsaCents: 0 };
+    const bucketKey: Record<ReturnType<typeof inferAssetBucket>, keyof typeof manualAssets> = {
+      cash: 'cashCents',
+      taxable: 'taxableCents',
+      traditional: 'traditionalCents',
+      roth: 'rothCents',
+      hsa: 'hsaCents',
+    };
+    for (const a of accounts) {
+      manualAssets[bucketKey[inferAssetBucket(a)]] += a.balanceCents;
+    }
+    return {
+      userId: viewer.userId,
+      incomeCents: p.incomeCents,
+      payFrequency: p.payFrequency,
+      bonusCents: p.bonusCents,
+      bonusMonths: p.bonusMonths,
+      taxState: p.taxState,
+      effectiveStateTaxBps: p.effectiveStateTaxBps,
+      manualAssets,
+    };
   }
 }
 

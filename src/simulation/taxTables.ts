@@ -91,3 +91,88 @@ export const TAX_TABLES: TaxTable[] = [
     retirement: { deferralLimitCents: 2_450_000, catchUp50Cents: 800_000, catchUp60to63Cents: 1_125_000, earlyWithdrawalPenaltyBps: 1000 },
   },
 ];
+
+export interface StateTaxRate {
+  code: string;
+  name: string;
+  /** Built-in static state income tax rate in basis points (e.g. 990 = 9.9%). */
+  rateBps: number;
+}
+
+/**
+ * Built-in editable static state income tax rate table (all 50 states + DC), in basis points.
+ * Used as the default state tax estimate for a member's tax location unless they set an override.
+ * Verify or adjust rates before relying on them.
+ */
+export const STATE_TAX_RATES: StateTaxRate[] = [
+  { code: 'AL', name: 'Alabama', rateBps: 500 },
+  { code: 'AK', name: 'Alaska', rateBps: 0 },
+  { code: 'AZ', name: 'Arizona', rateBps: 250 },
+  { code: 'AR', name: 'Arkansas', rateBps: 390 },
+  { code: 'CA', name: 'California', rateBps: 930 },
+  { code: 'CO', name: 'Colorado', rateBps: 440 },
+  { code: 'CT', name: 'Connecticut', rateBps: 550 },
+  { code: 'DE', name: 'Delaware', rateBps: 660 },
+  { code: 'DC', name: 'District of Columbia', rateBps: 850 },
+  { code: 'FL', name: 'Florida', rateBps: 0 },
+  { code: 'GA', name: 'Georgia', rateBps: 539 },
+  { code: 'HI', name: 'Hawaii', rateBps: 825 },
+  { code: 'ID', name: 'Idaho', rateBps: 570 },
+  { code: 'IL', name: 'Illinois', rateBps: 495 },
+  { code: 'IN', name: 'Indiana', rateBps: 300 },
+  { code: 'IA', name: 'Iowa', rateBps: 380 },
+  { code: 'KS', name: 'Kansas', rateBps: 570 },
+  { code: 'KY', name: 'Kentucky', rateBps: 400 },
+  { code: 'LA', name: 'Louisiana', rateBps: 300 },
+  { code: 'ME', name: 'Maine', rateBps: 715 },
+  { code: 'MD', name: 'Maryland', rateBps: 475 },
+  { code: 'MA', name: 'Massachusetts', rateBps: 500 },
+  { code: 'MI', name: 'Michigan', rateBps: 425 },
+  { code: 'MN', name: 'Minnesota', rateBps: 705 },
+  { code: 'MS', name: 'Mississippi', rateBps: 440 },
+  { code: 'MO', name: 'Missouri', rateBps: 470 },
+  { code: 'MT', name: 'Montana', rateBps: 590 },
+  { code: 'NE', name: 'Nebraska', rateBps: 520 },
+  { code: 'NV', name: 'Nevada', rateBps: 0 },
+  { code: 'NH', name: 'New Hampshire', rateBps: 0 },
+  { code: 'NJ', name: 'New Jersey', rateBps: 637 },
+  { code: 'NM', name: 'New Mexico', rateBps: 490 },
+  { code: 'NY', name: 'New York', rateBps: 685 },
+  { code: 'NC', name: 'North Carolina', rateBps: 425 },
+  { code: 'ND', name: 'North Dakota', rateBps: 250 },
+  { code: 'OH', name: 'Ohio', rateBps: 350 },
+  { code: 'OK', name: 'Oklahoma', rateBps: 475 },
+  { code: 'OR', name: 'Oregon', rateBps: 990 },
+  { code: 'PA', name: 'Pennsylvania', rateBps: 307 },
+  { code: 'RI', name: 'Rhode Island', rateBps: 599 },
+  { code: 'SC', name: 'South Carolina', rateBps: 620 },
+  { code: 'SD', name: 'South Dakota', rateBps: 0 },
+  { code: 'TN', name: 'Tennessee', rateBps: 0 },
+  { code: 'TX', name: 'Texas', rateBps: 0 },
+  { code: 'UT', name: 'Utah', rateBps: 455 },
+  { code: 'VT', name: 'Vermont', rateBps: 660 },
+  { code: 'VA', name: 'Virginia', rateBps: 575 },
+  { code: 'WA', name: 'Washington', rateBps: 0 },
+  { code: 'WV', name: 'West Virginia', rateBps: 482 },
+  { code: 'WI', name: 'Wisconsin', rateBps: 530 },
+  { code: 'WY', name: 'Wyoming', rateBps: 0 },
+];
+
+const STATE_BY_CODE = new Map(STATE_TAX_RATES.map((s) => [s.code, s]));
+
+/** Looks up a state's static tax rate entry by two-letter code (case-insensitive). */
+export function findStateTaxRate(stateCode: string | null | undefined): StateTaxRate | null {
+  if (!stateCode) return null;
+  return STATE_BY_CODE.get(stateCode.trim().toUpperCase()) ?? null;
+}
+
+/** Returns the built-in static state income tax rate in basis points, or null if unknown. */
+export function stateTaxRateBps(stateCode: string | null | undefined): number | null {
+  return findStateTaxRate(stateCode)?.rateBps ?? null;
+}
+
+/** Resolves the effective state income tax rate: user override wins over the built-in static table. */
+export function effectiveStateTaxBps(stateCode: string | null | undefined, overrideBps: number | null | undefined): number | null {
+  if (overrideBps !== null && overrideBps !== undefined) return overrideBps;
+  return stateTaxRateBps(stateCode);
+}
