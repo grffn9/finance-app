@@ -6,6 +6,7 @@ import type { AppServices } from '../../container.js';
 import { publicUserSelect } from '../../services/authService.js';
 import { categorizationSchema, ruleCreateSchema, ruleUpdateSchema } from '../../services/categorizationService.js';
 import { HttpError } from '../../services/connectionService.js';
+import { debtLinkRuleCreateSchema, debtLinkRuleUpdateSchema, debtLinkSchema } from '../../services/debtPaymentService.js';
 import { manualAssetCreateSchema, manualAssetUpdateSchema, profileUpdateSchema } from '../../services/profileService.js';
 import { isoCalendarDay, manualTransactionCreateSchema, targetCreateSchema, targetUpdateSchema } from '../../services/spendingService.js';
 import { API_KEY_VIEWER, userViewer, type Viewer } from '../../domain/ownership.js';
@@ -272,6 +273,25 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     return s.categorization.categorize(viewerOf(req), transactionId, body, userId);
   });
 
+  /**
+   * Links a payment (synced or logged by hand) to one of its owner's debts (`debtAccountId`), or
+   * unlinks it (`null`). A linked payment never counts toward a category; on a debt added by hand it
+   * lowers the balance through a new balance snapshot, and unlinking puts it back. Owners only.
+   * `rule` ({ pattern, field?, amountCents?, amountToleranceCents? }) also saves a payment rule for
+   * that debt, in the same transaction as the link.
+   */
+  app.put('/api/transactions/:transactionId/debt-link', async (req) => {
+    const { transactionId } = z.object({ transactionId: id }).parse(req.params);
+    const { userId, ...body } = userBody.and(debtLinkSchema).parse(req.body ?? {});
+    return s.debtPayments.link(viewerOf(req), transactionId, body, userId);
+  });
+
+  app.delete('/api/transactions/:transactionId/debt-link', async (req) => {
+    const { transactionId } = z.object({ transactionId: id }).parse(req.params);
+    const { userId } = userBody.parse(req.query);
+    return s.debtPayments.link(viewerOf(req), transactionId, { debtAccountId: null }, userId);
+  });
+
   app.delete('/api/transactions/:transactionId', async (req, reply) => {
     const { transactionId } = z.object({ transactionId: id }).parse(req.params);
     const { userId } = userBody.parse(req.query);
@@ -383,6 +403,36 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
   app.delete('/api/categorization-rules/:ruleId', async (req, reply) => {
     const { userId } = userBody.parse(req.query);
     await s.categorization.deleteRule(viewerOf(req), ruleIdOf(req), userId);
+    return reply.status(204).send();
+  });
+
+  // ─── Debt payment rules (strictly private to their owner) ───────────────────
+
+  /**
+   * The signed-in member's payment rules. Sync links each new payment whose merchant name or
+   * description contains a rule's text, and whose amount is within its tolerance (any amount when it
+   * has none), to that rule's debt. APP_API_KEY may name a user.
+   */
+  app.get('/api/debt-link-rules', async (req) => {
+    const { userId } = userBody.parse(req.query);
+    return s.debtPayments.listRules(viewerOf(req), userId);
+  });
+
+  app.post('/api/debt-link-rules', async (req, reply) => {
+    const { userId, ...body } = userBody.merge(debtLinkRuleCreateSchema).parse(req.body ?? {});
+    return reply.status(201).send(await s.debtPayments.createRule(actingUserId(req, userId), body));
+  });
+
+  const debtRuleIdOf = (req: FastifyRequest) => z.object({ ruleId: id }).parse(req.params).ruleId;
+
+  app.patch('/api/debt-link-rules/:ruleId', async (req) => {
+    const { userId, ...changes } = userBody.merge(debtLinkRuleUpdateSchema).parse(req.body ?? {});
+    return s.debtPayments.updateRule(viewerOf(req), debtRuleIdOf(req), changes, userId);
+  });
+
+  app.delete('/api/debt-link-rules/:ruleId', async (req, reply) => {
+    const { userId } = userBody.parse(req.query);
+    await s.debtPayments.deleteRule(viewerOf(req), debtRuleIdOf(req), userId);
     return reply.status(204).send();
   });
 

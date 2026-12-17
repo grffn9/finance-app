@@ -1,6 +1,6 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, NewMember, PayoffPlanView, PayoffSettings, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
 } from './types';
 
 export class ApiError extends Error {
@@ -146,6 +146,19 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     updateCategorizationRule: (ruleId: string, changes: CategorizationRuleChanges) =>
       request<CategorizationRule>('PATCH', `/api/categorization-rules/${enc(ruleId)}`, changes),
     deleteCategorizationRule: (ruleId: string) => request<null>('DELETE', `/api/categorization-rules/${enc(ruleId)}`),
+    /**
+     * Owners only: links a payment to one of their debts, or unlinks it (null). On a debt added by hand
+     * the payment comes off its balance; a linked payment never counts toward a category. `rule` also
+     * saves a payment rule for that debt, in the same request (both are saved, or neither).
+     */
+    linkTransactionToDebt: (transactionId: string, debtAccountId: string | null, rule?: DebtLinkRuleFromLink) =>
+      request<Transaction>('PUT', `/api/transactions/${enc(transactionId)}/debt-link`, rule ? { debtAccountId, rule } : { debtAccountId }),
+    /** The signed-in member's own payment rules, which link future synced payments to a debt. */
+    getDebtLinkRules: () => request<DebtLinkRule[]>('GET', '/api/debt-link-rules'),
+    createDebtLinkRule: (rule: DebtLinkRuleInput) => request<DebtLinkRule>('POST', '/api/debt-link-rules', rule),
+    updateDebtLinkRule: (ruleId: string, changes: DebtLinkRuleChanges) =>
+      request<DebtLinkRule>('PATCH', `/api/debt-link-rules/${enc(ruleId)}`, changes),
+    deleteDebtLinkRule: (ruleId: string) => request<null>('DELETE', `/api/debt-link-rules/${enc(ruleId)}`),
   };
 }
 

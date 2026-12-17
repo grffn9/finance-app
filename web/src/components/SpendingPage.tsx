@@ -5,7 +5,7 @@ import type { Api } from '../api';
 import { formatCents } from '../format';
 import {
   type CategorizationInput, type CategorizationRule, type CategorizationRuleInput, type CategoryTargetChanges, type CategoryTargetSummary,
-  MAX_STORED_CENTS, type ProfileData, type RuleField, type Scope, type SessionUser, type SpendingSummaryResponse, type TargetCadence, type Transaction,
+  type Debt, type DebtLinkRule, type DebtLinkRuleFromLink, MAX_STORED_CENTS, type ProfileData, type RuleField, type Scope, type SessionUser, type SpendingSummaryResponse, type TargetCadence, type Transaction,
 } from '../types';
 import { centsToInput, parseDollarsInput } from './profileForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
@@ -27,6 +27,14 @@ const RULE_FIELD_LABELS: Record<RuleField, string> = { any: 'merchant or descrip
 
 /** What a transaction row shows in its Category column. */
 function CategoryCell({ tx }: { tx: Transaction }) {
+  if (tx.linkedDebtAccountId !== null || tx.linkedDebtName !== null) {
+    return (
+      <span>
+        <span className="pill" title="A payment on a debt; never counted toward a category">Paid to {tx.linkedDebtName ?? 'a private debt'}</span>
+        {tx.debtLinkSource === 'rule' && <span className="muted small"> · by rule</span>}
+      </span>
+    );
+  }
   if (tx.spendingExclusion === 'transfer') {
     return (
       <span className="pill" title="Money moved between accounts; never counted toward a category">Transfer · not spending</span>
@@ -140,6 +148,10 @@ interface LoadedSpending {
   transactions: Transaction[];
   /** The signed-in member's own categorization rules. */
   rules: CategorizationRule[];
+  /** The signed-in member's own payment rules (link future synced payments to a debt). */
+  debtRules: DebtLinkRule[];
+  /** The signed-in member's own open debts, to link payments to; null when they couldn't be loaded. */
+  debts: Debt[] | null;
 }
 
 export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: SpendingPageProps) {
@@ -152,6 +164,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
   const [targetModal, setTargetModal] = useState<{ target: CategoryTargetSummary | null } | null>(null);
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [categorizing, setCategorizing] = useState<Transaction | null>(null);
+  const [linking, setLinking] = useState<Transaction | null>(null);
   const [archiving, setArchiving] = useState<CategoryTargetSummary | null>(null);
   const [busyArchive, setBusyArchive] = useState(false);
 
@@ -169,8 +182,15 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
     const day = localIsoDay();
     recordDay(day);
     try {
-      const [summary, transactions, rules] = await Promise.all([api.getSpendingSummary(scope, day), api.getTransactions(scope), api.getCategorizationRules()]);
-      if (seq === latestLoad.current) setLoaded({ scope, day, summary, transactions, rules });
+      const [summary, transactions, rules, debtRules, debts] = await Promise.all([
+        api.getSpendingSummary(scope, day),
+        api.getTransactions(scope),
+        api.getCategorizationRules(),
+        api.getDebtLinkRules(),
+        // Only for linking payments: the page works without them.
+        api.getDebts(me.id).then((r) => r.debts.filter((d) => d.userId === me.id), () => null),
+      ]);
+      if (seq === latestLoad.current) setLoaded({ scope, day, summary, transactions, rules, debtRules, debts });
     } catch (err) {
       if (seq !== latestLoad.current) return;
       setLoaded(null);
@@ -178,7 +198,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
       setLoadError(message(err));
       onError(err);
     }
-  }, [api, scope, onError, recordDay]);
+  }, [api, scope, onError, recordDay, me.id]);
 
   // Mutations can finish after a scope change. Reload the scope now on screen.
   const loadCurrent = useRef(load);
@@ -198,6 +218,9 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
   const summary = current?.summary ?? null;
   const transactions = current?.transactions ?? [];
   const rules = current?.rules ?? [];
+  const debtRules = current?.debtRules ?? [];
+  // Keep the debts available during a scope or period reload, like the targets below.
+  const ownDebts = loaded?.debts ?? null;
   const loading = current === null && loadError === null;
   const capacity = summary?.capacity ?? null;
   const activeTargets = summary?.targets ?? [];
@@ -274,6 +297,20 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
         />
       )}
 
+      {linking && (
+        <LinkDebtModal
+          tx={linking}
+          debts={ownDebts}
+          onCancel={() => setLinking(null)}
+          onSubmit={async ({ debtAccountId, rule }) => {
+            // One request: the rule and the link are saved together, or (say, a duplicate rule) neither is.
+            await api.linkTransactionToDebt(linking.id, debtAccountId, rule ?? undefined);
+            setLinking(null);
+            await reload();
+          }}
+        />
+      )}
+
 
       <section className="card">
         <div className="section-title-row">
@@ -337,7 +374,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
             <div>
               <h3 id="purchases-heading">Recent purchases</h3>
               <p className="muted small">
-                Synced bank transactions and manual purchases in the current {scope} view. Use Categorize to file one under a category or split it across several.
+                Synced bank transactions and manual purchases in the current {scope} view. Use Categorize to file one under a category or split it across several, and Link to record a payment on one of your debts.
               </p>
             </div>
             {logPurchaseButton}
@@ -380,6 +417,16 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                             {mine && tx.spendingExclusion === null && (
                               <button type="button" className="compact" onClick={() => setCategorizing(tx)}>Categorize</button>
                             )}
+                            {mine && (tx.amountCents > 0 || tx.linkedDebtAccountId !== null || tx.spendingExclusion === 'debtPayment') && (
+                              <button type="button" className="compact" onClick={() => setLinking(tx)}>
+                                {tx.linkedDebtAccountId === null ? 'Link to debt' : 'Change link'}
+                              </button>
+                            )}
+                            {mine && tx.linkedDebtAccountId !== null && (
+                              <button type="button" className="compact" onClick={() => void change(() => api.linkTransactionToDebt(tx.id, null))}>
+                                Unlink
+                              </button>
+                            )}
                             {mine && tx.isManual && (
                               <button type="button" className="compact danger" onClick={() => void change(() => api.deleteManualTransaction(tx.id))}>
                                 Delete
@@ -413,6 +460,36 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                       {RULE_FIELD_LABELS[r.field]} contains <strong>“{r.pattern}”</strong> → <span className="pill">{r.categoryTargetName}</span>
                     </span>
                     <button type="button" className="compact danger" onClick={() => void change(() => api.deleteCategorizationRule(r.id))}>
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
+
+        {/* No aria-labelledby here: its name would mention debts, and only the link dialog's field should. */}
+        <section className="card spending-rules-section">
+          <h3>Payment rules</h3>
+          {debtRules.length === 0 ? (
+            <p className="muted small" style={{ margin: 0 }}>
+              No payment rules yet. Link a synced payment to a debt and turn on “Link future payments like this automatically” to link matching payments when they sync.
+            </p>
+          ) : (
+            <>
+              <p className="muted small">Synced payments that match are linked to the debt when they arrive (the longest matching text wins). Only you see your rules.</p>
+              <ul className="rule-list">
+                {debtRules.map((r) => (
+                  <li key={r.id} className="row" style={{ justifyContent: 'space-between' }}>
+                    <span>
+                      {RULE_FIELD_LABELS[r.field]} contains <strong>“{r.pattern}”</strong>
+                      {r.amountCents === null
+                        ? ', any amount'
+                        : `, ${formatCents(r.amountCents)}${r.amountToleranceCents > 0 ? ` ± ${formatCents(r.amountToleranceCents)}` : ''}`}{' '}
+                      → <span className="pill">Paid to {r.debtName}</span>
+                    </span>
+                    <button type="button" className="compact danger" onClick={() => void change(() => api.deleteDebtLinkRule(r.id))}>
                       Delete
                     </button>
                   </li>
@@ -878,6 +955,102 @@ function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
             <button type="button" className="compact" onClick={() => setMode('single')}>Use one category</button>
           </div>
         </>
+      )}
+    </FormDialog>
+  );
+}
+
+type LinkValues = { debtAccountId: string; rule: DebtLinkRuleFromLink | null };
+
+/**
+ * Links one payment (synced or logged by hand) to one of the member's own debts, and optionally saves
+ * a payment rule so future synced payments like it are linked on their own: plain text matching on the
+ * merchant or description, plus an optional usual amount and how far a payment may differ from it.
+ */
+function LinkDebtModal({ tx, debts, onSubmit, onCancel }: {
+  tx: Transaction;
+  /** The member's own open debts; null when they couldn't be loaded. */
+  debts: Debt[] | null;
+  onSubmit: (values: LinkValues) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [debtId, setDebtId] = useState(() => (tx.linkedDebtAccountId !== null && debts?.some((d) => d.accountId === tx.linkedDebtAccountId) ? tx.linkedDebtAccountId : ''));
+  const [ruleOn, setRuleOn] = useState(false);
+  const [pattern, setPattern] = useState(() => suggestRulePattern(tx));
+  const [field, setField] = useState<RuleField>('any');
+  const [amountText, setAmountText] = useState('');
+  const [toleranceText, setToleranceText] = useState('');
+  const ruleId = useId();
+
+  const validate = (): string | LinkValues => {
+    if (debts === null) return "Your debts couldn't be loaded. Close this and try again.";
+    if (!debtId) return 'Choose the debt this payment went to.';
+    if (!ruleOn) return { debtAccountId: debtId, rule: null };
+    const text = pattern.trim();
+    if (!text) return 'Enter the merchant or description text the rule looks for.';
+    if (text.length > 80) return 'Keep the rule text to 80 characters or fewer.';
+    const amount = parseDollarsInput(amountText);
+    if (amount.error) return amount.error;
+    if (amount.value !== null && (amount.value <= 0 || amount.value > MAX_STORED_CENTS)) return 'Enter a usual amount greater than $0.00, or leave it blank for any amount.';
+    const tolerance = parseDollarsInput(toleranceText);
+    if (tolerance.error) return tolerance.error;
+    if (tolerance.value !== null && tolerance.value > 100_000_000) return 'Keep the difference allowed under $1,000,000.00.';
+    return {
+      debtAccountId: debtId,
+      rule: { pattern: text, field, amountCents: amount.value, amountToleranceCents: amount.value === null ? 0 : (tolerance.value ?? 0) },
+    };
+  };
+
+  return (
+    <FormDialog label="Link payment" title={`Link ${tx.description}`} submitLabel="Link payment" validate={validate} onSubmit={onSubmit} onCancel={onCancel}>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        {formatCents(tx.amountCents)} on {tx.date} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}. A linked payment isn't counted as spending, and on a debt you added by hand it comes off the balance.
+      </p>
+      {debts !== null && debts.length === 0 && <p className="notice notice-warn small">You have no debts to link it to yet. Add one on Accounts, or connect a bank.</p>}
+      <div className="terms-grid">
+        <Field label="Debt">
+          {(id) => (
+            <select id={id} value={debtId} onChange={(e) => setDebtId(e.target.value)} autoFocus>
+              <option value="">Choose a debt…</option>
+              {(debts ?? []).map((d) => (
+                <option key={d.accountId} value={d.accountId}>
+                  {d.name} · {formatCents(d.balanceOwedCents)}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      </div>
+      <label className="check" htmlFor={ruleId}>
+        <input id={ruleId} type="checkbox" checked={ruleOn} onChange={(e) => setRuleOn(e.target.checked)} />
+        <span>Link future payments like this automatically</span>
+      </label>
+      {ruleOn && (
+        <fieldset className="terms-grid" style={{ border: 0, padding: 0, margin: '0 0 12px' }}>
+          <Field label="Merchant or description contains">
+            {(id) => <input id={id} type="text" value={pattern} maxLength={80} onChange={(e) => setPattern(e.target.value)} />}
+          </Field>
+          <Field label="Look in">
+            {(id) => (
+              <select id={id} value={field} onChange={(e) => setField(e.target.value as RuleField)}>
+                <option value="any">Merchant or description</option>
+                <option value="merchant">Merchant name only</option>
+                <option value="description">Description only</option>
+              </select>
+            )}
+          </Field>
+          <Field label="Usual amount ($, blank = any)">
+            {(id) => <input id={id} type="text" inputMode="decimal" value={amountText} placeholder="Any amount" onChange={(e) => setAmountText(e.target.value)} />}
+          </Field>
+          <Field label="Allowed difference ($)">
+            {(id) => (
+              <input id={id} type="text" inputMode="decimal" value={toleranceText} placeholder="0.00" disabled={amountText.trim() === ''} onChange={(e) => setToleranceText(e.target.value)} />
+            )}
+          </Field>
+          <p className="muted small" style={{ gridColumn: '1 / -1', margin: 0 }}>
+            Synced payments that match are linked to this debt when they arrive. Plain text and amount matching; only you see your rules.
+          </p>
+        </fieldset>
       )}
     </FormDialog>
   );

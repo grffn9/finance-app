@@ -1,10 +1,11 @@
 import { vi } from 'vitest';
 import { buildPayoffPlan, isPayoffStrategyId } from '../../../src/domain/payoff';
 import { matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
+import { cycleStatus, paymentCents } from '../../../src/domain/debtPayments';
 import { debtPaydownCapacity, isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, periodBounds, spendingTotals, targetNameKey, targetPeriod } from '../../../src/domain/spending';
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { effectiveStateTaxBps, stateTaxRateBps } from '../../../src/simulation/taxTables';
-import type { CategorizationRule, CategoryTarget, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, Scope, TargetCadence, Transaction } from '../types';
+import type { CategorizationRule, CategoryTarget, Debt, DebtLinkRule, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, Scope, TargetCadence, Transaction } from '../types';
 import { connection, debt, debtsResponse } from './fixtures';
 
 export interface FakeRequest {
@@ -94,11 +95,13 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
   const targets: CategoryTarget[] = [];
   const transactions: Transaction[] = [];
   const rules: CategorizationRule[] = [];
+  const debtLinkRules: DebtLinkRule[] = [];
   const payoffPlans = new Map<string, FakePayoffSettings>();
   const table: Routes = {
     ...defaultRoutes(), ...authRoutes(session, accounts), ...profileRoutes(session, profileFor),
     ...spendingRoutes(session, profileFor, targets, transactions, () => table),
     ...categorizationRoutes(session, targets, transactions, rules),
+    ...debtLinkRoutes(session, transactions, debtLinkRules, () => table),
     ...payoffRoutes(session, profileFor, targets, payoffPlans, () => table), ...routes,
   };
   const requests: FakeRequest[] = [];
@@ -120,7 +123,7 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     if (path.startsWith('/api/') && !open && !session.user) return json(401, { error: 'Unauthorized' });
 
     const exact = table[`${method} ${path}`];
-    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions|categorization-rules)\/[^/]+/) : null;
+    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions|categorization-rules|debt-link-rules)\/[^/]+/) : null;
     const route = exact ?? (param ? table[`${method} /api/${param[1]}/:${param[1] === 'profile/accounts' ? 'accountId' : 'id'}${path.slice(param[0].length)}`] : undefined);
     if (route === undefined) return json(404, { error: `No fake route for ${method} ${path}` });
     const out = typeof route === 'function' ? await (route as Handler)(req) : route;
@@ -140,6 +143,8 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     transactions,
     /** Every member's categorization rules (the routes only ever show the signed-in member's own). */
     rules,
+    /** Every member's payment rules that link synced payments to a debt (the routes show only the signed-in member's own). */
+    debtLinkRules,
     /** Each member's stored Debt Payoff strategy and extra override. */
     payoffPlans,
     /** Requests other than the initial page loads (GETs). */
@@ -329,7 +334,7 @@ function spendingRoutes(
         // Like the server: the target's name is never copied onto the purchase.
         category: typeof b.category === 'string' && b.category.trim() ? b.category.trim() : null,
         categoryTargetId: targetId, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null, spendingExclusion: null,
-        pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
+        linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
       };
       transactions.push(created);
       return reply(201, created);
@@ -426,6 +431,106 @@ function categorizationRoutes(session: { user: FakeAccount | null }, targets: Ca
       return reply(201, created);
     },
     'DELETE /api/categorization-rules/:id': (req: FakeRequest) => {
+      const idx = rules.findIndex((r) => r.id === idOf(req) && r.userId === me().id);
+      if (idx === -1) return reply(404, { error: 'Rule not found' });
+      rules.splice(idx, 1);
+      return reply(204);
+    },
+  };
+}
+
+/**
+ * Linking payments to debts and the signed-in member's private payment rules, checked the way the
+ * server checks them: only the owner, only to their own debts, only payments. Debts are the objects
+ * the fake's debt route returns; linking to a manual one lowers its balance (never below 0) and
+ * unlinking puts back what was taken off, and both update its paid-this-cycle and paid-off status.
+ */
+function debtLinkRoutes(session: { user: FakeAccount | null }, transactions: Transaction[], rules: DebtLinkRule[], getTable: () => Routes): Routes {
+  let seq = 1;
+  const NOW = '2026-12-17T12:00:00.000Z';
+  const me = () => session.user!;
+  const idOf = (req: FakeRequest) => req.path.split('/')[3]!;
+  /** What each link took off a manual debt's balance, by transaction id. */
+  const applied = new Map<string, number>();
+  const myDebts = async (req: FakeRequest) => {
+    const key = getTable()[`GET /api/users/${me().id}/debts`] ? `GET /api/users/${me().id}/debts` : 'GET /api/debts';
+    return ((await routeBody<DebtsResponse>(getTable, key, req))?.debts ?? []).filter((d) => d.userId === me().id);
+  };
+  /** Paid-this-cycle status from the payments linked to `d`, like DebtService. */
+  const refresh = (d: Debt) => {
+    const payments = transactions
+      .filter((t) => t.linkedDebtAccountId === d.accountId)
+      .map((t) => ({ date: t.date, cents: paymentCents(t, d.accountId) ?? 0 }));
+    const status = cycleStatus(d, payments, localIsoDay());
+    Object.assign(d, { cycleStart: status.start, cycleEnd: status.end, paidThisCycleCents: status.paidThisCycleCents, paidThisCycle: status.paidThisCycle });
+  };
+  const setBalance = (d: Debt, cents: number) => {
+    const before = d.balanceOwedCents ?? 0;
+    d.balanceOwedCents = cents;
+    if (cents > 0) d.paidOffAt = null;
+    else if (before > 0 && d.paidOffAt === null) d.paidOffAt = NOW;
+    d.paidOff = d.paidOffAt !== null && cents <= 0;
+  };
+  return {
+    'PUT /api/transactions/:id/debt-link': async (req: FakeRequest) => {
+      const tx = transactions.find((x) => x.id === idOf(req));
+      if (!tx || (tx.userId !== me().id && !tx.isShared && !tx.accountShared)) return reply(404, { error: 'Transaction not found' });
+      if (tx.userId !== me().id) return reply(403, { error: 'Only its owner can change this transaction' });
+      const debts = await myDebts(req);
+      const wanted = (req.body?.debtAccountId as string | null | undefined) ?? null;
+      const debt = wanted === null ? null : debts.find((d) => d.accountId === wanted);
+      if (wanted !== null && !debt) return reply(404, { error: 'Debt not found' });
+      if (debt && paymentCents(tx, debt.accountId) === null) return reply(400, { error: 'Only payments can be linked to a debt' });
+      // A rule sent along is saved with the link, or (a duplicate) neither is.
+      const rule = req.body?.rule as Partial<DebtLinkRule> | undefined;
+      if (rule) {
+        if (!debt) return reply(400, { error: 'A rule needs the debt to link payments to' });
+        const saved = await (getTable()['POST /api/debt-link-rules'] as Handler)({ ...req, body: { ...rule, debtAccountId: debt.accountId } });
+        if (isReply(saved) && saved.status !== 201) return saved;
+      }
+      if (!debt || tx.linkedDebtAccountId !== debt.accountId) {
+        const previous = debts.find((d) => d.accountId === tx.linkedDebtAccountId);
+        const back = applied.get(tx.id) ?? 0;
+        applied.delete(tx.id);
+        Object.assign(tx, { linkedDebtAccountId: null, linkedDebtName: null, spendingExclusion: spendingExclusion({ ...tx, linkedDebtAccountId: null }) });
+        if (previous) {
+          if (back > 0) setBalance(previous, (previous.balanceOwedCents ?? 0) + back);
+          refresh(previous);
+        }
+        if (debt) {
+          const owed = debt.balanceOwedCents ?? 0;
+          const took = debt.isManual && owed > 0 ? Math.min(owed, paymentCents(tx, debt.accountId)!) : 0;
+          if (took > 0) {
+            applied.set(tx.id, took);
+            setBalance(debt, owed - took);
+          }
+          Object.assign(tx, { linkedDebtAccountId: debt.accountId, linkedDebtName: debt.name, spendingExclusion: 'debtPayment' });
+          refresh(debt);
+        }
+      }
+      tx.debtLinkSource = 'user';
+      return { ...tx };
+    },
+    'GET /api/debt-link-rules': () => rules.filter((r) => r.userId === me().id),
+    'POST /api/debt-link-rules': async (req: FakeRequest) => {
+      const b = req.body ?? {};
+      const pattern = String(b.pattern ?? '').trim();
+      const field = (RULE_FIELDS as readonly string[]).includes(String(b.field)) ? (b.field as RuleField) : 'any';
+      if (!pattern) return reply(400, { error: 'Enter the text to look for' });
+      const debt = (await myDebts(req)).find((d) => d.accountId === b.debtAccountId);
+      if (!debt) return reply(404, { error: 'Debt not found' });
+      if (rules.some((r) => r.userId === me().id && r.field === field && matchKey(r.pattern) === matchKey(pattern))) {
+        return reply(409, { error: `You already have a payment rule for "${pattern}"` });
+      }
+      const created: DebtLinkRule = {
+        id: `drule_${seq++}`, userId: me().id, debtAccountId: debt.accountId, debtName: debt.name, field, pattern,
+        amountCents: typeof b.amountCents === 'number' ? b.amountCents : null,
+        amountToleranceCents: typeof b.amountToleranceCents === 'number' ? b.amountToleranceCents : 0, createdAt: NOW, updatedAt: NOW,
+      };
+      rules.push(created);
+      return reply(201, created);
+    },
+    'DELETE /api/debt-link-rules/:id': (req: FakeRequest) => {
       const idx = rules.findIndex((r) => r.id === idOf(req) && r.userId === me().id);
       if (idx === -1) return reply(404, { error: 'Rule not found' });
       rules.splice(idx, 1);

@@ -1,5 +1,6 @@
 import type { Db } from '../db.js';
 import { type CategorySource, type SpendingExclusion, spendingExclusion } from '../domain/categorization.js';
+import type { DebtLinkSource } from '../domain/debtPayments.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
 import { canModify, canRead, type Scope, type Viewer, visibleConnections, visibleTransactions } from '../domain/ownership.js';
 import { debtPaymentMatches } from './categorizationService.js';
@@ -81,8 +82,17 @@ export interface TransactionView {
   splits: TransactionSplitView[];
   /** "user" (set by hand), "rule" (a saved rule filed it during sync) or null (never categorized). */
   categorySource: CategorySource | null;
-  /** Transfers and debt payments never count toward a category. */
+  /** Transfers and debt payments (including payments linked to a debt) never count toward a category. */
   spendingExclusion: SpendingExclusion;
+  /**
+   * The debt this payment is linked to, with its current name. Both are null when it isn't linked, or
+   * when the viewer may not read that debt (another member's private debt), so sharing a payment never
+   * reveals a private debt.
+   */
+  linkedDebtAccountId: string | null;
+  linkedDebtName: string | null;
+  /** "user" (linked or unlinked by hand), "rule" (a saved payment rule linked it during sync) or null. */
+  debtLinkSource: DebtLinkSource | null;
   pending: boolean;
   /** Shared on its own. */
   isShared: boolean;
@@ -303,6 +313,9 @@ export class RecordsService {
           select: { categoryTargetId: true, amountCents: true, categoryTarget: { select: { name: true, userId: true, isShared: true } } },
           orderBy: { position: 'asc' },
         },
+        linkedDebtAccountId: true,
+        linkedDebt: { select: { name: true, userId: true, isShared: true, connection: { select: { userId: true, isShared: true } } } },
+        debtLinkSource: true,
         pending: true,
         isShared: true,
         account: { select: { name: true, userId: true, isShared: true, connection: { select: { userId: true, isShared: true } } } },
@@ -313,11 +326,14 @@ export class RecordsService {
     const matches = await debtPaymentMatches(this.db, [...new Set(rows.map(ownerOf))]);
     const canSee = (target: { userId: string; isShared: boolean } | null) => (target ? canRead(viewer, target.userId, target.isShared) : false);
     return rows.map((row) => {
-      const { account, categoryTarget, splits, ...t } = row;
+      const { account, categoryTarget, splits, linkedDebt, ...t } = row;
       const ownerId = ownerOf(row);
       const accountShared = account ? account.isShared || account.connection.isShared : false;
       const showAccount = account ? canRead(viewer, ownerId, accountShared) : false;
       const showTarget = canSee(categoryTarget);
+      const showDebt = linkedDebt
+        ? canRead(viewer, linkedDebt.userId ?? linkedDebt.connection.userId, linkedDebt.isShared || linkedDebt.connection.isShared)
+        : false;
       return {
         ...t,
         userId: ownerId,
@@ -331,6 +347,9 @@ export class RecordsService {
         }),
         categorySource: t.categorySource as CategorySource | null,
         spendingExclusion: spendingExclusion(t, matches.get(ownerId)),
+        linkedDebtAccountId: showDebt ? t.linkedDebtAccountId : null,
+        linkedDebtName: showDebt && linkedDebt ? linkedDebt.name : null,
+        debtLinkSource: t.debtLinkSource as DebtLinkSource | null,
         accountShared,
         isManual: t.accountId === null,
       };

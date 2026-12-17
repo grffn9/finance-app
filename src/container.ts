@@ -5,6 +5,7 @@ import { createProviders, type Providers } from './providers/registry.js';
 import { AuthService } from './services/authService.js';
 import { CategorizationService } from './services/categorizationService.js';
 import { ConnectionService } from './services/connectionService.js';
+import { DebtPaymentService } from './services/debtPaymentService.js';
 import { DebtService } from './services/debtService.js';
 import { PayoffService } from './services/payoffService.js';
 import { ProfileService } from './services/profileService.js';
@@ -23,6 +24,7 @@ export interface AppServices {
   profile: ProfileService;
   spending: SpendingService;
   categorization: CategorizationService;
+  debtPayments: DebtPaymentService;
   payoff: PayoffService;
   simulation: SimulationService;
   auth: AuthService;
@@ -53,6 +55,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     profile,
     spending,
     categorization: new CategorizationService(db, records),
+    debtPayments: new DebtPaymentService(db, records),
     payoff: new PayoffService(db, debts, spending),
     auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),

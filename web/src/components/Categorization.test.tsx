@@ -17,7 +17,7 @@ function bankTxn(id: string, description: string, amountCents: number, over: Par
   return {
     id, userId: ALEX.id, accountId: 'acc_checking', accountName: 'Joint Checking', amountCents, currency: 'USD', date: '2026-12-16', description,
     merchantName: null, category: 'GENERAL_MERCHANDISE', categoryTargetId: null, categoryTargetName: null, splits: [], categorySource: null,
-    spendingExclusion: null, pending: false, isShared: false, accountShared: false, isManual: false, ...over,
+    spendingExclusion: null, linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, pending: false, isShared: false, accountShared: false, isManual: false, ...over,
   };
 }
 

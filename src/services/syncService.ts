@@ -2,6 +2,7 @@ import type { Connection, Prisma } from '@prisma/client';
 import type { Db } from '../db.js';
 import {
   type ConnectionStatus,
+  DEBT_ACCOUNT_TYPES,
   MANUAL_PROVIDER,
   type NormalizedAccount,
   type NormalizedDebtProfile,
@@ -13,6 +14,8 @@ import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
 import { loadAutoCategorizer } from './categorizationService.js';
+import { paidOffChange } from '../domain/debtPayments.js';
+import { linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -25,6 +28,8 @@ export interface SyncOutcome {
   removed?: number;
   /** Transactions a saved categorization rule filed during this sync. */
   categorized?: number;
+  /** Payments a saved payment rule linked to a debt during this sync. */
+  linked?: number;
   error?: string;
 }
 
@@ -130,7 +135,7 @@ export class SyncService {
     accounts: NormalizedAccount[],
     txns: TransactionSyncResult,
     debts: NormalizedDebtProfile[],
-  ): Promise<{ upserted: number; removed: number; categorized: number }> {
+  ): Promise<{ upserted: number; removed: number; categorized: number; linked: number }> {
     const now = new Date();
     const accountIds = new Map<string, string>(); // externalId -> our id
 
@@ -151,10 +156,16 @@ export class SyncService {
         // The bank's owner owns its accounts; setting it on update too repairs rows from before ownership existed.
         userId: conn.userId,
       };
+      const where = { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } };
+      // A debt whose balance reaches 0 is marked paid off (and unmarked when it owes again).
+      const before = DEBT_ACCOUNT_TYPES.has(a.type)
+        ? await tx.account.findUnique({ where, select: { currentBalanceCents: true, paidOffAt: true } })
+        : null;
+      const paidOffAt = before ? paidOffChange(before.currentBalanceCents, a.currentBalanceCents, before.paidOffAt, now) : undefined;
       const row = await tx.account.upsert({
-        where: { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } },
+        where,
         create: { connectionId: conn.id, externalId: a.externalId, ...data },
-        update: data,
+        update: { ...data, paidOffAt },
       });
       accountIds.set(a.externalId, row.id);
       await tx.balanceSnapshot.create({
@@ -177,8 +188,12 @@ export class SyncService {
     // The owner's saved merchant/description rules file new purchases (plain text matching, no AI).
     // Inside this DB transaction, so a sync that fails leaves no half-categorized rows behind.
     const autoCategory = await loadAutoCategorizer(tx, conn.userId);
+    // Their saved payment rules link new payments to their debts, here too so the cursor only
+    // advances with the links (and the manual balances they lower) written.
+    const autoLink = await loadAutoLinker(tx, conn.userId);
     let upserted = 0;
     let categorized = 0;
+    let linked = 0;
     for (const t of txns.upserted) {
       const accountId = accountIds.get(t.accountExternalId);
       if (!accountId) continue; // transaction for an account the user didn't share
@@ -197,11 +212,21 @@ export class SyncService {
         where: { accountId_externalId: { accountId, externalId: t.externalId } },
         create: { accountId, externalId: t.externalId, ...data },
         update: data,
-        select: { id: true, categorySource: true, categoryTargetId: true },
+        select: { id: true, categorySource: true, categoryTargetId: true, linkedDebtAccountId: true, debtLinkSource: true },
       });
       upserted++;
-      // Only purchases never categorized: a category set by hand, or by a rule before, stays.
-      const filed = row.categorySource === null && row.categoryTargetId === null ? autoCategory(t) : null;
+      // Only posted payments never linked or unlinked before: a pending one may come back under a new id.
+      let isLinked = row.linkedDebtAccountId !== null;
+      if (!isLinked && row.debtLinkSource === null && !t.pending) {
+        const payment = { id: row.id, amountCents: t.amountCents, accountId };
+        const hit = autoLink({ ...payment, description: t.description, merchantName: t.merchantName });
+        if (hit && (await linkPayment(tx, payment, hit.debt, 'rule', hit.ruleId, now))) {
+          isLinked = true;
+          linked++;
+        }
+      }
+      // Only purchases never categorized: a category set by hand, or by a rule before, stays. Debt payments never are.
+      const filed = !isLinked && row.categorySource === null && row.categoryTargetId === null ? autoCategory(t) : null;
       if (filed) {
         categorized += (
           await tx.transaction.updateMany({
@@ -213,6 +238,14 @@ export class SyncService {
     }
 
     const scopeAccountIds = [...accountIds.values()];
+    // A removed payment no longer pays its debt: put back what it took off a manual balance.
+    for (let i = 0; i < txns.removedExternalIds.length; i += DELETE_CHUNK) {
+      const gone = await tx.transaction.findMany({
+        where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, linkedDebtAccountId: { not: null } },
+        select: { id: true },
+      });
+      for (const g of gone) await unlinkPayment(tx, g.id, now, null);
+    }
     const removed = await deleteInChunks(tx, txns.removedExternalIds, (ids) => ({
       accountId: { in: scopeAccountIds },
       externalId: { in: ids },
@@ -247,7 +280,7 @@ export class SyncService {
       },
     });
 
-    return { upserted, removed, categorized };
+    return { upserted, removed, categorized, linked };
   }
 
   private async handleFailure(conn: Connection, err: unknown): Promise<SyncOutcome> {

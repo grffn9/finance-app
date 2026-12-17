@@ -58,6 +58,12 @@ export const debt = (over: Partial<Debt> = {}): Debt => ({
   isManual: false,
   paymentMatch: null,
   missing: [],
+  paidOffAt: null,
+  paidOff: false,
+  cycleStart: '2026-10-21',
+  cycleEnd: '2026-11-20',
+  paidThisCycleCents: 0,
+  paidThisCycle: false,
   ...over,
 });
 

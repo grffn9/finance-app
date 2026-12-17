@@ -21,6 +21,7 @@ import {
 import { estimateMonthlyAfterTaxCents } from '../simulation/tax.js';
 import { effectiveStateTaxBps } from '../simulation/taxTables.js';
 import { debtPaymentMatches } from './categorizationService.js';
+import { unlinkPayment } from './debtPaymentService.js';
 import { HttpError } from './connectionService.js';
 import type { DebtService } from './debtService.js';
 import type { TransactionView } from './recordsService.js';
@@ -235,7 +236,7 @@ export class SpendingService {
     return {
       id, userId, accountId: null, accountName: null, amountCents, currency, date, description, merchantName, category,
       categoryTargetId: target?.id ?? null, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null,
-      spendingExclusion: null, pending, isShared, accountShared: false, isManual: true,
+      spendingExclusion: null, linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, pending, isShared, accountShared: false, isManual: true,
     };
   }
 
@@ -243,7 +244,11 @@ export class SpendingService {
     const row = await this.db.transaction.findUnique({ where: { id: transactionId }, select: { userId: true, accountId: true, isShared: true } });
     if (!row?.userId || !mayChange(viewer, row.userId, row.isShared, claimedUserId, 'delete this transaction')) return false;
     if (row.accountId !== null) throw new HttpError(400, 'Synced bank transactions cannot be deleted manually');
-    return (await this.db.transaction.deleteMany({ where: { id: transactionId, accountId: null } })).count > 0;
+    // A deleted payment no longer pays its debt: put back what it took off a manual balance first.
+    return this.db.$transaction(async (tx) => {
+      await unlinkPayment(tx, transactionId, new Date(), null);
+      return (await tx.transaction.deleteMany({ where: { id: transactionId, accountId: null } })).count > 0;
+    });
   }
 
   async getSummary(viewer: Viewer, opts: { scope?: Scope; asOf?: string; userId?: string } = {}, today: Date = new Date()): Promise<SpendingSummaryResponse> {
@@ -267,7 +272,7 @@ export class SpendingService {
         where: { AND: [visibleTransactions(viewer, scope, ownerFilter), { pending: false, date: { gte: minDate, lte: asOf } }] },
         select: {
           userId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, categoryTargetId: true,
-          categorySource: true, splits: { select: { categoryTargetId: true, amountCents: true } },
+          categorySource: true, linkedDebtAccountId: true, splits: { select: { categoryTargetId: true, amountCents: true } },
           account: { select: { userId: true, connection: { select: { userId: true } } } },
         },
       }),

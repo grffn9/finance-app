@@ -106,6 +106,17 @@ export interface Debt {
   /** Text in the bank description of payments on this debt; matching transactions aren't counted as spending. */
   paymentMatch: string | null;
   missing: MissingTerm[];
+  /** When its balance reached 0 through linked payments or a sync, while it still owes nothing. */
+  paidOffAt: string | null;
+  /** Paid off: its minimum rolls on to the next debt in the payoff plan. */
+  paidOff: boolean;
+  /** The payment cycle today falls in (the month up to the due date, or the calendar month), YYYY-MM-DD. */
+  cycleStart: string;
+  cycleEnd: string;
+  /** Payments linked to this debt within the cycle. */
+  paidThisCycleCents: number;
+  /** At least the minimum was paid this cycle (or anything, with no minimum), or nothing is owed. */
+  paidThisCycle: boolean;
 }
 
 export interface DebtsResponse {
@@ -214,6 +225,13 @@ export type { Scope } from '../../src/domain/ownership';
 export type { TargetCadence } from '../../src/domain/spending';
 export type { TransactionSplitView as TransactionSplit, TransactionView as Transaction } from '../../src/services/recordsService';
 export type { CategorySource, RuleField, SpendingExclusion } from '../../src/domain/categorization';
+export type { DebtLinkSource } from '../../src/domain/debtPayments';
+export type {
+  DebtLinkRuleView as DebtLinkRule,
+  DebtLinkRuleCreateInput as DebtLinkRuleInput,
+  DebtLinkRuleFromLink,
+  DebtLinkRuleUpdateInput as DebtLinkRuleChanges,
+} from '../../src/services/debtPaymentService';
 export type {
   CategorizationInput,
   CategorizationRuleView as CategorizationRule,

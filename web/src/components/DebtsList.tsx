@@ -4,6 +4,7 @@ import { type Debt, type DebtTermsInput, type ManualDebtInput, MAX_STORED_CENTS,
 import { AddDebtForm } from './AddDebtForm';
 import { EditTermsForm, FormInput, TOO_LARGE } from './EditTermsForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
+import { DebtPaymentStatus } from './DebtPaymentStatus';
 
 const MISSING_LABEL: Record<MissingTerm, string> = { apr: 'APR', minimumPayment: 'minimum payment', dueDate: 'due date' };
 
@@ -79,6 +80,7 @@ export function DebtsList({
                   </div>
                   <div className="flags">
                     {d.isOverdue && <span className="pill pill-bad">Overdue</span>}
+                    <DebtPaymentStatus debt={d} />
                     {!mine && <SharedBy name={d.ownerDisplayName} />}
                     {mine && (
                       <ShareToggle name={d.name} shared={d.isShared} inherited={d.connectionShared} onChange={(next) => onShare(d, next)} />

@@ -3,6 +3,7 @@ import type { Api } from '../api';
 import type { PayoffPlans } from '../payoffPlans';
 import { formatApr, formatCents } from '../format';
 import type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, ProfileData, Scope, SessionUser } from '../types';
+import { DebtPaymentStatus } from './DebtPaymentStatus';
 import { centsToInput, parseDollarsInput } from './profileForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
 
@@ -170,6 +171,12 @@ function ExtraSection({ plan, busy, onSave }: { plan: PayoffPlanView; busy: bool
           <dt className="muted small">From your profile</dt>
           <dd>{extra.derivedCents === null ? 'Add income in Profile' : formatCents(extra.derivedCents)}</dd>
         </div>
+        {plan.rolledOverMinimumsCents > 0 && (
+          <div>
+            <dt className="muted small">Minimums freed by paid-off debts</dt>
+            <dd>{formatCents(plan.rolledOverMinimumsCents)}</dd>
+          </div>
+        )}
       </dl>
       {income === null ? (
         <p className="muted small">Set your monthly income in Profile and this is worked out for you: income minus category targets minus minimum payments.</p>
@@ -273,6 +280,7 @@ function StrategyCard({ strategy: s, chosen, busy, onActivate }: { strategy: Pay
 
 function PlanTable({ plan, meId, onShare }: { plan: PayoffPlanView; meId: string; onShare: (d: PayoffPlanDebt, isShared: boolean) => Promise<unknown> }) {
   const active = plan.strategies.find((s) => s.isActive);
+  const rollovers = plan.debts.filter((d) => d.paidOff && d.minimumRollsTo !== null && (d.minimumPaymentCents ?? 0) > 0);
   return (
     <section className="card" aria-labelledby="payoff-plan-heading">
       <h3 id="payoff-plan-heading">This month’s payments</h3>
@@ -302,8 +310,12 @@ function PlanTable({ plan, meId, onShare }: { plan: PayoffPlanView; meId: string
                     {d.name}
                     {d.missing.includes('apr') && <span className="pill">No APR</span>}
                     {d.missing.includes('minimumPayment') && <span className="pill">No minimum</span>}
+                    <DebtPaymentStatus debt={d} />
                   </th>
-                  <td className="num">{formatCents(d.balanceOwedCents)}</td>
+                  <td className="num">
+                    <span className="sr-only">Balance </span>
+                    {formatCents(d.balanceOwedCents)}
+                  </td>
                   <td className="num">{formatApr(d.aprBps)}</td>
                   <td className="num">{formatCents(d.minimumPaymentCents)}</td>
                   <td className="num">
@@ -337,6 +349,12 @@ function PlanTable({ plan, meId, onShare }: { plan: PayoffPlanView; meId: string
           </table>
         </div>
       )}
+      {/* Paragraphs, not list items: each names two debts, and must never read as either debt's row. */}
+      {rollovers.map((d) => (
+        <p key={d.accountId} className="notice small payoff-rollover" role="status">
+          {d.name} is paid off. Its {formatCents(d.minimumPaymentCents)} minimum now goes to {d.minimumRollsTo!.name}.
+        </p>
+      ))}
     </section>
   );
 }

@@ -222,7 +222,7 @@ export class CategorizationService {
     const ownerId = await this.records.authorize(viewer, 'transaction', transactionId, 'modify', claimedUserId);
     const tx = await this.db.transaction.findUniqueOrThrow({
       where: { id: transactionId },
-      select: { amountCents: true, category: true, description: true, merchantName: true },
+      select: { amountCents: true, category: true, description: true, merchantName: true, linkedDebtAccountId: true },
     });
     const matches = (await debtPaymentMatches(this.db, [ownerId])).get(ownerId) ?? [];
     const excluded = spendingExclusion(tx, matches);

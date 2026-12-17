@@ -3,6 +3,8 @@ import type { Db } from '../db.js';
 import type { Prisma } from '@prisma/client';
 import { API_KEY_VIEWER, ownedAccount, type Scope, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { DEBT_ACCOUNT_TYPES, MANUAL_INSTITUTION_NAME, MANUAL_PROVIDER, type AccountType } from '../domain/types.js';
+import { cycleStatus, isPaidOff, paymentCents } from '../domain/debtPayments.js';
+import { localIsoDay } from '../domain/spending.js';
 
 export type TermSource = 'provider' | 'manual' | null;
 
@@ -40,6 +42,17 @@ export interface DebtView {
   paymentMatch: string | null;
   /** Fields the payoff planner needs but nobody has filled in yet — prompt the user. */
   missing: Array<'apr' | 'minimumPayment' | 'dueDate'>;
+  /** When the balance reached 0, while it still owes nothing; null otherwise. */
+  paidOffAt: Date | null;
+  /** Its balance reached 0 and it owes nothing: its minimum rolls on to the next debt in the payoff plan. */
+  paidOff: boolean;
+  /** The payment cycle today falls in (the month up to the due date, or the calendar month), YYYY-MM-DD. */
+  cycleStart: string;
+  cycleEnd: string;
+  /** Payments linked to this debt, dated within the cycle. */
+  paidThisCycleCents: number;
+  /** At least the minimum (or anything, with no minimum known) was paid this cycle, or nothing is owed after paying. */
+  paidThisCycle: boolean;
 }
 
 export interface ManualTermsInput {
@@ -101,9 +114,17 @@ export class DebtService {
   }
 
   private async query(visible: Prisma.AccountWhereInput, today: Date): Promise<DebtView[]> {
+    const day = localIsoDay(today);
+    // A cycle never reaches back further than this (a due date long past starts the cycle after it).
+    const since = localIsoDay(new Date(today.getTime() - PAYMENT_LOOKBACK_DAYS * 86_400_000));
     const accounts = await this.db.account.findMany({
       where: { AND: [visible, { isClosed: false, type: { in: [...DEBT_ACCOUNT_TYPES] } }] },
-      include: { connection: { include: { user: { select: { displayName: true } } } }, debtProfile: true, manualDebtTerms: true },
+      include: {
+        connection: { include: { user: { select: { displayName: true } } } },
+        debtProfile: true,
+        manualDebtTerms: true,
+        linkedPayments: { where: { date: { gte: since } }, select: { amountCents: true, accountId: true, date: true } },
+      },
       orderBy: [{ currentBalanceCents: 'desc' }],
     });
 
@@ -120,6 +141,9 @@ export class DebtService {
       if (aprBps === null) missing.push('apr');
       if (minimumPaymentCents === null) missing.push('minimumPayment');
       if (nextPaymentDueDate === null) missing.push('dueDate');
+      const payments = a.linkedPayments.map((t) => ({ date: t.date, cents: paymentCents(t, a.id) ?? 0 }));
+      const cycle = cycleStatus({ nextPaymentDueDate, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
+      const paidOff = isPaidOff({ paidOffAt: a.paidOffAt, balanceOwedCents: a.currentBalanceCents });
 
       return {
         accountId: a.id,
@@ -148,6 +172,12 @@ export class DebtService {
         isManual: a.connection.provider === MANUAL_PROVIDER,
         paymentMatch: m?.paymentMatch ?? null,
         missing,
+        paidOffAt: paidOff ? a.paidOffAt : null,
+        paidOff,
+        cycleStart: cycle.start,
+        cycleEnd: cycle.end,
+        paidThisCycleCents: cycle.paidThisCycleCents,
+        paidThisCycle: cycle.paidThisCycle,
       };
     });
   }
@@ -219,6 +249,9 @@ export class DebtService {
       if (amountsChanged) {
         const a = await tx.account.findUniqueOrThrow({ where: { id: accountId } });
         await tx.balanceSnapshot.create({ data: { accountId, currentCents: a.currentBalanceCents, limitCents: a.creditLimitCents, capturedAt: now } });
+        // A balance typed in is a correction, not a payment: it never marks the debt paid off (linked
+        // payments do), but one above 0 means a paid-off debt owes again.
+        if (a.paidOffAt !== null && (a.currentBalanceCents ?? 0) > 0) await tx.account.update({ where: { id: accountId }, data: { paidOffAt: null } });
       }
       return true;
     });
@@ -244,6 +277,9 @@ export class DebtService {
     return (await this.query({ AND: [{ id: accountId }, ownedAccount(userId)] }, today))[0] ?? null;
   }
 }
+
+/** How far back linked payments are read for paid-this-cycle status. */
+const PAYMENT_LOOKBACK_DAYS = 400;
 
 /** A debt this user added by hand. */
 const manualAccount = (userId: string, accountId: string) => ({ id: accountId, connection: { userId, provider: MANUAL_PROVIDER } });

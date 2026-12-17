@@ -1,0 +1,154 @@
+// Linking payments to debts: which transactions are payments, the payment cycle a debt's "paid this
+// cycle" status covers, and which saved auto-link rule links a synced payment. Deterministic text and
+// amount matching only (no AI). Pure, with no server imports, so the web fakes use the same rules.
+
+import { ruleMatches } from './categorization.js';
+
+/** Who linked a payment to a debt: the owner by hand, or a saved rule during sync. */
+export type DebtLinkSource = 'user' | 'rule';
+
+/** The largest tolerance a rule may allow, in cents ($1M; any amount is `amountCents: null`). */
+export const MAX_TOLERANCE_CENTS = 100_000_000;
+
+interface PaymentLike {
+  amountCents: number;
+  /** The account the transaction is on; null for a purchase logged by hand. */
+  accountId: string | null;
+}
+
+/**
+ * The amount a transaction paid toward `debtAccountId`, in positive cents, or null when it isn't a
+ * payment: money out of any account (or logged by hand), or money in on the debt's own account (a
+ * card or loan showing the payment it received).
+ */
+export function paymentCents(tx: PaymentLike, debtAccountId: string): number | null {
+  if (tx.amountCents > 0) return tx.amountCents;
+  if (tx.amountCents < 0 && tx.accountId === debtAccountId) return -tx.amountCents;
+  return null;
+}
+
+/** A link rule as the matcher needs it. */
+export interface DebtLinkRuleLike {
+  id: string;
+  field: string;
+  patternKey: string;
+  amountCents: number | null;
+  amountToleranceCents: number;
+  createdAt: Date | string;
+  debtAccountId: string;
+}
+
+interface IncomingPayment {
+  description: string;
+  merchantName: string | null;
+  amountCents: number;
+  accountId: string | null;
+}
+
+/** True when `rule` links `tx`: its text appears where the rule looks, and the amount is close enough. */
+export function debtLinkRuleMatches(rule: DebtLinkRuleLike, tx: IncomingPayment): boolean {
+  const paid = paymentCents(tx, rule.debtAccountId);
+  if (paid === null) return false;
+  if (!ruleMatches({ field: rule.field, patternKey: rule.patternKey }, tx)) return false;
+  return rule.amountCents === null || Math.abs(paid - rule.amountCents) <= Math.max(0, rule.amountToleranceCents);
+}
+
+const createdMs = (r: DebtLinkRuleLike) => (typeof r.createdAt === 'string' ? Date.parse(r.createdAt) : r.createdAt.getTime());
+
+/**
+ * The rule that links `tx`, or null. Always the same answer for the same rules: the longest matching
+ * text wins (the most specific), then a rule with an amount over one for any amount, then the oldest
+ * rule, then the smallest id.
+ */
+export function pickDebtLinkRule<R extends DebtLinkRuleLike>(rules: readonly R[], tx: IncomingPayment): R | null {
+  const rank = (r: R) => [-r.patternKey.length, r.amountCents === null ? 1 : 0, createdMs(r)] as const;
+  let best: R | null = null;
+  for (const rule of rules) {
+    if (!debtLinkRuleMatches(rule, tx)) continue;
+    if (best === null) {
+      best = rule;
+      continue;
+    }
+    const [a, b] = [rank(rule), rank(best)];
+    const cmp = a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (rule.id < best.id ? -1 : rule.id > best.id ? 1 : 0);
+    if (cmp < 0) best = rule;
+  }
+  return best;
+}
+
+// ─── Payment cycles ──────────────────────────────────────────────────────────
+
+const toDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const parseDay = (iso: string) => {
+  const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
+  return { y, m: m - 1, d };
+};
+/** The same day of the month `months` away, clamped to short months (Jan 31 → Feb 28). */
+function addMonths(iso: string, months: number): string {
+  const { y, m, d } = parseDay(iso);
+  const last = new Date(Date.UTC(y, m + months + 1, 0)).getUTCDate();
+  return toDay(Date.UTC(y, m + months, Math.min(d, last)));
+}
+const addDays = (iso: string, days: number) => {
+  const { y, m, d } = parseDay(iso);
+  return toDay(Date.UTC(y, m, d + days));
+};
+
+export interface PaymentCycle {
+  /** First day of the cycle, YYYY-MM-DD. */
+  start: string;
+  /** Last day of the cycle (the due date when one is known), YYYY-MM-DD. */
+  end: string;
+}
+
+/**
+ * The payment cycle `today` falls in. With a due date, it is the month leading up to that date (the
+ * day after the previous due date through the due date); a due date already past starts the next
+ * cycle the day after it. Without one, it is the calendar month.
+ */
+export function paymentCycle(nextDueDate: string | null, today: string): PaymentCycle {
+  if (nextDueDate === null) {
+    const { y, m } = parseDay(today);
+    return { start: toDay(Date.UTC(y, m, 1)), end: toDay(Date.UTC(y, m + 1, 0)) };
+  }
+  if (nextDueDate < today) return { start: addDays(nextDueDate, 1), end: addMonths(nextDueDate, 1) };
+  return { start: addDays(addMonths(nextDueDate, -1), 1), end: nextDueDate };
+}
+
+export interface CycleStatus extends PaymentCycle {
+  /** Linked payments dated within the cycle, in cents. */
+  paidThisCycleCents: number;
+  /** Paid at least the minimum this cycle (or anything, when no minimum is known), or nothing is owed after paying. */
+  paidThisCycle: boolean;
+}
+
+/**
+ * Paid-this-cycle status from the debt's linked payments. `payments` are positive cents with their
+ * dates; only those within the cycle count.
+ */
+export function cycleStatus(
+  debt: { nextPaymentDueDate: string | null; minimumPaymentCents: number | null; balanceOwedCents: number | null },
+  payments: ReadonlyArray<{ date: string; cents: number }>,
+  today: string,
+): CycleStatus {
+  const cycle = paymentCycle(debt.nextPaymentDueDate, today);
+  const paid = payments.filter((p) => p.date >= cycle.start && p.date <= cycle.end).reduce((s, p) => s + p.cents, 0);
+  const minimum = debt.minimumPaymentCents ?? 0;
+  const paidThisCycle = paid > 0 && (paid >= minimum || (debt.balanceOwedCents ?? 0) <= 0);
+  return { ...cycle, paidThisCycleCents: paid, paidThisCycle };
+}
+
+/** A debt is paid off once it was marked so (its balance reached 0) and it still owes nothing. */
+export const isPaidOff = (debt: { paidOffAt: Date | string | null; balanceOwedCents: number | null }) =>
+  debt.paidOffAt !== null && (debt.balanceOwedCents ?? 0) <= 0;
+
+/**
+ * When a debt's balance went from `before` to `after`: marked paid off when it reaches 0 (keeping the
+ * first time it did), unmarked when it owes again. Undefined leaves the mark as it is.
+ */
+export function paidOffChange(before: number | null, after: number | null, paidOffAt: Date | null, now: Date): Date | null | undefined {
+  if (after === null) return undefined;
+  if (after > 0) return paidOffAt === null ? undefined : null;
+  if (paidOffAt !== null) return undefined;
+  return before !== null && before > 0 ? now : undefined;
+}

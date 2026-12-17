@@ -43,6 +43,7 @@ model User {
   categoryTargets     CategoryTarget[]
   payoffPlan          PayoffPlan?
   categorizationRules CategorizationRule[]
+  debtLinkRules       DebtLinkRule[]
 }
 
 /// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
@@ -109,6 +110,9 @@ model Account {
   currentBalanceCents   Int?
   availableBalanceCents Int?
   creditLimitCents      Int?
+  /// Debts: when the balance last reached 0 (set when it drops to 0 or below, cleared when it owes
+  /// again). A paid-off debt's minimum rolls on to the next debt in the Debt Payoff plan.
+  paidOffAt             DateTime?
   /// Deposit accounts: APY in basis points, when the institution reports it.
   apyBps                Int?
   balanceAsOf           DateTime?
@@ -118,6 +122,10 @@ model Account {
   transactions          Transaction[]
   debtProfile           DebtProfile?
   manualDebtTerms       ManualDebtTerms?
+  /// Debts: payments (from any account, or logged by hand) linked to this debt.
+  linkedPayments        Transaction[]     @relation("DebtPayments")
+  /// Debts: the owner's rules that link future synced payments to this debt.
+  debtLinkRules         DebtLinkRule[]
 
   @@unique([connectionId, externalId])
   @@index([userId])
@@ -148,40 +156,58 @@ model BalanceSnapshot {
 /// `categorySource` says who decided: "user" (assigned or split by hand, including clearing it), "rule"
 /// (a CategorizationRule during sync), or null (never categorized, so rules may still apply).
 /// Transfers and debt payments never count toward a category (src/domain/categorization.ts).
+///
+/// Debt payments: `linkedDebtAccountId` names one of the owner's debts this payment went to (linked by
+/// hand, or by a DebtLinkRule during sync). A linked payment never counts toward a category. On a debt
+/// added by hand it also lowered the balance by `debtLinkAppliedCents` (through a new BalanceSnapshot);
+/// unlinking puts that amount back the same way. A bank's debts report their own balance, so 0 there.
 model Transaction {
-  id               String              @id @default(cuid())
-  accountId        String?
-  account          Account?            @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  id                   String              @id @default(cuid())
+  accountId            String?
+  account              Account?            @relation(fields: [accountId], references: [id], onDelete: Cascade)
   /// Owner; always the account's user (or creator for manual transactions). Null only on rows from before ownership columns existed.
-  userId           String?
-  user             User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  externalId       String
-  amountCents      Int
-  currency         String              @default("USD")
-  date             String // YYYY-MM-DD
-  description      String
-  merchantName     String?
-  category         String?
+  userId               String?
+  user                 User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  externalId           String
+  amountCents          Int
+  currency             String              @default("USD")
+  date                 String // YYYY-MM-DD
+  description          String
+  merchantName         String?
+  category             String?
   /// Detailed personal-finance category (INCOME_WAGES, FOOD_AND_DRINK_GROCERIES, ...).
-  categoryDetailed String?
-  categoryTargetId String?
-  categoryTarget   CategoryTarget?     @relation(fields: [categoryTargetId], references: [id], onDelete: SetNull)
+  categoryDetailed     String?
+  categoryTargetId     String?
+  categoryTarget       CategoryTarget?     @relation(fields: [categoryTargetId], references: [id], onDelete: SetNull)
   /// user | rule; null = never categorized.
-  categorySource   String?
+  categorySource       String?
   /// The rule that categorized this transaction during sync (categorySource "rule").
-  categoryRuleId   String?
-  categoryRule     CategorizationRule? @relation(fields: [categoryRuleId], references: [id], onDelete: SetNull)
-  splits           TransactionSplit[]
-  pending          Boolean             @default(false)
+  categoryRuleId       String?
+  categoryRule         CategorizationRule? @relation(fields: [categoryRuleId], references: [id], onDelete: SetNull)
+  splits               TransactionSplit[]
+  /// The debt this payment went to (one of the owner's debt accounts), or null.
+  linkedDebtAccountId  String?
+  linkedDebt           Account?            @relation("DebtPayments", fields: [linkedDebtAccountId], references: [id], onDelete: SetNull)
+  /// user | rule; null = never linked or unlinked by anyone, so rules may still link it. "user" with no
+  /// debt means the owner unlinked it by hand, and rules leave it alone.
+  debtLinkSource       String?
+  /// The rule that linked it during sync (debtLinkSource "rule").
+  debtLinkRuleId       String?
+  debtLinkRule         DebtLinkRule?       @relation(fields: [debtLinkRuleId], references: [id], onDelete: SetNull)
+  /// Cents this link took off a manual debt's balance (never more than it owed); 0 for a bank's debt.
+  debtLinkAppliedCents Int?
+  debtLinkedAt         DateTime?
+  pending              Boolean             @default(false)
   /// Shared with the household on its own, even when its account is private.
-  isShared         Boolean             @default(false)
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  isShared             Boolean             @default(false)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
 
   @@unique([accountId, externalId])
   @@index([accountId, date])
   @@index([userId, date])
   @@index([categoryTargetId, date])
+  @@index([linkedDebtAccountId, date])
 }
 
 /// One line of a purchase split across categories: `amountCents` of the transaction counts toward
@@ -223,6 +249,36 @@ model CategorizationRule {
 
   @@unique([userId, field, patternKey])
   @@index([userId])
+}
+
+/// A member's deterministic auto-link rule: synced payments (money out) whose merchant name and/or
+/// description contain `pattern` (case-insensitive), and whose amount is within `amountToleranceCents`
+/// of `amountCents` (any amount when `amountCents` is null), are linked to `debtAccountId` when they
+/// arrive, unless they were linked or unlinked before. No AI: plain text and amount matching; longest
+/// pattern wins, then the oldest rule. Owned by and private to its user; never shared.
+model DebtLinkRule {
+  id                   String        @id @default(cuid())
+  userId               String
+  user                 User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// One of the owner's debt accounts.
+  debtAccountId        String
+  debtAccount          Account       @relation(fields: [debtAccountId], references: [id], onDelete: Cascade)
+  /// any | merchant | description: where to look for `pattern`.
+  field                String        @default("any")
+  pattern              String
+  /// `pattern` trimmed and lower-cased: what matching uses, and unique per user and field.
+  patternKey           String
+  /// The usual payment in cents; null = any amount.
+  amountCents          Int?
+  /// How far (in cents, either way) a payment may be from `amountCents` and still match.
+  amountToleranceCents Int           @default(0)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  transactions         Transaction[]
+
+  @@unique([userId, field, patternKey])
+  @@index([userId])
+  @@index([debtAccountId])
 }
 
 /// Debt terms as reported by the provider (Plaid Liabilities). Overwritten on every sync.

@@ -63,12 +63,8 @@ export function allocatePayments(debts: readonly PlanDebt[], budgetCents: number
     pay.set(d.accountId, p);
     left -= p;
   }
-  const orderId = ORDER_OF[strategy];
-  if (orderId !== null) {
-    const { compare } = DEBT_ORDERS[orderId];
-    const ordered = [...owing].sort(
-      (a, b) => compare({ ...a, isMortgage: false }, { ...b, isMortgage: false }) || byId(a, b),
-    );
+  const ordered = strategyOrder(debts, strategy);
+  if (ordered !== null) {
     for (const d of ordered) {
       if (left <= 0) break;
       const paid = pay.get(d.accountId) ?? 0;
@@ -79,6 +75,17 @@ export function allocatePayments(debts: readonly PlanDebt[], budgetCents: number
   }
   for (const d of debts) if (!pay.has(d.accountId)) pay.set(d.accountId, 0);
   return pay;
+}
+
+/**
+ * The debts still owed, in the order a strategy sends money above the minimums to them (the first is
+ * the current target); null for a strategy that pays only minimums.
+ */
+export function strategyOrder<D extends PlanDebt>(debts: readonly D[], strategy: PayoffStrategyId): D[] | null {
+  const orderId = ORDER_OF[strategy];
+  if (orderId === null) return null;
+  const { compare } = DEBT_ORDERS[orderId];
+  return debts.filter((d) => d.balanceCents > 0).sort((a, b) => compare({ ...a, isMortgage: false }, { ...b, isMortgage: false }) || byId(a, b));
 }
 
 /** The monthly budget a plan keeps paying: today's minimums on what is owed, plus the extra. */
@@ -159,6 +166,13 @@ export interface PlanDebtInput {
   isShared: boolean;
   connectionShared: boolean;
   missing: ReadonlyArray<'apr' | 'minimumPayment' | 'dueDate'>;
+  /** Its balance reached 0 (src/domain/debtPayments.ts): its minimum rolls on to the next target. */
+  paidOff?: boolean;
+  /** Paid-this-cycle status from payments linked to the debt. */
+  paidThisCycle?: boolean;
+  paidThisCycleCents?: number;
+  cycleStart?: string;
+  cycleEnd?: string;
 }
 
 /** Where the derived extra comes from (SpendingService's debt-paydown capacity for the plan's owner). */
@@ -205,6 +219,15 @@ export interface PayoffPlanDebt {
   /** YYYY-MM this debt is paid off under the active strategy; null if not within MAX_PLAN_MONTHS. */
   payoffMonth: string | null;
   missing: Array<'apr' | 'minimumPayment' | 'dueDate'>;
+  /** Its balance reached 0: its minimum now goes to `minimumRollsTo`. */
+  paidOff: boolean;
+  /** The debt a paid-off debt's minimum goes to under the active strategy (the current target); null otherwise. */
+  minimumRollsTo: { accountId: string; name: string } | null;
+  /** Payments linked to it within the payment cycle (`cycleStart`..`cycleEnd`, YYYY-MM-DD). */
+  paidThisCycle: boolean;
+  paidThisCycleCents: number;
+  cycleStart: string | null;
+  cycleEnd: string | null;
 }
 
 export interface PayoffPlanView {
@@ -223,7 +246,12 @@ export interface PayoffPlanView {
     effectiveCents: number;
   };
   totalOwedCents: number;
-  /** Minimums on what is owed plus the extra: what the plan pays each month. */
+  /**
+   * Paid-off debts' minimums, which keep going toward debt like the extra does: the active strategy
+   * sends them to its current target (`minimumRollsTo` on each paid-off debt).
+   */
+  rolledOverMinimumsCents: number;
+  /** Minimums on what is owed, plus paid-off debts' minimums, plus the extra: what the plan pays each month. */
   monthlyBudgetCents: number;
   totalRecommendedCents: number;
   strategies: PayoffStrategyComparison[];
@@ -253,10 +281,18 @@ export function buildPayoffPlan(input: BuildPlanInput): PayoffPlanView {
     aprBps: d.aprBps ?? 0,
     minimumPaymentCents: d.minimumPaymentCents ?? 0,
   }));
+  // A paid-off debt's minimum doesn't disappear from the budget: it rolls on to the next target.
+  const rolledOverMinimumsCents = input.debts.reduce(
+    (s, d) => s + (d.paidOff && Math.max(0, d.balanceOwedCents ?? 0) === 0 ? Math.max(0, d.minimumPaymentCents ?? 0) : 0),
+    0,
+  );
+  const planExtraCents = effectiveCents + rolledOverMinimumsCents;
   const startMonth = input.asOf.slice(0, 7);
   const month = (m: number | null) => (m === null ? null : planMonth(startMonth, m));
-  const outcomes = new Map(PAYOFF_STRATEGY_IDS.map((id) => [id, simulatePlan(planDebts, effectiveCents, id)] as const));
+  const outcomes = new Map(PAYOFF_STRATEGY_IDS.map((id) => [id, simulatePlan(planDebts, planExtraCents, id)] as const));
   const plan = outcomes.get(active)!;
+  const targetId = strategyOrder(planDebts, active)?.[0]?.accountId ?? null;
+  const target = input.debts.find((d) => d.accountId === targetId) ?? null;
 
   const debts = input.debts.map((d): PayoffPlanDebt => {
     const recommended = plan.firstMonth.get(d.accountId) ?? 0;
@@ -277,6 +313,12 @@ export function buildPayoffPlan(input: BuildPlanInput): PayoffPlanView {
       aboveMinimumCents: Math.max(0, recommended - minimum),
       payoffMonth: month(plan.paidOffMonth.get(d.accountId) ?? null),
       missing: [...d.missing],
+      paidOff: d.paidOff === true && balance === 0,
+      minimumRollsTo: d.paidOff === true && balance === 0 && target ? { accountId: target.accountId, name: target.name } : null,
+      paidThisCycle: d.paidThisCycle ?? false,
+      paidThisCycleCents: d.paidThisCycleCents ?? 0,
+      cycleStart: d.cycleStart ?? null,
+      cycleEnd: d.cycleEnd ?? null,
     };
   });
 
@@ -288,7 +330,8 @@ export function buildPayoffPlan(input: BuildPlanInput): PayoffPlanView {
     strategyChosen: chosen !== null,
     extra: { ...input.sources, derivedCents, overrideCents: input.overrideCents, effectiveCents },
     totalOwedCents: planDebts.reduce((s, d) => s + d.balanceCents, 0),
-    monthlyBudgetCents: planBudgetCents(planDebts, effectiveCents),
+    rolledOverMinimumsCents,
+    monthlyBudgetCents: planBudgetCents(planDebts, planExtraCents),
     totalRecommendedCents: debts.reduce((s, d) => s + d.recommendedPaymentCents, 0),
     strategies: PAYOFF_STRATEGY_IDS.map((id) => {
       const o = outcomes.get(id)!;

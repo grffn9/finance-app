@@ -27,11 +27,16 @@ export function matchKey(text: string): string {
 }
 
 /**
- * Transfers (TRANSFER_IN / TRANSFER_OUT) and debt payments (LOAN_PAYMENTS, or a bank description that
- * contains one of the owner's debt payment matches, `ManualDebtTerms.paymentMatch`, lower-cased) move
- * money rather than spend it, so they never count toward a category.
+ * Transfers (TRANSFER_IN / TRANSFER_OUT) and debt payments (linked to one of the owner's debts, or
+ * LOAN_PAYMENTS, or a bank description that contains one of the owner's debt payment matches,
+ * `ManualDebtTerms.paymentMatch`, lower-cased) move money rather than spend it, so they never count
+ * toward a category.
  */
-export function spendingExclusion(tx: TextFields & { category: string | null }, paymentMatches: readonly string[] = []): SpendingExclusion {
+export function spendingExclusion(
+  tx: TextFields & { category: string | null; linkedDebtAccountId?: string | null },
+  paymentMatches: readonly string[] = [],
+): SpendingExclusion {
+  if (tx.linkedDebtAccountId) return 'debtPayment';
   if (tx.category !== null && TRANSFER_CATEGORIES.has(tx.category)) return 'transfer';
   if (tx.category === DEBT_PAYMENT_CATEGORY) return 'debtPayment';
   const text = [tx.description, tx.merchantName ?? ''].map((s) => s.toLowerCase());
