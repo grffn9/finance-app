@@ -103,6 +103,7 @@ describe('Spending period rollover', () => {
     expect(cardOf('Groceries')).toHaveTextContent(range);
   });
 
+  // a page left open from Saturday into Sunday moves to the new week.
   it('moves the weekly targets to the new week at local midnight on Sunday, with no user action', async () => {
     const { asked } = setUp();
     startClock(SATURDAY_BEFORE_MIDNIGHT);
@@ -130,6 +131,7 @@ describe('Spending period rollover', () => {
     expect(capacity()).toBe(expectedCapacity('2026-12-20'));
   });
 
+  // the same at month-end, into the 1st.
   it('moves the monthly targets to the new month at local midnight on the 1st, with no user action', async () => {
     const { asked } = setUp();
     startClock(new Date(2026, 11, 31, 23, 59, 50)); // Thursday Dec 31, ten seconds before midnight
@@ -168,6 +170,96 @@ describe('Spending period rollover', () => {
 });
 
 describe('Spending catch-up on resume', () => {
+  // Hidden on Saturday, visible on Sunday, then a later focus.
+  // a reload on becoming visible must not stand in for the later focus reload.
+  it('refetches when the page becomes visible on Sunday after being hidden on Saturday, and again on a later focus', async () => {
+    const { asked, buy } = setUp();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    startClock(new Date(2026, 11, 19, 18, 0, 0)); // Saturday evening
+    await openSpending();
+    await groceriesSpent('$160.00');
+    expect(cardOf('Groceries')).toHaveTextContent('Dec 13 – Dec 19');
+    let loads = asked.length;
+
+    // Saturday: the window loses focus and the page is hidden. Hiding is not a return, so nothing loads.
+    focus.mockReturnValue(false);
+    fire(window, 'blur');
+    show('hidden');
+    await settle();
+    expect(asked.length).toBe(loads);
+
+    // The device sleeps until Sunday morning, so no timer runs before the page is shown again.
+    vi.setSystemTime(new Date(2026, 11, 20, 9, 0, 0));
+    await settle();
+    expect(asked.length).toBe(loads);
+
+    // Sunday: the page becomes visible. That refetches once, for Sunday, and the week view rolls over.
+    show('visible');
+    await waitFor(() => expect(asked.slice(loads)).toEqual(['2026-12-20']));
+    await showsRange('Groceries', 'Dec 20 – Dec 26');
+    expect(stat('Groceries', 'Spent')).toBe('$25.00');
+    expect(stat('Groceries', 'Remaining')).toBe('$125.00');
+    expect(stat('Groceries', 'Over')).toBe('$0.00');
+    expect(stat('Dining Out', 'Spent')).toBe('$90.00');
+    expect(within(totalsCard(/^period spent$/i)).getByText('Weekly $25.00 · Monthly $90.00')).toBeInTheDocument();
+    expect(within(totalsCard(/^over target$/i)).getByText('$0.00')).toBeInTheDocument();
+    expect(capacity()).toBe(expectedCapacity('2026-12-20'));
+    loads = asked.length;
+
+    // An hour later, with the day unchanged, a purchase is recorded elsewhere. Nothing reloads by itself.
+    buy('Sunday lunch', '2026-12-20', 3_000);
+    await act(() => vi.advanceTimersByTimeAsync(60 * 60 * 1000));
+    expect(asked.length).toBe(loads);
+    expect(stat('Groceries', 'Spent')).toBe('$25.00');
+
+    // The window gains focus: a second refetch for the same day shows the new totals.
+    focus.mockReturnValue(true);
+    fire(window, 'focus');
+    await groceriesSpent('$55.00');
+    expect(asked.slice(loads)).toEqual(['2026-12-20']);
+    expect(cardOf('Groceries')).toHaveTextContent('Dec 20 – Dec 26');
+    expect(stat('Groceries', 'Remaining')).toBe('$95.00');
+    expect(within(totalsCard(/^period spent$/i)).getByText('Weekly $55.00 · Monthly $90.00')).toBeInTheDocument();
+    expect(capacity()).toBe(expectedCapacity('2026-12-20'));
+    loads = asked.length;
+
+    // Later on Sunday the page is hidden and shown again: the day is unchanged, and it still refetches.
+    buy('Sunday snack', '2026-12-20', 500);
+    show('hidden');
+    await settle();
+    expect(asked.length).toBe(loads);
+    show('visible');
+    await groceriesSpent('$60.00');
+    expect(asked.slice(loads)).toEqual(['2026-12-20']);
+    loads = asked.length;
+
+    // The midnight timer was rescheduled through all of that: it fires just past Monday's midnight,
+    // then reschedules itself again for Tuesday's, with no user action.
+    await toMidnight();
+    await waitFor(() => expect(asked.slice(loads)).toEqual(['2026-12-21']));
+    await toMidnight();
+    await waitFor(() => expect(asked.slice(loads)).toEqual(['2026-12-21', '2026-12-22']));
+    // Same week and month, so the totals carry on.
+    await showsRange('Groceries', 'Dec 20 – Dec 26');
+    expect(stat('Groceries', 'Spent')).toBe('$60.00');
+  });
+
+  it('removes its resume listeners and midnight timer when the page unmounts', async () => {
+    const { server } = setUp();
+    startClock(SATURDAY_BEFORE_MIDNIGHT);
+    await openSpending();
+    await groceriesSpent('$160.00');
+
+    cleanup();
+    const requests = server.requests.length;
+    fire(document, 'visibilitychange');
+    fire(window, 'focus');
+    fire(document, 'resume');
+    await toMidnight();
+    await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
+    expect(server.requests.length).toBe(requests);
+  });
+
   it.each(['hidden', 'unfocused'])('refreshes after a successful rollover while %s', async (mode) => {
     const { asked, buy } = setUp();
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);

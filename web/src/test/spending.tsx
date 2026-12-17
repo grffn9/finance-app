@@ -9,6 +9,13 @@ type Server = ReturnType<typeof fakeServer>;
 type User = Pick<typeof userEvent, 'click' | 'type' | 'clear' | 'selectOptions'>;
 export const SUMMARY = 'GET /api/spending/summary';
 
+/**
+ * A user that types without pausing between keys. The default pauses on a real `setTimeout(0)` after
+ * every key, which on Windows waits for the ~15 ms timer tick; tests that type a few hundred keys
+ * would spend seconds just waiting.
+ */
+export const fastUser = () => userEvent.setup({ delay: null });
+
 /** Alex's finished profile: a monthly gross income in Texas (no state income tax). */
 export function setMomIncome(server: Server, incomeCents = 600_000) {
   server.profiles.set(ALEX.id, {
@@ -46,14 +53,14 @@ export function intercept(server: Server, route: string, handler: (req: FakeRequ
 export const param = (req: FakeRequest, name: string) => new URLSearchParams(req.url.split('?')[1]).get(name);
 
 /** Renders the app, opens Spending and waits for the card named `waitFor`. */
-export async function openSpending(user: User = userEvent, waitFor?: string) {
+export async function openSpending(user: User = fastUser(), waitFor?: string) {
   render(<App />);
   await user.click(await screen.findByRole('tab', { name: 'Spending' }));
   return waitFor ? screen.findByRole('listitem', { name: waitFor }) : undefined;
 }
 
 /** Fills and saves the Add target dialog. */
-export async function addTarget(name: string, amount: string, cadence?: 'weekly' | 'monthly', user: User = userEvent) {
+export async function addTarget(name: string, amount: string, cadence?: 'weekly' | 'monthly', user: User = fastUser()) {
   await user.click(screen.getByRole('button', { name: /add target/i }));
   const dialog = screen.getByRole('dialog', { name: /new spending goal/i });
   await user.type(within(dialog).getByLabelText(/category/i), name);
@@ -63,7 +70,7 @@ export async function addTarget(name: string, amount: string, cadence?: 'weekly'
 }
 
 /** Opens Log purchase and fills it in; returns the dialog (not yet saved). */
-export async function fillPurchase(description: string, amount: string, category?: string, user: User = userEvent) {
+export async function fillPurchase(description: string, amount: string, category?: string, user: User = fastUser()) {
   await user.click(screen.getAllByRole('button', { name: /log purchase/i })[0]!);
   const dialog = screen.getByRole('dialog', { name: /record purchase/i });
   await user.type(within(dialog).getByLabelText(/description/i), description);
@@ -72,4 +79,4 @@ export async function fillPurchase(description: string, amount: string, category
   return dialog;
 }
 
-export const savePurchase = (dialog: HTMLElement, user: User = userEvent) => user.click(within(dialog).getByRole('button', { name: /save purchase/i }));
+export const savePurchase = (dialog: HTMLElement, user: User = fastUser()) => user.click(within(dialog).getByRole('button', { name: /save purchase/i }));

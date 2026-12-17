@@ -1,13 +1,15 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { formatCents } from '../format';
 import { SAM, deferred, fakeServer, reply } from '../test/fakeServer';
 import { debt, debtsResponse } from '../test/fixtures';
-import { addTarget, fillPurchase, intercept, openSpending, param, savePurchase, setMomIncome, SUMMARY, target } from '../test/spending';
+import { addTarget, fastUser, fillPurchase, intercept, openSpending, param, savePurchase, setMomIncome, SUMMARY, target } from '../test/spending';
+
+let user: ReturnType<typeof fastUser>;
 
 beforeEach(() => {
+  user = fastUser();
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 11, 17, 12, 0, 0)); // Thu Dec 17, 2026
 });
@@ -24,15 +26,15 @@ function serverWith(targets: Parameters<typeof target>[0][] = [], minimumCents?:
 const flush = () => act(() => new Promise<void>((r) => setTimeout(r, 0)));
 const cardOf = (name: string) => screen.getByRole('listitem', { name });
 const editDialog = async (name: string) => {
-  await userEvent.click(within(await screen.findByRole('listitem', { name })).getByRole('button', { name: /^edit$/i }));
+  await user.click(within(await screen.findByRole('listitem', { name })).getByRole('button', { name: /^edit$/i }));
   return screen.getByRole('dialog', { name: /edit spending goal/i });
 };
 const setAmount = async (dialog: HTMLElement, amount: string) => {
   const field = within(dialog).getByLabelText(/target amount/i);
-  await userEvent.clear(field);
-  await userEvent.type(field, amount);
+  await user.clear(field);
+  await user.type(field, amount);
 };
-const saveEdit = (dialog: HTMLElement) => userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+const saveEdit = (dialog: HTMLElement) => user.click(within(dialog).getByRole('button', { name: /^save$/i }));
 
 describe('SpendingPage', () => {
   it('creates weekly and monthly targets, logs purchases, shows spent/remaining/over totals, and updates debt-paydown capacity', async () => {
@@ -63,8 +65,8 @@ describe('SpendingPage', () => {
     // Log purchase 8 days ago (Dec 9 -> last week) -> ignored in this week's Groceries spent
     const old = await fillPurchase('Old market run', '25.00', server.targets[0]!.id);
     const dateInput = within(old).getByLabelText(/^date$/i);
-    await userEvent.clear(dateInput);
-    await userEvent.type(dateInput, '2026-12-09');
+    await user.clear(dateInput);
+    await user.type(dateInput, '2026-12-09');
     await savePurchase(old);
     await waitFor(() => expect(screen.getByText('Old market run')).toBeInTheDocument());
     expect(cardOf('Groceries')).toHaveTextContent('$40.00');
@@ -88,8 +90,8 @@ describe('SpendingPage', () => {
     });
 
     // Archive Dining Out => leaves active list, can be shown and restored
-    await userEvent.click(within(cardOf('Dining Out')).getByRole('button', { name: /archive/i }));
-    await userEvent.click(within(screen.getByRole('dialog', { name: /confirm archive/i })).getByRole('button', { name: /confirm/i }));
+    await user.click(within(cardOf('Dining Out')).getByRole('button', { name: /archive/i }));
+    await user.click(within(screen.getByRole('dialog', { name: /confirm archive/i })).getByRole('button', { name: /confirm/i }));
     await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Dining Out' })).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: /show archived \(1\)/i })).toBeInTheDocument();
   });
@@ -111,14 +113,14 @@ describe('SpendingPage', () => {
     expect(screen.queryByText('Sam Secret')).not.toBeInTheDocument();
 
     // Switching to Personal hides Sam's shared target
-    await userEvent.click(screen.getByRole('tab', { name: 'Personal' }));
+    await user.click(screen.getByRole('tab', { name: 'Personal' }));
     await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Sam Tools' })).not.toBeInTheDocument());
 
     // Create Alex's target and toggle Share
     await addTarget('Utilities', '300');
     const shareCheckbox = within(await screen.findByRole('listitem', { name: 'Utilities' })).getByRole('checkbox', { name: /share utilities with the household/i });
     expect(shareCheckbox).not.toBeChecked();
-    await userEvent.click(shareCheckbox);
+    await user.click(shareCheckbox);
     await waitFor(() => expect(shareCalls).toEqual([{ isShared: true }]));
   });
 
@@ -151,7 +153,7 @@ describe('SpendingPage', () => {
     expect(screen.getByText(/targets are unavailable until the page loads/i)).toBeInTheDocument();
 
     failing = false;
-    await userEvent.click(screen.getByRole('button', { name: /retry/i }));
+    await user.click(screen.getByRole('button', { name: /retry/i }));
     expect(await screen.findByText(/^remaining debt-paydown capacity$/i)).toBeInTheDocument();
     expect(screen.getByRole('listitem', { name: 'Rent buffer' })).toBeInTheDocument();
     expect(screen.queryByText(/couldn't load your spending totals/i)).not.toBeInTheDocument();
@@ -175,16 +177,16 @@ describe('SpendingPage', () => {
       return next();
     });
 
-    expect(await openSpending(userEvent, 'Sam Tools')).toBeInTheDocument();
+    expect(await openSpending(user, 'Sam Tools')).toBeInTheDocument();
     hold = true;
-    await userEvent.click(screen.getByRole('tab', { name: 'Personal' }));
+    await user.click(screen.getByRole('tab', { name: 'Personal' }));
     // Household totals leave as soon as Personal is picked, before Personal's answer arrives.
     expect(screen.queryByRole('listitem', { name: 'Sam Tools' })).not.toBeInTheDocument();
     expect(screen.queryByRole('listitem', { name: 'Alex Groceries' })).not.toBeInTheDocument();
     expect(screen.getByText(/loading your spending totals/i)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('tab', { name: 'Household' }));
-    await userEvent.click(screen.getByRole('tab', { name: 'Personal' }));
+    await user.click(screen.getByRole('tab', { name: 'Household' }));
+    await user.click(screen.getByRole('tab', { name: 'Personal' }));
     await waitFor(() => expect(held.map((h) => h.scope)).toEqual(['personal', 'household', 'personal']));
 
     // The newest (Personal) answers first; the older Household and Personal answers come in late.
@@ -203,7 +205,7 @@ describe('SpendingPage', () => {
 
   it('links a logged purchase to its target by id without copying the target name onto it', async () => {
     const server = serverWith([{ id: 'ct_gro', name: 'Groceries', cadence: 'weekly', amountCents: 15_000 }]);
-    await openSpending(userEvent, 'Groceries');
+    await openSpending(user, 'Groceries');
     await savePurchase(await fillPurchase('Market run', '12.50', 'ct_gro'));
 
     const row = (await screen.findByText('Market run')).closest('tr')!;
@@ -221,12 +223,12 @@ describe('SpendingPage', () => {
     const shareGate = deferred();
     intercept(server, 'PATCH /api/category-targets/:id/sharing', async (_req, next) => (await shareGate.promise, next()));
 
-    const mine = await openSpending(userEvent, 'Alex Groceries');
+    const mine = await openSpending(user, 'Alex Groceries');
     expect(screen.getByRole('listitem', { name: 'Sam Tools' })).toBeInTheDocument();
 
     // Share in Household; while that request is still out, switch to Personal.
-    await userEvent.click(within(mine!).getByRole('checkbox', { name: /share alex groceries/i }));
-    await userEvent.click(screen.getByRole('tab', { name: 'Personal' }));
+    await user.click(within(mine!).getByRole('checkbox', { name: /share alex groceries/i }));
+    await user.click(screen.getByRole('tab', { name: 'Personal' }));
     expect(await screen.findByRole('listitem', { name: 'Alex Groceries' })).toBeInTheDocument();
     expect(screen.queryByRole('listitem', { name: 'Sam Tools' })).not.toBeInTheDocument();
 
@@ -243,6 +245,7 @@ describe('SpendingPage', () => {
     expect(server.targets.find((t) => t.id === 'ct_mine')!.isShared).toBe(true);
   });
 
+  // an amount edit must not resend a stale sharing flag.
   it('saves only the fields changed in the edit dialog, so it cannot undo a sharing change made elsewhere', async () => {
     const server = serverWith([{ id: 'ct_trip', name: 'Group Trip', amountCents: 10_000, isShared: true }]);
     await openSpending();
@@ -270,13 +273,13 @@ describe('SpendingPage', () => {
 
   it('refuses a purchase date that is not a real day', async () => {
     const server = serverWith([{ id: 'ct_gro', name: 'Groceries', cadence: 'weekly', amountCents: 15_000 }]);
-    await openSpending(userEvent, 'Groceries');
+    await openSpending(user, 'Groceries');
     const dialog = await fillPurchase('Ghost', '10');
     const dateInput = within(dialog).getByLabelText(/^date$/i);
     // A date input normally only yields real days; set an impossible one directly, as another client might.
     dateInput.setAttribute('type', 'text');
-    await userEvent.clear(dateInput);
-    await userEvent.type(dateInput, '2027-02-30');
+    await user.clear(dateInput);
+    await user.type(dateInput, '2027-02-30');
     await savePurchase(dialog);
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(/valid date/i);

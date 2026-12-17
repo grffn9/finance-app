@@ -195,6 +195,7 @@ describe('Category targets CRUD & period summaries', () => {
     expect((await summary(alex)).targets[0]).toMatchObject({ id: dining.id, name: 'Food', spentCents: 2_500 });
   });
 
+  // the target cards and the capacity deduction come from one snapshot.
   it('deducts the same target amounts it displays when a target changes during the summary', async () => {
     await call(alex, 'PUT', '/api/profile', { incomeCents: 600_000, payFrequency: 'MONTHLY', taxState: 'TX', completeSetup: true });
     const dining = await newTarget(alex, 'Dining Out', 'monthly', 10_000);
