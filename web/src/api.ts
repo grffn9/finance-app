@@ -28,17 +28,16 @@ const enc = encodeURIComponent;
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 /**
- * The browser stays signed in through an HTTP-only session cookie that it sends by itself, so
- * `token` is only for callers that can't use cookies (it goes out as a bearer token).
+ * Same-origin browsers use their HTTP-only session cookie. Remote clients use a bearer token.
  */
-export function createApi(token: string | null = null, fetchImpl: FetchLike = (url, init) => fetch(url, init)) {
+export function createApi(token: string | null = null, fetchImpl: FetchLike = (url, init) => fetch(url, init), baseUrl = '') {
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let res: Response;
     try {
-      res = await fetchImpl(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      res = await fetchImpl(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     } catch {
       throw new ApiError(0, "Couldn't reach the server. Is it running?");
     }
@@ -62,7 +61,7 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
   }
 
   return {
-    /** 401 (an UnauthorizedError) for a wrong username or password. The session cookie arrives with the response. */
+    /** 401 (an UnauthorizedError) for a wrong username or password. Returns a token for remote clients. */
     login: (username: string, password: string) =>
       request<{ user: SessionUser; token: string; expiresAt: string }>('POST', '/api/auth/login', { username, password }),
     /** The signed-in person; 401 when nobody is signed in. */

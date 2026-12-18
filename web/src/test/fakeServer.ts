@@ -116,7 +116,7 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
   const fetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
     const method = init.method ?? 'GET';
-    const path = url.split('?')[0]!;
+    const path = new URL(url, window.location.href).pathname;
     const req: FakeRequest = {
       method,
       url,

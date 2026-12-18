@@ -80,12 +80,23 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
     return reply.status(500).send({ error: 'Internal error' });
   });
 
+  // A Capacitor bundle runs on its own origin. Its bearer-token requests need a CORS
+  // preflight; credentials are deliberately not allowed across origins.
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.url.startsWith('/api/')) reply.header('Access-Control-Allow-Origin', '*');
+  });
+  app.options('/api/*', async (_req, reply) => reply
+    .header('Access-Control-Allow-Origin', '*')
+    .header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+    .header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+    .status(204).send());
+
   // Every /api/* route needs the APP_API_KEY or a signed-in session, except login and logout. Webhooks,
   // /health and the static pages are outside /api and stay open.
   app.addHook('onRequest', async (req, reply) => {
     // Check the matched route, not the raw URL: the router decodes "/%61pi/…" to "/api/…" before matching.
     const route = req.routeOptions.url ?? req.url;
-    if (!route.startsWith('/api/') || isPublicApiRoute(route)) return;
+    if (req.method === 'OPTIONS' || !route.startsWith('/api/') || isPublicApiRoute(route)) return;
     const principal = await authenticateRequest(req, env, services);
     if (!principal) return reply.status(401).send({ error: 'Unauthorized' });
     req.principal = principal;

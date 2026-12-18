@@ -1779,3 +1779,38 @@ tr.closed td {
 .payoff-table th[scope='row'] .pill {
   margin-left: 6px;
 }
+
+/* The remote bundle opens on a compact progress view in the Capacitor shell. */
+.mobile-home {
+  min-height: 100dvh;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+.mobile-home-header,
+.mobile-home-content {
+  width: min(100%, 720px);
+  margin: 0 auto;
+  padding: 16px;
+}
+.mobile-home-header,
+.mobile-section-heading,
+.mobile-progress-title,
+.mobile-progress-values,
+.mobile-debt-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mobile-home-header { border-bottom: 1px solid var(--line); }
+.mobile-home-header p,
+.mobile-progress-card p { margin: 0; }
+.mobile-home-content { display: grid; gap: 24px; }
+.mobile-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mobile-scope button { height: 44px; }
+.mobile-section-heading { margin-bottom: 12px; }
+.mobile-progress-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.mobile-progress-card { display: grid; gap: 10px; }
+.mobile-progress-card h3 { overflow-wrap: anywhere; }
+.mobile-progress-card progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.mobile-progress-values { flex-wrap: wrap; }
+.mobile-debt-total { margin: 0 0 10px; }

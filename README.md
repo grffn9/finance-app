@@ -72,7 +72,9 @@ npm run dev
 ```bash
 npm run web:build
 ```
-Open http://127.0.0.1:3000 and log in with the admin's username and password. The browser keeps you signed in (a 30-day, HTTP-only session cookie) until you press **Log out**. Admins add the rest of the household on the **Members** page. Click **Connect a bank** and search for Schwab or Capital One.
+Open http://127.0.0.1:3000 and log in with the admin's username and password. The browser keeps you signed in (a 30-day, HTTP-only session cookie) until you press **Log out**. Logging out is remembered in that browser: every tab and reload stays on the login form, without checking for a leftover session, until someone logs in again. Admins add the rest of the household on the **Members** page. Click **Connect a bank** and search for Schwab or Capital One.
+
+The login form also accepts a **Server URL**. Leave it blank when the dashboard is served by the same server. In the Capacitor app, enter the full URL of your self-hosted server, then your username and password. The app remembers the URL and its session token across reloads and opens a mobile home with personal or shared-household category target and debt payoff progress. Logging out revokes and removes the token. Use HTTPS when reaching the server over an untrusted network.
 
 The developer console (raw tables, logs) is still at http://127.0.0.1:3000/console.html and still takes `APP_API_KEY`, as do the CLI and `npm run sync`.
 
@@ -139,6 +141,8 @@ Other commands: `npm test`, `npm run typecheck`, `npm run sync` (one-off sync of
 ## API
 
 Every `/api/*` route except login and logout needs either `Authorization: Bearer $APP_API_KEY` (CLI, scripts, console) or a signed-in session: the HTTP-only `finance_session` cookie the browser gets from login, or the same token sent as a bearer token (for the mobile app). Without one the answer is `401`. `/health`, `/healthz`, the static pages and `/webhooks/plaid` need no login. Passwords are hashed with scrypt; only a SHA-256 of each session token is stored.
+
+API requests from a different origin (including the Capacitor shell) allow CORS for bearer-token clients. Cross-origin cookie credentials are not enabled; the same-origin dashboard continues to use its HTTP-only cookie.
 
 **Privacy.** A signed-in member sees their own connections, accounts, debts and transactions plus what other members shared with the household; anything else is left out of lists and totals, and asking for it by id is a `404`. Only the owner can change, delete, sync or share a record: another member gets `403` for a shared record (`404` for an unshared one). Members always act as themselves, so `userId` in bodies and queries may be left out; naming someone else in a change is a `403`. With `APP_API_KEY`, `userId` names the user the call acts for (required when creating records; a record that isn't theirs is a `404`), and lists cover every user. Older databases get their owners filled in on startup and by `npm run sync`.
 

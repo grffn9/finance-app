@@ -5,6 +5,13 @@ const json = (status: number, body: unknown) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 describe('api client', () => {
+  it('uses a configured server base for every request', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, { user: null }));
+    const api = createApi('session-token', fetch, 'https://home.example');
+    await api.getSession();
+    expect(fetch.mock.calls[0]![0]).toBe('https://home.example/api/auth/me');
+    expect(new Headers(fetch.mock.calls[0]![1].headers).get('Authorization')).toBe('Bearer session-token');
+  });
   it('sends no Authorization header by default: the browser sends its session cookie by itself', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, []));
     await createApi(null, fetch).getUsers();

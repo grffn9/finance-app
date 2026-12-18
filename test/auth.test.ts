@@ -68,6 +68,20 @@ describe('password hashing', () => {
 });
 
 describe('login and sessions', () => {
+  it('allows a remote bearer client to preflight API requests without cookie credentials', async () => {
+    const preflight = await app.inject({ method: 'OPTIONS', url: '/api/auth/login', headers: {
+      origin: 'http://localhost:5173',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'content-type',
+    } });
+    expect(preflight.statusCode).toBe(204);
+    expect(preflight.headers['access-control-allow-origin']).toBe('*');
+    expect(preflight.headers['access-control-allow-headers']).toContain('Authorization');
+    expect(preflight.headers['access-control-allow-credentials']).toBeUndefined();
+
+    const loginResponse = await login('missing', 'wrong');
+    expect(loginResponse.headers['access-control-allow-origin']).toBe('*');
+  });
   it('logs in, sets an HTTP-only cookie, and the cookie then identifies the user', async () => {
     await addAdmin();
     const res = await login('Admin', 'Admin-pass-123!'); // usernames are not case sensitive

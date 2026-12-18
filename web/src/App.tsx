@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, createApi, UnauthorizedError } from './api';
 import { Dashboard } from './components/Dashboard';
 import { LoginForm } from './components/LoginForm';
+import { MobileHome } from './components/MobileHome';
 import { ProfileSetup } from './components/ProfileSetup';
 import { KEYS, local } from './storage';
 import type { AppConfig, ProfileData, SessionUser } from './types';
@@ -11,66 +12,109 @@ type ProfileGate =
   | { status: 'loading' }
   | { status: 'error'; message: string }
   | { status: 'ready'; data: ProfileData; config: AppConfig | null };
+type ConnectionSettings = { serverUrl: string; token: string | null };
 
 /**
- * Login state lives on the server: the browser holds only an HTTP-only session cookie, so a reload
- * asks the server who is signed in instead of remembering anything itself.
+ * Same-origin sessions use an HTTP-only cookie. A remote server needs its bearer token saved
+ * locally because the Capacitor bundle and API have different origins.
  */
 export function App() {
-  const api = useMemo(() => createApi(), []);
-  const [auth, setAuth] = useState<Auth>({ status: 'loading' });
+  const [connection, setConnection] = useState<ConnectionSettings>(savedConnection);
+  const remote = isRemoteServer(connection.serverUrl);
+  const [phone, setPhone] = useState(isPhoneOrNative);
+  const showMobileHome = remote || phone;
+  const api = useMemo(() => createApi(connection.token, undefined, connection.serverUrl), [connection]);
+  const [auth, setAuth] = useState<Auth>(() => (signedOutHere() ? { status: 'out', message: null } : { status: 'loading' }));
   const [profileGate, setProfileGate] = useState<ProfileGate>({ status: 'loading' });
   const [profileLoadKey, setProfileLoadKey] = useState(0);
 
   useEffect(() => {
+    const update = () => setPhone(isPhoneOrNative());
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  useEffect(() => {
     local.remove(KEYS.legacyApiKey); // the old API-key screen stored the key here
+    local.remove(KEYS.sessionToken); // old token had no server URL bound to it
     let discarded = false;
+    // Logged out in this browser: no tab may sign back in from whatever connection or cookie is left over.
+    if (signedOutHere()) {
+      setAuth({ status: 'out', message: null });
+      return;
+    }
+    if (remote && !connection.token) {
+      setAuth({ status: 'out', message: null });
+      return;
+    }
     api
       .getSession()
       .then(({ user }) => {
-        if (!discarded) setAuth(user ? { status: 'in', user } : { status: 'out', message: null });
+        if (discarded) return;
+        if (!user) clearActiveConnectionIfCurrent(connection);
+        setAuth(user ? { status: 'in', user } : { status: 'out', message: null });
       })
       .catch((err: unknown) => {
         if (discarded) return;
+        if (err instanceof UnauthorizedError) {
+          clearActiveConnectionIfCurrent(connection);
+          setConnection((current) => ({ ...current, token: null }));
+        }
         setAuth({ status: 'out', message: err instanceof UnauthorizedError ? null : errorText(err) });
       });
     return () => {
       discarded = true;
     };
-  }, [api]);
+    // Restore only once. Subsequent API changes come from an explicit login or logout.
+  }, []);
 
   const logIn = useCallback(
-    async (username: string, password: string) => {
+    async (address: string, username: string, password: string) => {
       try {
-        const { user } = await api.login(username, password);
+        const nextUrl = normalizeServerUrl(address);
+        local.set(KEYS.serverUrl, nextUrl);
+        const nextRemote = isRemoteServer(nextUrl);
+        const { user, token: nextToken } = await createApi(null, undefined, nextUrl).login(username, password);
+        const active = { serverUrl: nextUrl, token: nextRemote ? nextToken : null };
+        // One write commits the URL and auth mode together, even if another tab logs in.
+        local.set(KEYS.activeConnection, JSON.stringify(active));
+        local.remove(KEYS.legacyRemoteSession);
+        local.remove(KEYS.signedOut);
+        setConnection(active);
         setProfileGate({ status: 'loading' });
         setAuth({ status: 'in', user });
       } catch (err) {
         setAuth({ status: 'out', message: errorText(err) });
       }
     },
-    [api],
+    [],
   );
 
   const logOut = useCallback(async () => {
+    // Recorded first, so a reload during the request already stays signed out.
+    local.set(KEYS.signedOut, '1');
     try {
       await api.logout();
     } catch {
       // The session may already be gone; either way this browser is done with it.
     }
+    clearActiveConnectionIfCurrent(connection);
+    setConnection((current) => ({ ...current, token: null }));
     local.remove(KEYS.userId);
     setProfileGate({ status: 'loading' });
     setAuth({ status: 'out', message: null });
-  }, [api]);
+  }, [api, connection]);
 
   /** The server stopped recognising this session (it expired, or the account was removed). */
   const onUnauthorized = useCallback(() => {
+    clearActiveConnectionIfCurrent(connection);
+    setConnection((current) => ({ ...current, token: null }));
     setProfileGate({ status: 'loading' });
     setAuth({ status: 'out', message: 'Your session has ended. Please log in again.' });
-  }, []);
+  }, [connection]);
 
   useEffect(() => {
-    if (auth.status !== 'in') return;
+    if (auth.status !== 'in' || showMobileHome) return;
     let discarded = false;
     setProfileGate({ status: 'loading' });
     Promise.all([api.getProfile(), api.getConfig()])
@@ -85,10 +129,11 @@ export function App() {
     return () => {
       discarded = true;
     };
-  }, [api, auth, profileLoadKey, onUnauthorized]);
+  }, [api, auth, profileLoadKey, onUnauthorized, showMobileHome]);
 
   if (auth.status === 'loading') return <p className="muted gate">Loading…</p>;
-  if (auth.status === 'out') return <LoginForm message={auth.message} onSubmit={logIn} />;
+  if (auth.status === 'out') return <LoginForm message={auth.message} serverUrl={local.get(KEYS.serverUrl) ?? connection.serverUrl} onSubmit={logIn} />;
+  if (showMobileHome) return <MobileHome api={api} user={auth.user} onLogout={logOut} onUnauthorized={onUnauthorized} />;
   if (profileGate.status === 'loading') return <p className="muted gate">Loading…</p>;
   if (profileGate.status === 'error') {
     return (
@@ -135,6 +180,78 @@ export function App() {
       onUnauthorized={onUnauthorized}
     />
   );
+}
+
+function normalizeServerUrl(value: string): string {
+  if (!value.trim()) return '';
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new ApiError(0, 'Enter a valid server URL starting with http:// or https://.');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new ApiError(0, 'Enter a server URL starting with http:// or https://, without credentials or a query.');
+  }
+  // URL.search/hash are empty for a trailing bare "?" or "#", but href keeps them.
+  url.search = '';
+  url.hash = '';
+  return url.href.replace(/\/+$/, '');
+}
+
+function isRemoteServer(serverUrl: string): boolean {
+  try {
+    return Boolean(serverUrl && new URL(serverUrl).origin !== window.location.origin);
+  } catch {
+    return false;
+  }
+}
+
+function savedConnection(): ConnectionSettings {
+  for (const key of [KEYS.activeConnection, KEYS.legacyRemoteSession]) {
+    const raw = local.get(key);
+    if (!raw) continue;
+    try {
+      const value: unknown = JSON.parse(raw);
+      if (typeof value === 'object' && value !== null && 'serverUrl' in value && 'token' in value &&
+          typeof value.serverUrl === 'string' && (value.token === null || (typeof value.token === 'string' && value.token.length > 0)) &&
+          normalizeServerUrl(value.serverUrl) === value.serverUrl) {
+        if (key === KEYS.legacyRemoteSession) {
+          local.set(KEYS.activeConnection, JSON.stringify(value));
+          local.remove(KEYS.legacyRemoteSession);
+        }
+        return { serverUrl: value.serverUrl, token: value.token };
+      }
+    } catch {
+      // An invalid saved session cannot be used for authentication.
+    }
+    local.remove(key);
+  }
+  return { serverUrl: local.get(KEYS.serverUrl) ?? '', token: null };
+}
+
+/** Only clear the connection this tab used; another tab may have signed in elsewhere since. */
+function clearActiveConnectionIfCurrent(connection: ConnectionSettings): void {
+  const raw = local.get(KEYS.activeConnection);
+  if (!raw) return;
+  try {
+    const saved: unknown = JSON.parse(raw);
+    if (typeof saved === 'object' && saved !== null && 'serverUrl' in saved && 'token' in saved &&
+        saved.serverUrl === connection.serverUrl && saved.token === connection.token) {
+      local.remove(KEYS.activeConnection);
+    }
+  } catch {
+    local.remove(KEYS.activeConnection);
+  }
+}
+
+function signedOutHere(): boolean {
+  return local.get(KEYS.signedOut) !== null;
+}
+
+function isPhoneOrNative(): boolean {
+  const capacitor = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  return capacitor?.isNativePlatform?.() === true || window.innerWidth <= 767;
 }
 
 function errorText(err: unknown): string {

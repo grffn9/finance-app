@@ -1,7 +1,8 @@
 import { type FormEvent, useState } from 'react';
 
 /** The sign-in screen: each person has their own username and password. */
-export function LoginForm({ message, onSubmit }: { message: string | null; onSubmit: (username: string, password: string) => Promise<void> }) {
+export function LoginForm({ message, serverUrl, onSubmit }: { message: string | null; serverUrl: string; onSubmit: (serverUrl: string, username: string, password: string) => Promise<void> }) {
+  const [address, setAddress] = useState(serverUrl);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -11,7 +12,7 @@ export function LoginForm({ message, onSubmit }: { message: string | null; onSub
     if (busy || !username.trim() || !password) return;
     setBusy(true);
     try {
-      await onSubmit(username.trim(), password);
+      await onSubmit(address.trim(), username.trim(), password);
     } finally {
       setBusy(false);
     }
@@ -27,6 +28,10 @@ export function LoginForm({ message, onSubmit }: { message: string | null; onSub
             {message}
           </p>
         )}
+        <label className="field">
+          <span>Server URL</span>
+          <input type="url" name="serverUrl" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="https://your-server.example" value={address} onChange={(e) => setAddress(e.target.value)} />
+        </label>
         <label className="field">
           <span>Username</span>
           <input type="text" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
