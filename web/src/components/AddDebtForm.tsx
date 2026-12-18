@@ -53,7 +53,7 @@ export function parseManualDebt(values: Record<Field, string>, kind: string): { 
 
 const blank: Record<Field, string> = { name: '', balance: '', limit: '', apr: '', minimum: '', dueDay: '', paymentMatch: '' };
 
-/** Adds a debt no bank reports: an IRS plan, a private lender, a private loan. */
+/** Adds a debt no bank reports: an IRS plan or a private lender. */
 export function AddDebtForm({ onSave, onCancel }: { onSave: (debt: ManualDebtInput) => Promise<boolean>; onCancel: () => void }) {
   const [values, setValues] = useState(blank);
   const [kind, setKind] = useState<string>(KINDS[0][0]);

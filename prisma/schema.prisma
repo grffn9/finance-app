@@ -132,7 +132,7 @@ model Account {
   @@index([userId])
 }
 
-/// Append-only balance history — this is what powers "your debt went down $X this month".
+/// Append-only balance history. This is what powers "your debt went down $X this month".
 model BalanceSnapshot {
   id             String   @id @default(cuid())
   accountId      String

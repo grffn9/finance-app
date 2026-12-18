@@ -2,8 +2,7 @@
 
 End-to-end tests of the **Done when** list in [`CHARTER.md`](../CHARTER.md). They start the real
 server, open the real web UI in a headless Chromium (Playwright) and act like a household member.
-They fail until the charter is built. **Do not edit, delete or weaken anything in this folder**;
-change the app until they pass.
+**Do not edit, delete or weaken anything in this folder** to make a change pass; fix the app instead.
 
 ```bash
 node --test --test-concurrency=1 acceptance/
@@ -48,7 +47,7 @@ case-insensitively (e.g. a button named "Log in" or "Sign in").
   `prisma/schema.prisma` keeps working with SQLite; Postgres support can't break that), and
   `node --import tsx src/server.ts` starts the server with `HOST`, `PORT`, `DATABASE_URL` and the
   other existing env vars.
-- **New:** when `ADMIN_USERNAME` and `ADMIN_PASSWORD` are set, the server makes sure an admin with
+- When `ADMIN_USERNAME` and `ADMIN_PASSWORD` are set, the server makes sure an admin with
   that username and password exists at startup (creating it once; restarting doesn't duplicate it).
   This is how the first admin is created, in tests and in Docker.
 - `SYNC_INTERVAL_MINUTES` (existing) sets the scheduled sync interval; the tests use `1`.

@@ -1,10 +1,10 @@
 # AGENTS.md
 
 Household finance app: a Fastify + Prisma server (`src/`) that pulls bank data through Plaid, and
-a React + Vite dashboard (`web/`). [`README.md`](README.md) explains the design, the API and the
-simulation engine; [`docs/`](docs/) has the design system and specs. The current work is
-[`CHARTER.md`](CHARTER.md): turning it into a self-hosted, Dockerized, multi-user household finance
-system. Its end-to-end acceptance tests are in [`acceptance/`](acceptance/).
+a React + Vite dashboard (`web/`). [`README.md`](README.md) explains the design;
+[`docs/`](docs/) has the API, the simulation engine, Plaid setup and the design system.
+[`CHARTER.md`](CHARTER.md) is the spec for the self-hosted, multi-user and mobile features, which are
+built. Its end-to-end acceptance tests are in [`acceptance/`](acceptance/).
 
 ## Commands
 
@@ -23,8 +23,8 @@ Requires Node `^22.22.2 || ^24.15.0 || >=26` (jsdom needs these versions).
 | Acceptance | `node --test --test-concurrency=1 acceptance/` (slow; Playwright + real server; see `acceptance/README.md`) |
 
 Every change must pass `npm ci`, `npx prisma generate`, `npm test` and `npm run typecheck`
-(`.switchboard/app.json`). The acceptance tests fail until the charter is built; they are the
-definition of done.
+(`.switchboard/app.json`). CI (`.github/workflows/ci.yml`) runs the same checks. The acceptance
+tests are not in CI; run the ones your change touches.
 
 ## Rules for agents
 
@@ -77,7 +77,7 @@ definition of done.
 - New config goes in `.env` with a placeholder and comment in `.env.example`, and is validated in
   `src/config/env.ts`. Never commit `.env`, keys or databases (`*.db`).
 - Code must run on Windows, macOS and Linux: no hard-coded path separators or shell-only scripts.
-- Update `README.md` when you change commands, routes or setup steps.
+- Update `README.md` when you change commands or setup steps, and `docs/api.md` when you change routes.
 - After any dependency change, check `git diff package-lock.json`: npm 11.5.x can drop the
   `@rolldown/binding-*` / `lightningcss-*` optional entries, which breaks Vitest ("Cannot find
   native binding"). Restore them before committing.

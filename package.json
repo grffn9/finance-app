@@ -1,8 +1,13 @@
 {
-  "name": "finance-app-data-layer",
+  "name": "finance-app",
   "version": "0.1.0",
   "private": true,
-  "description": "Aggregation data layer (Plaid) for a household debt-management app.",
+  "description": "Self-hosted debt payoff and spending app: Plaid sync, payoff plans and a Monte Carlo strategy simulation.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/grffn9/finance-app.git"
+  },
   "type": "module",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"

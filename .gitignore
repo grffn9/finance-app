@@ -5,6 +5,6 @@ dist/
 !.env.example
 *.db
 *.db-journal
-# Key material — never commit
+# Key material, never commit
 secrets/
 *.pem

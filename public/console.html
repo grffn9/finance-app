@@ -42,7 +42,7 @@
 
   <div class="card row">
     <button class="primary" id="linkPlaid" disabled>Connect a bank</button>
-    <span class="muted">Search for Charles Schwab or Capital One in Plaid Link. Each bank login uses one Plaid connection.</span>
+    <span class="muted">Search for your bank in Plaid Link. Each bank login uses one Plaid connection.</span>
   </div>
 
   <h2>Connections</h2>
@@ -99,11 +99,11 @@ function launchPlaid(token, connectionId, receivedRedirectUri) {
     onExit: (err) => err && log('Plaid exit', err),
   }).open();
 }
-// Returning from an OAuth bank (Schwab) lands back here with ?oauth_state_id=…
+// Returning from an OAuth bank lands back here with ?oauth_state_id=…
 async function resumePlaidOAuth() {
   if (!new URLSearchParams(location.search).has('oauth_state_id')) return;
   const saved = JSON.parse(store.get('plaid') ?? 'null');
-  if (!saved) return log('OAuth redirect but no saved link token — start again');
+  if (!saved) return log('OAuth redirect but no saved link token. Start again.');
   await waitForUser(saved.userId);
   launchPlaid(saved.linkToken, saved.connectionId, location.href);
 }

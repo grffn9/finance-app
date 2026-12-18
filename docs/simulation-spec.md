@@ -1,4 +1,4 @@
-# Debt strategy simulation — spec
+# Debt strategy simulation spec
 
 ## Purpose
 

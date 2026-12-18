@@ -22,7 +22,7 @@ export function createProviders(env: Env): Providers {
     ...providers,
     get(name) {
       const p = providers[name];
-      if (!p) throw new Error(`Provider "${name}" is not configured — check your .env`);
+      if (!p) throw new Error(`Provider "${name}" is not configured. Check your .env`);
       return p;
     },
   };
