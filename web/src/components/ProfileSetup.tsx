@@ -50,6 +50,7 @@ export function ProfileSetup({
   const [overrideText, setOverrideText] = useState(() => bpsToInput(initialData.profile.taxRateOverrideBps));
   const [connections, setConnections] = useState<Connection[]>([]);
   const [busy, setBusy] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const incomeId = useId();
@@ -209,13 +210,13 @@ export function ProfileSetup({
 
   async function finishSetup() {
     setError(null);
-    setBusy(true);
+    setFinishing(true);
     try {
       const updated = await api.updateProfile({ setupStep: 4, completeSetup: true });
       onComplete(updated);
     } catch (err) {
       handleError(err);
-      setBusy(false);
+      setFinishing(false);
     }
   }
 
@@ -240,28 +241,32 @@ export function ProfileSetup({
       </header>
 
       <main className="content setup-shell">
-        <section className="card setup-card" aria-labelledby="setup-heading">
-          <header className="setup-header">
-            <span className="sim-step-count">
-              Step {step + 1} of {STEPS.length}
-            </span>
-            <h2 id="setup-heading">Set up your financial profile</h2>
-            <p className="muted">
-              Welcome, {user.displayName}. Your answers stay private to you, pre-fill simulations and budget capacity, and can be edited anytime in Profile.
-            </p>
-            <div
-              role="progressbar"
-              aria-valuenow={progressPct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Profile setup progress"
-              className="sim-progress-track"
-            >
-              <div className="sim-progress-fill" style={{ width: `${progressPct}%` }} />
-            </div>
-          </header>
+        <section className="card setup-card" aria-labelledby={finishing ? undefined : 'setup-heading'}>
+          {finishing ? (
+            <p role="status">Saving your answers…</p>
+          ) : (
+            <header className="setup-header">
+              <span className="sim-step-count">
+                Step {step + 1} of {STEPS.length}
+              </span>
+              <h2 id="setup-heading">Set up your financial profile</h2>
+              <p className="muted">
+                Welcome, {user.displayName}. Your answers stay private to you, pre-fill simulations and budget capacity, and can be edited anytime in Profile.
+              </p>
+              <div
+                role="progressbar"
+                aria-valuenow={progressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Profile setup progress"
+                className="sim-progress-track"
+              >
+                <div className="sim-progress-fill" style={{ width: `${progressPct}%` }} />
+              </div>
+            </header>
+          )}
 
-          {error && (
+          {!finishing && error && (
             <div role="alert" className="notice notice-bad">
               <span>{error}</span>
               <button type="button" className="link" onClick={() => setError(null)}>
@@ -399,7 +404,7 @@ export function ProfileSetup({
             </form>
           )}
 
-          {step === 4 && (
+          {step === 4 && !finishing && (
             <div className="setup-step">
               <h3>Bank connections</h3>
               <p className="muted small">
@@ -439,7 +444,7 @@ export function ProfileSetup({
                   Back
                 </button>
                 <button type="button" className="primary" onClick={() => void finishSetup()} disabled={busy}>
-                  {busy ? 'Finishing…' : 'Finish setup'}
+                  {config?.plaid ? 'Finish setup' : 'Skip for now'}
                 </button>
               </div>
             </div>
