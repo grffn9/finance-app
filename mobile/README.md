@@ -16,21 +16,104 @@ cd mobile && npx cap sync
 
 Re-run `npm run web:build` and `npx cap sync` after any change under `web/`.
 
-On first launch, enter the self-hosted server's full URL and your member credentials. The app remembers the URL and bearer session, and **Log out** clears the session. A blank URL works when the web bundle is served from the same origin as the API. Android and iOS allow a plain HTTP server on a local network for development; use HTTPS for access across an untrusted network.
+On first launch, enter the self-hosted server's full URL and your member credentials. The app
+remembers the URL and bearer session, and **Log out** clears the session. A blank URL works
+when the web bundle is served from the same origin as the API. The Android debug APK supports
+HTTP for local development. Use HTTPS for access across an untrusted network.
 
-## Build the debug APK (Android)
+## Set up the Android SDK
 
-Requires JDK 21 and the Android SDK (Android Studio, or command-line tools with `ANDROID_HOME` set).
+Use an installed JDK 21 and the free Android SDK command-line tools. Download the archive for
+your OS and extract it so `bin/`, `lib/`, and `source.properties` are directly inside
+`<sdk>/cmdline-tools/latest/`. [Android SDK downloads](https://developer.android.com/studio#command-line-tools-only)
 
-```sh
-cd mobile
-npm run android:apk     # web build, cap sync android, gradlew assembleDebug
+Set the paths for the current shell. Replace the example paths with the locations on your machine.
+
+**Windows (PowerShell)**
+
+```powershell
+$env:JAVA_HOME = 'C:\path\to\jdk-21'
+$env:ANDROID_HOME = 'C:\path\to\android-sdk'
+$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\emulator;$env:Path"
+java -version
 ```
 
-The APK is `mobile/android/app/build/outputs/apk/debug/app-debug.apk`. Install it with
-`adb install -r <apk>` or copy it to the phone and allow installs from unknown sources.
-`npm run open:android` opens the project in Android Studio. The script runs the Gradle wrapper
-with `sh ./gradlew` on macOS/Linux and `gradlew.bat` on Windows, so it works on every OS.
+If the SDK batch scripts fail on parentheses in the JDK path, use its short path where Windows
+provides one.
+
+```powershell
+$env:JAVA_HOME = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:JAVA_HOME).ShortPath
+```
+
+**macOS or Linux**
+
+```sh
+export JAVA_HOME="$(/usr/libexec/java_home -v 21)" # macOS
+# On Linux, use: export JAVA_HOME=/path/to/jdk-21
+export ANDROID_HOME="$HOME/android-sdk"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+java -version
+```
+
+Install the SDK packages and create an Android Virtual Device (AVD). The example uses an
+x86-64 system image. Use `arm64-v8a` in both commands on an ARM64 host. Answer `no` if asked
+whether to create a custom hardware profile.
+
+```sh
+sdkmanager --licenses
+sdkmanager "platform-tools" "emulator" "platforms;android-35" "build-tools;34.0.0" "system-images;android-35;google_apis;x86_64"
+avdmanager create avd --name finance-api35 --package "system-images;android-35;google_apis;x86_64" --device pixel_6
+```
+
+On Windows, use `sdkmanager.bat` and `avdmanager.bat` if the shell requires the extension.
+
+## Build and install the debug APK
+
+From the repo root, run the build with the SDK and JDK environment above.
+
+```sh
+npm ci
+npm --prefix mobile ci
+cd mobile
+npm run android:apk
+```
+
+The script builds the dashboard, syncs it to Capacitor, and runs `assembleDebug` through
+the Gradle wrapper. Gradle reports `BUILD SUCCESSFUL` and writes
+`mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
+
+If Gradle on Windows reports that it could not move a temporary workspace to its immutable
+cache location, stop the current Gradle daemon and retry in the same PowerShell session.
+This runs Gradle with a single worker and disables the reusable daemon and filesystem watching.
+
+```powershell
+node scripts/gradle.mjs --stop
+$env:GRADLE_OPTS = '-Dorg.gradle.daemon=false -Dorg.gradle.vfs.watch=false -Dorg.gradle.workers.max=1'
+npm run android:apk
+```
+
+Start the AVD with `emulator -avd finance-api35`. Once Android reaches its home screen,
+run these commands from `mobile/` in another shell with the same SDK environment.
+
+```sh
+adb devices
+adb -e install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -e shell am start -n app.household.finance/.MainActivity
+```
+
+## Log in to a local server
+
+On the host, follow the [local server setup](../README.md#running-it-locally) in a separate
+terminal. For a throwaway test, use a fresh SQLite file such as `file:./emulator-test.db`,
+fresh local keys, and a test username and password set through `ADMIN_USERNAME` and
+`ADMIN_PASSWORD`. Keep the server bound to `127.0.0.1` and leave the Plaid credentials
+blank. After running `npm run db:push` and `npm run dev`, confirm the host's
+`http://127.0.0.1:3000/health` returns `{"ok":true}`.
+
+In the emulator, open **Household Finance**, enter `http://10.0.2.2:3000` in **Server URL**,
+and log in with the test credentials to open **Home**. Android maps `10.0.2.2` to the
+host loopback interface. If you selected a different host port, use it in both URLs.
+Use HTTPS for servers accessed over an untrusted network. [Android Emulator networking](https://developer.android.com/studio/run/emulator-networking)
 
 ## Open and sideload on iOS (macOS only)
 
