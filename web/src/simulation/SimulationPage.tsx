@@ -18,15 +18,17 @@ type Notice = { kind: 'saved' } | { kind: 'started' } | null;
 export function SimulationPage({
   api,
   onError,
+  initialView = null,
   defaultEditMenuOpen = false,
 }: {
   api: Api;
   onError: (err: unknown) => void;
+  initialView?: SimulationView | null;
   defaultEditMenuOpen?: boolean;
 }) {
-  const [view, setView] = useState<SimulationView | null>(null);
-  const [form, setForm] = useState<SimulationForm | null>(null);
-  const [missing, setMissing] = useState<MissingInput[]>([]);
+  const [view, setView] = useState<SimulationView | null>(initialView);
+  const [form, setForm] = useState<SimulationForm | null>(initialView?.form ?? null);
+  const [missing, setMissing] = useState<MissingInput[]>(initialView?.missing ?? []);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -39,6 +41,7 @@ export function SimulationPage({
   const [failedChecks, setFailedChecks] = useState(0);
   /** A run just submitted is checked at once; after that, every POLL_MS. */
   const checkNow = useRef(false);
+  const dirty = useRef(false);
 
   useEffect(() => {
     let discarded = false;
@@ -46,7 +49,7 @@ export function SimulationPage({
       (v) => {
         if (discarded) return;
         setView(v);
-        setForm(v.form);
+        if (!dirty.current) setForm(v.form);
         setMissing(v.missing);
       },
       (err: unknown) => !discarded && onError(err),
@@ -114,11 +117,16 @@ export function SimulationPage({
   const ctx = useMemo<FormState>(() => ({ setError, errors, submitted }), [setError, errors, submitted]);
 
   const update: Update = useCallback((change) => {
+    dirty.current = true;
     setNotice(null);
     setForm((f) => {
       if (!f) return f;
       const next = structuredClone(f);
       change(next);
+      // Keep the identity of every top-level slice the change left alone, so memoized sections skip re-rendering.
+      for (const key of Object.keys(next) as (keyof SimulationForm)[]) {
+        if (JSON.stringify(next[key]) === JSON.stringify(f[key])) Object.assign(next, { [key]: f[key] });
+      }
       return next;
     });
   }, []);
@@ -208,6 +216,7 @@ export function SimulationPage({
                     </p>
                   </div>
                   {view.saved && <span className="pill">Draft saved</span>}
+                  {view.profile && <span className="pill">Pre-filled from profile</span>}
                 </header>
                 <IncomeSection {...props} />
                 <SpendingSection {...props} />

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatCents } from '../format';
 import { type Account, type Connection, type ConnectionStatus, MANUAL_PROVIDER } from '../types';
+import { SharedBy, ShareToggle } from './ShareToggle';
 
 const STATUS: Record<ConnectionStatus, { label: string; tone: 'ok' | 'warn' | 'bad' }> = {
   active: { label: 'Connected', tone: 'ok' },
@@ -19,14 +20,21 @@ const TYPE_LABEL: Record<Account['type'], string> = {
 
 export function AccountsByBank({
   connections,
+  meId,
   onSync,
   onReconnect,
   onRemove,
+  onShareConnection,
+  onShareAccount,
 }: {
   connections: Connection[];
+  /** The signed-in member: only their own banks get actions and sharing switches. */
+  meId: string;
   onSync: (c: Connection) => Promise<unknown>;
   onReconnect: (c: Connection) => Promise<unknown>;
   onRemove: (c: Connection) => Promise<unknown>;
+  onShareConnection: (c: Connection, isShared: boolean) => Promise<unknown>;
+  onShareAccount: (a: Account, isShared: boolean) => Promise<unknown>;
 }) {
   // One entry per bank with an action in flight, so finishing one never re-enables another.
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
@@ -62,7 +70,9 @@ export function AccountsByBank({
         const status = STATUS[c.status] ?? { label: c.status, tone: 'warn' as const };
         // Debts added by hand: no bank behind them, so nothing to sync or sign in to.
         const manual = c.provider === MANUAL_PROVIDER;
-        const needsSignIn = !manual && c.status === 'reauth_required';
+        // Another member's bank, shown because they shared it (or some of its accounts): look, don't touch.
+        const mine = c.userId === meId;
+        const needsSignIn = mine && !manual && c.status === 'reauth_required';
         const nameId = `bank-${c.id}`;
         return (
           <article key={c.id} aria-labelledby={nameId} className="card bank">
@@ -70,6 +80,7 @@ export function AccountsByBank({
               <div>
                 <h3 id={nameId}>{c.institutionName}</h3>
                 <div className="bank-meta muted small">
+                  {!mine && <SharedBy name={c.ownerDisplayName} />}
                   {manual ? (
                     <span>No bank behind these. Update their balances in the Debts list.</span>
                   ) : (
@@ -81,7 +92,10 @@ export function AccountsByBank({
                 </div>
               </div>
               <div className="row">
-                {!manual && (
+                {mine && !manual && (
+                  <ShareToggle name={c.institutionName} shared={c.isShared} onChange={(next) => onShareConnection(c, next)} />
+                )}
+                {mine && !manual && (
                   <>
                     <button type="button" disabled={pending.has(c.id)} onClick={() => act(c, onSync)}>
                       {pending.has(c.id) ? 'Working…' : 'Sync now'}
@@ -91,9 +105,11 @@ export function AccountsByBank({
                     </button>
                   </>
                 )}
-                <button type="button" className="danger" disabled={pending.has(c.id)} onClick={() => remove(c)}>
-                  Remove
-                </button>
+                {mine && (
+                  <button type="button" className="danger" disabled={pending.has(c.id)} onClick={() => remove(c)}>
+                    Remove
+                  </button>
+                )}
               </div>
             </div>
 
@@ -102,7 +118,7 @@ export function AccountsByBank({
                 Your bank needs you to sign in to {c.institutionName} again. Click Reconnect; it won't use a new connection slot.
               </p>
             )}
-            {!needsSignIn && !manual && c.lastSyncError &&<p className="notice notice-warn small">Last sync failed: {c.lastSyncError}</p>}
+            {!needsSignIn && !manual && c.lastSyncError && <p className="notice notice-warn small">Last sync failed: {c.lastSyncError}</p>}
 
             <div className="table-wrap">
               <table>
@@ -116,6 +132,11 @@ export function AccountsByBank({
                     <th scope="col" className="num">
                       Available / limit
                     </th>
+                    {mine && (
+                      <th scope="col">
+                        <span className="sr-only">Household sharing</span>
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -136,6 +157,11 @@ export function AccountsByBank({
                           ? formatCents(a.creditLimitCents)
                           : formatCents(a.availableBalanceCents)}
                       </td>
+                      {mine && (
+                        <td>
+                          <ShareToggle name={a.name} shared={a.isShared} inherited={c.isShared} onChange={(next) => onShareAccount(a, next)} />
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

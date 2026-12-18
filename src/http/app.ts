@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
 import type { Env } from '../config/env.js';
-import { safeEqual } from '../lib/crypto.js';
 import { ProviderError } from '../providers/types.js';
 import { HttpError } from '../services/connectionService.js';
 import type { AppServices } from '../container.js';
 import { registerApiRoutes } from './routes/api.js';
+import { authenticateRequest, isPublicApiRoute, registerAuthRoutes } from './routes/auth.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 
 declare module 'fastify' {
@@ -80,14 +80,26 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
     return reply.status(500).send({ error: 'Internal error' });
   });
 
+  // A Capacitor bundle runs on its own origin. Its bearer-token requests need a CORS
+  // preflight; credentials are deliberately not allowed across origins.
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.url.startsWith('/api/')) reply.header('Access-Control-Allow-Origin', '*');
+  });
+  app.options('/api/*', async (_req, reply) => reply
+    .header('Access-Control-Allow-Origin', '*')
+    .header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+    .header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+    .status(204).send());
+
+  // Every /api/* route needs the APP_API_KEY or a signed-in session, except login and logout. Webhooks,
+  // /health and the static pages are outside /api and stay open.
   app.addHook('onRequest', async (req, reply) => {
     // Check the matched route, not the raw URL: the router decodes "/%61pi/…" to "/api/…" before matching.
-    if (!(req.routeOptions.url ?? req.url).startsWith('/api/')) return;
-    const header = req.headers.authorization ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-    if (!token || !safeEqual(token, env.APP_API_KEY)) {
-      return reply.status(401).send({ error: 'Unauthorized' });
-    }
+    const route = req.routeOptions.url ?? req.url;
+    if (req.method === 'OPTIONS' || !route.startsWith('/api/') || isPublicApiRoute(route)) return;
+    const principal = await authenticateRequest(req, env, services);
+    if (!principal) return reply.status(401).send({ error: 'Unauthorized' });
+    req.principal = principal;
   });
 
   app.get('/health', async () => ({ ok: true }));
@@ -107,6 +119,13 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
       : reply.type('text/html; charset=utf-8').send(notBuiltPage),
   );
 
+  // Databases from before per-record ownership: give old accounts and transactions their owner.
+  // (Optional call: some tests build the app around a partial set of services.)
+  app.addHook('onReady', async () => {
+    await services.records?.backfillOwnership();
+  });
+
+  registerAuthRoutes(app, env, services);
   registerApiRoutes(app, env, services);
   registerWebhookRoutes(app, services);
 

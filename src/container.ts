@@ -2,9 +2,17 @@ import type { Env } from './config/env.js';
 import { createDb, type Db } from './db.js';
 import { TokenCipher } from './lib/crypto.js';
 import { createProviders, type Providers } from './providers/registry.js';
+import { AuthService } from './services/authService.js';
+import { CategorizationService } from './services/categorizationService.js';
 import { ConnectionService } from './services/connectionService.js';
+import { DebtPaymentService } from './services/debtPaymentService.js';
 import { DebtService } from './services/debtService.js';
+import { PayoffService } from './services/payoffService.js';
+import { ProfileService } from './services/profileService.js';
+import { RecordsService } from './services/recordsService.js';
+import { RecurringService } from './services/recurringService.js';
 import { type SimulationEngine, SimulationService } from './services/simulationService.js';
+import { SpendingService } from './services/spendingService.js';
 import { SyncService, type Logger } from './services/syncService.js';
 
 export interface AppServices {
@@ -13,7 +21,15 @@ export interface AppServices {
   sync: SyncService;
   connections: ConnectionService;
   debts: DebtService;
+  records: RecordsService;
+  profile: ProfileService;
+  spending: SpendingService;
+  categorization: CategorizationService;
+  debtPayments: DebtPaymentService;
+  recurring: RecurringService;
+  payoff: PayoffService;
   simulation: SimulationService;
+  auth: AuthService;
 }
 
 /** Composition root: the only place that knows how the pieces are wired together. */
@@ -28,13 +44,24 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
   const cipher = new TokenCipher(env.TOKEN_ENCRYPTION_KEY);
   const sync = new SyncService(db, providers, cipher, log);
   const debts = new DebtService(db);
+  const profile = new ProfileService(db);
+  const spending = new SpendingService(db, debts);
+  const records = new RecordsService(db);
   return {
     db,
     providers,
     sync,
     connections: new ConnectionService(db, providers, cipher, sync),
     debts,
-    simulation: new SimulationService(db, debts, log, overrides.simulationEngine),
+    records,
+    profile,
+    spending,
+    categorization: new CategorizationService(db, records),
+    debtPayments: new DebtPaymentService(db, records),
+    recurring: new RecurringService(db),
+    payoff: new PayoffService(db, debts, spending),
+    auth: new AuthService(db),
+    simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),
   };
 }
 

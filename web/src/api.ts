@@ -1,5 +1,7 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
-import type { AppConfig, Connection, Debt, DebtsResponse, DebtTermsInput, ManualDebtChanges, ManualDebtInput, User } from './types';
+import type {
+  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CanIBuyResponse, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, RecurringBill, RecurringBillChanges, RecurringBillInput, RecurringSuggestion, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+} from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -13,10 +15,10 @@ export class ApiError extends Error {
   }
 }
 
-/** The API key was rejected; the UI should ask for it again. */
+/** The server doesn't know who is asking (no session, or it ended); the UI should show the login form. */
 export class UnauthorizedError extends ApiError {
-  constructor() {
-    super(401, 'That API key was not accepted.');
+  constructor(message = 'Please log in.') {
+    super(401, message);
     this.name = 'UnauthorizedError';
   }
 }
@@ -25,25 +27,31 @@ const enc = encodeURIComponent;
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
-export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => fetch(url, init)) {
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
+/**
+ * Same-origin browsers use their HTTP-only session cookie. Remote clients use a bearer token.
+ */
+export function createApi(token: string | null = null, fetchImpl: FetchLike = (url, init) => fetch(url, init), baseUrl = '') {
+  async function request<T>(method: string, path: string, body?: unknown, options?: Pick<RequestInit, 'keepalive'>): Promise<T> {
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let res: Response;
     try {
-      res = await fetchImpl(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      res = await fetchImpl(`${baseUrl}${path}`, { ...options, method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     } catch {
       throw new ApiError(0, "Couldn't reach the server. Is it running?");
     }
 
-    if (res.status === 401) throw new UnauthorizedError();
     const text = await res.text();
     let data: unknown = null;
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
       // Non-JSON body (e.g. a proxy error page); fall through to the status text.
+    }
+    if (res.status === 401) {
+      const message = (data as { error?: unknown } | null)?.error;
+      throw typeof message === 'string' ? new UnauthorizedError(message) : new UnauthorizedError();
     }
     if (!res.ok) {
       const message = (data as { error?: unknown } | null)?.error;
@@ -53,10 +61,30 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
   }
 
   return {
+    /** 401 (an UnauthorizedError) for a wrong username or password. Returns a token for remote clients. */
+    login: (username: string, password: string) =>
+      request<{ user: SessionUser; token: string; expiresAt: string }>('POST', '/api/auth/login', { username, password }),
+    /** The signed-in person; 401 when nobody is signed in. */
+    getSession: () => request<{ user: SessionUser | null }>('GET', '/api/auth/me'),
+    logout: () => request<null>('POST', '/api/auth/logout'),
+    /** Admins only (403 otherwise). */
+    getMembers: () => request<Member[]>('GET', '/api/members'),
+    createMember: (member: NewMember) => request<Member>('POST', '/api/members', member),
     getConfig: () => request<AppConfig>('GET', '/api/config'),
     getUsers: () => request<User[]>('GET', '/api/users'),
+    /** One member's banks: all of the signed-in member's own, only what they shared for anyone else. */
     getConnections: (userId: string) => request<Connection[]>('GET', `/api/users/${enc(userId)}/connections`),
     getDebts: (userId: string) => request<DebtsResponse>('GET', `/api/users/${enc(userId)}/debts`),
+    /** The household view: the signed-in member's own banks plus what other members shared. */
+    getHouseholdConnections: () => request<Connection[]>('GET', '/api/connections?scope=household'),
+    /** The household view of debts, with a total over only those. */
+    getHouseholdDebts: () => request<DebtsResponse>('GET', '/api/debts?scope=household'),
+    /** Owners only: shares a whole bank (every account under it) with the household, or stops. */
+    setConnectionSharing: (connectionId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/connections/${enc(connectionId)}/sharing`, { isShared }),
+    /** Owners only: shares one account or debt with the household, or stops. */
+    setAccountSharing: (accountId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/accounts/${enc(accountId)}/sharing`, { isShared }),
     saveDebtTerms: (accountId: string, userId: string, terms: DebtTermsInput) =>
       request<unknown>('PUT', `/api/accounts/${enc(accountId)}/debt-terms`, { userId, ...terms }),
     addManualDebt: (userId: string, debt: ManualDebtInput) => request<Debt>('POST', `/api/users/${enc(userId)}/manual-debts`, debt),
@@ -82,6 +110,77 @@ export function createApi(apiKey: string, fetchImpl: FetchLike = (url, init) => 
       request<PathView>('GET', `/api/simulation/runs/${enc(runId)}/paths/${enc(strategyId)}${run === null ? '' : `?run=${run}`}`),
     completeReauth: (connectionId: string, userId: string) =>
       request<unknown>('POST', `/api/connections/${enc(connectionId)}/reauth-complete`, { userId }),
+    getProfile: () => request<ProfileData>('GET', '/api/profile'),
+    updateProfile: (changes: FinancialProfileUpdate) => request<ProfileData>('PATCH', '/api/profile', changes),
+    saveProfile: (profile: FinancialProfileUpdate) => request<ProfileData>('PUT', '/api/profile', profile),
+    addProfileAccount: (account: ManualAssetAccountInput) => request<ManualAssetAccount>('POST', '/api/profile/accounts', account),
+    updateProfileAccount: (accountId: string, changes: ManualAssetAccountChanges) =>
+      request<ManualAssetAccount>('PATCH', `/api/profile/accounts/${enc(accountId)}`, changes),
+    deleteProfileAccount: (accountId: string) => request<null>('DELETE', `/api/profile/accounts/${enc(accountId)}`),
+    getSpendingSummary: (scope: Scope = 'household', asOf?: string) =>
+      request<SpendingSummaryResponse>('GET', `/api/spending/summary?${new URLSearchParams({ scope, ...(asOf ? { asOf } : {}) })}`),
+    createCategoryTarget: (target: CategoryTargetInput) => request<CategoryTarget>('POST', '/api/category-targets', target),
+    updateCategoryTarget: (targetId: string, changes: CategoryTargetChanges) =>
+      request<CategoryTarget>('PATCH', `/api/category-targets/${enc(targetId)}`, changes),
+    archiveCategoryTarget: (targetId: string) => request<CategoryTarget>('POST', `/api/category-targets/${enc(targetId)}/archive`, {}),
+    unarchiveCategoryTarget: (targetId: string) => request<CategoryTarget>('POST', `/api/category-targets/${enc(targetId)}/unarchive`, {}),
+    setCategoryTargetSharing: (targetId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/category-targets/${enc(targetId)}/sharing`, { isShared }),
+    /** The signed-in member's payment plan, rebuilt from current balances on every call. */
+    getPayoffPlan: (scope: Scope = 'personal') => request<PayoffPlanView>('GET', `/api/payoff-plan?scope=${enc(scope)}`),
+    activatePayoffStrategy: (strategyId: string) => request<PayoffSettings>('PUT', '/api/payoff-plan/strategy', { strategyId }),
+    /** Cents to use instead of the derived extra, or null to go back to the derived amount. */
+    setExtraOverride: (extraOverrideCents: number | null) => request<PayoffSettings>('PUT', '/api/payoff-plan/extra', { extraOverrideCents }),
+    getTransactions: (scope: Scope = 'household', limit = 200) => request<Transaction[]>('GET', `/api/transactions?scope=${enc(scope)}&limit=${limit}`),
+    /** Whether a purchase fits the category's remaining target and the cash left above the buffer. */
+    canIBuy: (amountCents: number, categoryId: string, scope: Scope = 'personal') =>
+      request<CanIBuyResponse>('GET', `/api/spending/can-i-buy?${new URLSearchParams({ amountCents: String(amountCents), categoryId, scope })}`),
+    createManualTransaction: (txn: ManualTransactionInput) => request<Transaction>('POST', '/api/transactions', txn),
+    deleteManualTransaction: (transactionId: string) => request<null>('DELETE', `/api/transactions/${enc(transactionId)}`),
+    setTransactionSharing: (transactionId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/transactions/${enc(transactionId)}/sharing`, { isShared }),
+    /** Owners only: files a synced or manual transaction under one category (null clears it), or splits it across several. */
+    categorizeTransaction: (transactionId: string, categorization: CategorizationInput) =>
+      request<Transaction>('PUT', `/api/transactions/${enc(transactionId)}/categorization`, categorization),
+    /** The signed-in member's own merchant/description rules (never anyone else's). */
+    getCategorizationRules: () => request<CategorizationRule[]>('GET', '/api/categorization-rules'),
+    createCategorizationRule: (rule: CategorizationRuleInput) => request<CategorizationRule>('POST', '/api/categorization-rules', rule),
+    updateCategorizationRule: (ruleId: string, changes: CategorizationRuleChanges) =>
+      request<CategorizationRule>('PATCH', `/api/categorization-rules/${enc(ruleId)}`, changes),
+    deleteCategorizationRule: (ruleId: string) => request<null>('DELETE', `/api/categorization-rules/${enc(ruleId)}`),
+    /**
+     * Owners only: links a payment to one of their debts, or unlinks it (null). On a debt added by hand
+     * the payment comes off its balance; a linked payment never counts toward a category. `rule` also
+     * saves a payment rule for that debt, in the same request (both are saved, or neither).
+     */
+    linkTransactionToDebt: (transactionId: string, debtAccountId: string | null, rule?: DebtLinkRuleFromLink) =>
+      request<Transaction>('PUT', `/api/transactions/${enc(transactionId)}/debt-link`, rule ? { debtAccountId, rule } : { debtAccountId }),
+    /** The signed-in member's own payment rules, which link future synced payments to a debt. */
+    getDebtLinkRules: () => request<DebtLinkRule[]>('GET', '/api/debt-link-rules'),
+    createDebtLinkRule: (rule: DebtLinkRuleInput) => request<DebtLinkRule>('POST', '/api/debt-link-rules', rule),
+    updateDebtLinkRule: (ruleId: string, changes: DebtLinkRuleChanges) =>
+      request<DebtLinkRule>('PATCH', `/api/debt-link-rules/${enc(ruleId)}`, changes),
+    deleteDebtLinkRule: (ruleId: string) => request<null>('DELETE', `/api/debt-link-rules/${enc(ruleId)}`),
+    /**
+     * Tracked recurring bills, soonest due first, with their paid / upcoming / due / overdue status on
+     * `asOf` (the local day): the signed-in member's own, plus (household) what others shared.
+     * `includeDismissed` adds their own dismissed suggestions.
+     */
+    getRecurringBills: (scope: Scope, asOf: string, includeDismissed = false) =>
+      request<RecurringBill[]>('GET', `/api/recurring?${new URLSearchParams({ scope, asOf, ...(includeDismissed ? { includeDismissed: 'true' } : {}) })}`),
+    /** Marks a payee, or one of the member's own payments (`transactionId`), recurring. */
+    createRecurringBill: (bill: RecurringBillInput) => request<RecurringBill>('POST', '/api/recurring', bill),
+    updateRecurringBill: (seriesId: string, changes: RecurringBillChanges) => request<RecurringBill>('PATCH', `/api/recurring/${enc(seriesId)}`, changes),
+    setRecurringBillSharing: (seriesId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/recurring/${enc(seriesId)}/sharing`, { isShared }),
+    /** Stops tracking a bill (its payments stay), or deletes a dismissal so the payee can be suggested again. */
+    deleteRecurringBill: (seriesId: string) => request<null>('DELETE', `/api/recurring/${enc(seriesId)}`),
+    /** Probable bills the server's deterministic rules found in the member's own payments. */
+    getRecurringSuggestions: (asOf: string) => request<RecurringSuggestion[]>('GET', `/api/recurring/suggestions?asOf=${enc(asOf)}`),
+    confirmRecurringSuggestion: (key: string, asOf: string) => request<RecurringBill>('POST', '/api/recurring/suggestions/confirm', { key, asOf }),
+    /** That payee is never suggested again (until the dismissal is deleted). */
+    dismissRecurringSuggestion: (key: string, asOf: string) =>
+      request<RecurringBill>('POST', '/api/recurring/suggestions/dismiss', { key, asOf }, { keepalive: true }),
   };
 }
 

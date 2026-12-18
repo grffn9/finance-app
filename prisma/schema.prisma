@@ -8,6 +8,12 @@
 //   * Calendar dates (transaction date, due dates) are "YYYY-MM-DD" strings, not DateTimes,
 //     so they never shift across time zones.
 //   * Enum-like columns are strings so the schema runs unchanged on SQLite and Postgres.
+//   * Privacy: every Connection, Account and Transaction belongs to a user (`userId`) and is
+//     private to them until its owner sets `isShared`. Sharing a Connection shares the whole bank
+//     (its accounts and their transactions); sharing an Account shares it and its transactions;
+//     a Transaction can also be shared on its own. Enforced server-side in src/domain/ownership.ts.
+//     Account.userId and Transaction.userId are nullable only so `prisma db push` can add them to
+//     an existing database; startup backfills them from the connection (RecordsService.backfillOwnership).
 
 generator client {
   provider = "prisma-client-js"
@@ -19,10 +25,41 @@ datasource db {
 }
 
 model User {
-  id          String       @id @default(cuid())
-  displayName String
-  createdAt   DateTime     @default(now())
-  connections Connection[]
+  id                  String               @id @default(cuid())
+  displayName         String
+  createdAt           DateTime             @default(now())
+  /// Login name, stored lowercase. Null for people added without a login (`npm run user:create -- "Alex"`).
+  username            String?              @unique
+  /// scrypt hash from src/lib/password.ts. Null when the person has no login.
+  passwordHash        String?
+  /// Admins can add members.
+  isAdmin             Boolean              @default(false)
+  connections         Connection[]
+  accounts            Account[]
+  transactions        Transaction[]
+  sessions            Session[]
+  financialProfile    FinancialProfile?
+  manualAssetAccounts ManualAssetAccount[]
+  categoryTargets     CategoryTarget[]
+  payoffPlan          PayoffPlan?
+  categorizationRules CategorizationRule[]
+  debtLinkRules       DebtLinkRule[]
+  recurringSeries     RecurringSeries[]
+}
+
+/// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
+/// can't be used to sign in. The token travels in an HTTP-only cookie (web) or a bearer header (mobile).
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  lastUsedAt DateTime?
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 /// One login at one institution (a Plaid Item). Each one counts against the Plaid plan's connection limit.
@@ -43,6 +80,8 @@ model Connection {
   transactionsCursor    String?
   lastSyncedAt          DateTime?
   lastSyncError         String?
+  /// Shared with the household: every account under it (and their transactions) is visible to other members.
+  isShared              Boolean   @default(false)
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
   accounts              Account[]
@@ -55,6 +94,9 @@ model Account {
   id                    String            @id @default(cuid())
   connectionId          String
   connection            Connection        @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  /// Owner; always the connection's user. Null only on rows from before ownership columns existed.
+  userId                String?
+  user                  User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
   externalId            String
   name                  String
   officialName          String?
@@ -63,10 +105,15 @@ model Account {
   subtype               String?
   currency              String            @default("USD")
   isClosed              Boolean           @default(false)
+  /// Shared with the household: other members see this account, its debt terms and its transactions.
+  isShared              Boolean           @default(false)
   // Latest balance, denormalized for cheap reads. History lives in BalanceSnapshot.
   currentBalanceCents   Int?
   availableBalanceCents Int?
   creditLimitCents      Int?
+  /// Debts: when the balance last reached 0 (set when it drops to 0 or below, cleared when it owes
+  /// again). A paid-off debt's minimum rolls on to the next debt in the Debt Payoff plan.
+  paidOffAt             DateTime?
   /// Deposit accounts: APY in basis points, when the institution reports it.
   apyBps                Int?
   balanceAsOf           DateTime?
@@ -76,8 +123,13 @@ model Account {
   transactions          Transaction[]
   debtProfile           DebtProfile?
   manualDebtTerms       ManualDebtTerms?
+  /// Debts: payments (from any account, or logged by hand) linked to this debt.
+  linkedPayments        Transaction[]     @relation("DebtPayments")
+  /// Debts: the owner's rules that link future synced payments to this debt.
+  debtLinkRules         DebtLinkRule[]
 
   @@unique([connectionId, externalId])
+  @@index([userId])
 }
 
 /// Append-only balance history — this is what powers "your debt went down $X this month".
@@ -93,25 +145,191 @@ model BalanceSnapshot {
   @@index([accountId, capturedAt])
 }
 
+/// A purchase, deposit or payment. Synced ones come from a bank (`accountId` set, `externalId` is the
+/// provider's id); manual purchases are logged by hand (`accountId` null, `externalId` "manual:<uuid>").
+/// Both are listed together on Spending.
+///
+/// Category allocation, in integer cents like everything else:
+///   * single: `categoryTargetId` names one of the owner's category targets and the whole amount counts there;
+///   * split: one TransactionSplit row per category, whose amounts add up to `amountCents` exactly
+///     (`categoryTargetId` is then null);
+///   * neither, and never categorized by hand: it counts toward the owner's target whose name equals `category`, if any.
+/// `categorySource` says who decided: "user" (assigned or split by hand, including clearing it), "rule"
+/// (a CategorizationRule during sync), or null (never categorized, so rules may still apply).
+/// Transfers and debt payments never count toward a category (src/domain/categorization.ts).
+///
+/// Debt payments: `linkedDebtAccountId` names one of the owner's debts this payment went to (linked by
+/// hand, or by a DebtLinkRule during sync). A linked payment never counts toward a category. On a debt
+/// added by hand it also lowered the balance by `debtLinkAppliedCents` (through a new BalanceSnapshot);
+/// unlinking puts that amount back the same way. A bank's debts report their own balance, so 0 there.
 model Transaction {
-  id           String   @id @default(cuid())
-  accountId    String
-  account      Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  externalId   String
-  amountCents  Int
-  currency     String   @default("USD")
-  date         String // YYYY-MM-DD
-  description  String
-  merchantName String?
-  category     String?
+  id                   String              @id @default(cuid())
+  accountId            String?
+  account              Account?            @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Owner; always the account's user (or creator for manual transactions). Null only on rows from before ownership columns existed.
+  userId               String?
+  user                 User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  externalId           String
+  amountCents          Int
+  currency             String              @default("USD")
+  date                 String // YYYY-MM-DD
+  description          String
+  merchantName         String?
+  category             String?
   /// Detailed personal-finance category (INCOME_WAGES, FOOD_AND_DRINK_GROCERIES, ...).
-  categoryDetailed String?
-  pending      Boolean  @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  categoryDetailed     String?
+  categoryTargetId     String?
+  categoryTarget       CategoryTarget?     @relation(fields: [categoryTargetId], references: [id], onDelete: SetNull)
+  /// user | rule; null = never categorized.
+  categorySource       String?
+  /// The rule that categorized this transaction during sync (categorySource "rule").
+  categoryRuleId       String?
+  categoryRule         CategorizationRule? @relation(fields: [categoryRuleId], references: [id], onDelete: SetNull)
+  splits               TransactionSplit[]
+  /// The debt this payment went to (one of the owner's debt accounts), or null.
+  linkedDebtAccountId  String?
+  linkedDebt           Account?            @relation("DebtPayments", fields: [linkedDebtAccountId], references: [id], onDelete: SetNull)
+  /// user | rule; null = never linked or unlinked by anyone, so rules may still link it. "user" with no
+  /// debt means the owner unlinked it by hand, and rules leave it alone.
+  debtLinkSource       String?
+  /// The rule that linked it during sync (debtLinkSource "rule").
+  debtLinkRuleId       String?
+  debtLinkRule         DebtLinkRule?       @relation(fields: [debtLinkRuleId], references: [id], onDelete: SetNull)
+  /// Cents this link took off a manual debt's balance (never more than it owed); 0 for a bank's debt.
+  debtLinkAppliedCents Int?
+  debtLinkedAt         DateTime?
+  /// The bill or subscription this payment is an occurrence of (one of the owner's active RecurringSeries),
+  /// linked when the series was created or confirmed, or by sync / logging a purchase when it matches.
+  recurringSeriesId    String?
+  recurringSeries      RecurringSeries?    @relation(fields: [recurringSeriesId], references: [id], onDelete: SetNull)
+  pending              Boolean             @default(false)
+  /// Shared with the household on its own, even when its account is private.
+  isShared             Boolean             @default(false)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
 
   @@unique([accountId, externalId])
   @@index([accountId, date])
+  @@index([userId, date])
+  @@index([categoryTargetId, date])
+  @@index([linkedDebtAccountId, date])
+  @@index([recurringSeriesId, date])
+}
+
+/// One line of a purchase split across categories: `amountCents` of the transaction counts toward
+/// `categoryTargetId` (one of the transaction owner's targets). A split has two or more lines, and they
+/// add up to the transaction's `amountCents` exactly, with the same sign. Replaced as a whole on every save.
+model TransactionSplit {
+  id               String         @id @default(cuid())
+  transactionId    String
+  transaction      Transaction    @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  categoryTargetId String
+  categoryTarget   CategoryTarget @relation(fields: [categoryTargetId], references: [id], onDelete: Cascade)
+  amountCents      Int
+  /// Order the lines were entered in (0-based).
+  position         Int
+
+  @@index([transactionId])
+  @@index([categoryTargetId])
+}
+
+/// A member's deterministic auto-categorization rule: synced transactions whose merchant name and/or
+/// description contain `pattern` (case-insensitive) are filed under `categoryTargetId` when they arrive,
+/// unless they were already categorized. No AI: plain text matching, longest pattern wins, then the
+/// oldest rule. Owned by and private to its user; never shared.
+model CategorizationRule {
+  id               String         @id @default(cuid())
+  userId           String
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// any | merchant | description: where to look for `pattern`.
+  field            String         @default("any")
+  /// The text to look for, as the user typed it (trimmed).
+  pattern          String
+  /// `pattern` trimmed and lower-cased: what matching uses, and unique per user and field.
+  patternKey       String
+  categoryTargetId String
+  categoryTarget   CategoryTarget @relation(fields: [categoryTargetId], references: [id], onDelete: Cascade)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  transactions     Transaction[]
+
+  @@unique([userId, field, patternKey])
+  @@index([userId])
+}
+
+/// A member's deterministic auto-link rule: synced payments (money out) whose merchant name and/or
+/// description contain `pattern` (case-insensitive), and whose amount is within `amountToleranceCents`
+/// of `amountCents` (any amount when `amountCents` is null), are linked to `debtAccountId` when they
+/// arrive, unless they were linked or unlinked before. No AI: plain text and amount matching; longest
+/// pattern wins, then the oldest rule. Owned by and private to its user; never shared.
+model DebtLinkRule {
+  id                   String        @id @default(cuid())
+  userId               String
+  user                 User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// One of the owner's debt accounts.
+  debtAccountId        String
+  debtAccount          Account       @relation(fields: [debtAccountId], references: [id], onDelete: Cascade)
+  /// any | merchant | description: where to look for `pattern`.
+  field                String        @default("any")
+  pattern              String
+  /// `pattern` trimmed and lower-cased: what matching uses, and unique per user and field.
+  patternKey           String
+  /// The usual payment in cents; null = any amount.
+  amountCents          Int?
+  /// How far (in cents, either way) a payment may be from `amountCents` and still match.
+  amountToleranceCents Int           @default(0)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  transactions         Transaction[]
+
+  @@unique([userId, field, patternKey])
+  @@index([userId])
+  @@index([debtAccountId])
+}
+
+/// A bill or subscription a member tracks: payments to `payee` that repeat every week, month or year for
+/// about `expectedAmountCents` (within `amountToleranceCents` either way). Made by marking a transaction or
+/// a payee recurring ("user"), or by confirming a probable bill the deterministic detector found
+/// ("detected", src/domain/recurring.ts: same merchant, amounts within a tolerance, regular gaps; no AI).
+///
+/// A dismissed suggestion is kept as a row with status "dismissed" (and no due date), so the detector never
+/// offers that payee again; deleting the row brings it back.
+///
+/// Paid/upcoming: a payment is an occurrence when its merchant name or description contains `payeeKey` and
+/// its amount is within the tolerance. Occurrences are linked through Transaction.recurringSeriesId (by
+/// sync, inside the same DB transaction as the cursor). `lastPaidDate` is the latest occurrence and
+/// `nextDueDate` one cadence after it; whether the bill is paid, due or overdue is worked out on read from
+/// these and today's date. Owned by and private to its user until `isShared`.
+model RecurringSeries {
+  id                   String        @id @default(cuid())
+  userId               String
+  user                 User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Who is paid, as shown ("SPOTIFY USA", "Water utility").
+  payee                String
+  /// `payee` lower-cased with whitespace collapsed: the text occurrences must contain.
+  payeeKey             String
+  /// weekly | monthly | annual
+  cadence              String
+  /// The usual payment in integer cents (> 0).
+  expectedAmountCents  Int
+  /// How far (in cents, either way) a payment may be from `expectedAmountCents` and still be an occurrence.
+  amountToleranceCents Int           @default(0)
+  /// active | dismissed
+  status               String        @default("active")
+  /// user (marked by hand) | detected (a confirmed or dismissed suggestion)
+  source               String        @default("user")
+  /// Latest occurrence (YYYY-MM-DD) and its amount; null until one is linked.
+  lastPaidDate         String?
+  lastPaidCents        Int?
+  /// When the next payment is due (YYYY-MM-DD); null for a dismissed suggestion.
+  nextDueDate          String?
+  /// Shared with the household: other members see the bill (never its payments unless those are shared).
+  isShared             Boolean       @default(false)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  transactions         Transaction[]
+
+  @@index([userId, status])
 }
 
 /// Debt terms as reported by the provider (Plaid Liabilities). Overwritten on every sync.
@@ -150,7 +368,8 @@ model ManualDebtTerms {
   updatedAt           DateTime @updatedAt
 }
 
-/// The household's simulation form (what the user typed). One row; id is always "household".
+/// A simulation form (what the user typed). One per signed-in member (id "user:<userId>"), over the
+/// records they can see; id "household" is the APP_API_KEY form, which sees every record.
 model SimulationForm {
   id        String   @id @default("household")
   /// JSON-encoded SimulationForm (src/simulation/form.ts), validated on every read and write.
@@ -161,6 +380,9 @@ model SimulationForm {
 /// One click of "Simulate": the form as submitted and the inputs resolved from it.
 model SimulationRun {
   id          String   @id @default(cuid())
+  /// The member who ran it; only they can read it. Null for APP_API_KEY runs and runs from before
+  /// ownership existed, which only APP_API_KEY can read.
+  userId      String?
   /// engine_not_implemented | queued | running | done | failed
   status      String
   formJson    String
@@ -168,4 +390,95 @@ model SimulationRun {
   /// Engine output, once the engine exists.
   resultsJson String?
   createdAt   DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// Per-user financial profile from the one-time setup wizard and editable in Profile anytime.
+/// Owned by and private to its user.
+model FinancialProfile {
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Monthly income in cents.
+  incomeCents        Int?
+  /// Cash the owner reserves before a purchase can be considered affordable.
+  minimumCashBufferCents Int @default(0)
+  /// WEEKLY | BIWEEKLY | SEMI_MONTHLY | MONTHLY
+  payFrequency       String?
+  /// Expected annual bonus in cents.
+  bonusCents         Int?
+  /// JSON-encoded array of calendar months (1-12) when bonuses are paid.
+  bonusMonthsJson    String?
+  /// Two-letter US state code for built-in static tax rate lookup.
+  taxState           String?
+  /// User override of the state tax rate in basis points. Null uses the built-in static table.
+  taxRateOverrideBps Int?
+  /// Setup wizard step index (0-based) so an unfinished setup resumes where the user left off.
+  setupStep          Int       @default(0)
+  /// Set when the user finishes the one-time setup wizard; null while incomplete.
+  setupCompletedAt   DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+/// Non-Plaid savings, investment, and retirement accounts owned by and private to a user.
+model ManualAssetAccount {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  /// savings | investment | retirement
+  kind         String
+  /// Optional simulation bucket: savings | taxable | traditional | roth | hsa
+  subtype      String?
+  balanceCents Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([userId])
+}
+
+/// Weekly or monthly spending target for a category, owned by a user and private by default.
+model CategoryTarget {
+  id            String               @id @default(cuid())
+  userId        String
+  user          User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  /// weekly | monthly
+  cadence       String
+  /// Target spending limit in integer minor units (cents).
+  amountCents   Int
+  isArchived    Boolean              @default(false)
+  archivedAt    DateTime?
+  /// Trimmed, lower-cased name while the target is active; null once archived. The unique index
+  /// below makes the database refuse two active targets with the same name for one user, even
+  /// when two requests race (NULLs never collide, so archived targets may repeat a name).
+  activeNameKey String?
+  /// Shared with the household: visible in household spending views and totals.
+  isShared      Boolean              @default(false)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  transactions  Transaction[]
+  splits        TransactionSplit[]
+  rules         CategorizationRule[]
+
+  @@unique([userId, activeNameKey])
+  @@index([userId, isArchived])
+}
+
+/// A user's Debt Payoff settings: the strategy they activated and an optional override of the extra
+/// money put toward debt each month. Owned by and private to its user: only they (or APP_API_KEY
+/// acting for them) read or change it. The payment plan itself is never stored; it is recomputed
+/// from current balances on every read (src/domain/payoff.ts).
+model PayoffPlan {
+  userId             String   @id
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// avalanche | snowball | minimums-only (PAYOFF_STRATEGY_IDS). Null until the user activates one.
+  activeStrategyId   String?
+  /// Extra toward debt each month in integer cents, used instead of the amount derived from the
+  /// profile (income minus category targets minus minimums). Null = use the derived amount.
+  extraOverrideCents Int?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 }

@@ -55,6 +55,10 @@ export class ConnectionService {
         lastSyncError: null,
       },
     });
+    // A bank re-linked by a different member moves to them, with everything under it.
+    const notTheirs = { OR: [{ userId: null }, { userId: { not: userId } }] };
+    await this.db.account.updateMany({ where: { connectionId: conn.id, ...notTheirs }, data: { userId } });
+    await this.db.transaction.updateMany({ where: { account: { connectionId: conn.id }, ...notTheirs }, data: { userId } });
     const sync = await this.sync.syncConnection(conn.id);
     return { connectionId: conn.id, institutionName: r.institutionName, sync };
   }

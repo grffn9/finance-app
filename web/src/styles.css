@@ -509,6 +509,25 @@ pre {
   gap: 8px;
   align-items: center;
 }
+
+/* Household sharing switch on an item its owner may share. */
+.share-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.share-toggle input {
+  margin: 0;
+}
+.share-toggle:has(input:disabled) {
+  cursor: default;
+  color: var(--muted);
+}
+.view-hint {
+  margin: 0 0 16px;
+}
 .debt-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -1477,3 +1496,328 @@ tr.closed td {
     font-size: 22px;
   }
 }
+
+/* ─── Household members ─────────────────────────────────────────────────────── */
+
+.members .section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.members .section-head h2 {
+  margin: 0;
+}
+.member-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.member-form p {
+  margin: 0;
+}
+.member-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 12px 16px;
+}
+.member + .member {
+  border-top: 1px solid var(--line);
+}
+.member-name {
+  font-weight: 500;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.signed-in {
+  font-size: 13px;
+}
+
+/* ─── Profile setup & Profile page ───────────────────────────────────────── */
+
+.setup-shell {
+  max-width: 760px;
+}
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.setup-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.setup-header h2 {
+  font-size: 22px;
+}
+.setup-header p {
+  margin: 0;
+}
+.setup-step {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.setup-step h3 {
+  font-size: 18px;
+}
+.setup-step > p {
+  margin: 0;
+}
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: flex-end;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.profile-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.profile-tax-fields {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.profile-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.profile-account-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.profile-account-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+}
+.profile-account-row + .profile-account-row {
+  border-top: 1px solid var(--line);
+}
+.profile-account-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.profile-account-name {
+  font-weight: 600;
+}
+.profile-account-balance {
+  font-weight: 600;
+}
+.profile-modal {
+  width: 100%;
+  max-width: 560px;
+  margin: auto;
+}
+.profile-modal .terms-form {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* ─── Spending & Category Targets ────────────────────────────────────────── */
+
+.spending-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.spending-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.spending-targets-section {
+  order: 1;
+}
+.spending-purchases-section {
+  order: 2;
+}
+.spending-rules-section {
+  order: 3;
+}
+.rule-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.target-title-block {
+  margin: 0;
+}
+.target-progress-track {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.target-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.target-progress-fill.is-over {
+  background: var(--bad);
+}
+.text-bad {
+  color: var(--bad);
+}
+.check input[type='checkbox'],
+.share-toggle input[type='checkbox'] {
+  width: auto;
+  height: auto;
+}
+
+/* ─── Debt Payoff ─────────────────────────────────────────────────────────── */
+.payoff-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.payoff-page h3 {
+  margin: 0 0 6px;
+}
+.payoff-extra-figure dd {
+  font-size: 1.35rem;
+}
+.payoff-override-pill {
+  margin-left: 8px;
+  font-size: 0.75rem;
+  vertical-align: middle;
+}
+.payoff-breakdown {
+  border-top: none;
+  padding-top: 0;
+}
+.payoff-override {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.payoff-override p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.payoff-strategies {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.payoff-strategy .section-title-row {
+  margin-bottom: 6px;
+}
+.payoff-strategy h4 {
+  margin: 0;
+  font-size: 15px;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--fg);
+  font-family: var(--font-serif);
+}
+.payoff-strategy.is-active {
+  border-color: var(--accent);
+}
+.payoff-table th[scope='row'] {
+  /* Row headers read like the cells beside them: the debt's name as typed, not a column label. */
+  font-size: inherit;
+  font-weight: 550;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--fg);
+  background: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.payoff-table tbody tr:last-child th {
+  border-bottom: 0;
+}
+.payoff-table th[scope='row'] .pill {
+  margin-left: 6px;
+}
+
+/* The remote bundle opens on a compact progress view in the Capacitor shell. */
+.mobile-home {
+  min-height: 100dvh;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+.mobile-home-header,
+.mobile-home-content {
+  width: min(100%, 720px);
+  margin: 0 auto;
+  padding: 16px;
+}
+.mobile-home-header,
+.mobile-section-heading,
+.mobile-progress-title,
+.mobile-progress-values,
+.mobile-debt-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mobile-home-header { border-bottom: 1px solid var(--line); }
+.mobile-home-header p,
+.mobile-progress-card p { margin: 0; }
+.mobile-home-content { display: grid; gap: 24px; }
+.mobile-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mobile-scope button { height: 44px; }
+.mobile-section-heading { margin-bottom: 12px; }
+.mobile-progress-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.mobile-progress-card { display: grid; gap: 10px; }
+.mobile-progress-card h3 { overflow-wrap: anywhere; }
+.mobile-progress-card progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.mobile-progress-values { flex-wrap: wrap; }
+.mobile-debt-total { margin: 0 0 10px; }
+.can-i-buy { display: grid; gap: 12px; }
+.can-i-buy h2, .can-i-buy p { margin: 0; }
+.can-i-buy-form { display: grid; gap: 10px; }
+.can-i-buy-form label { display: grid; gap: 4px; }
+.can-i-buy-form input, .can-i-buy-form select, .can-i-buy-form button, .can-i-buy .mobile-scope button { min-height: 44px; }
+.can-i-buy-answer { display: grid; gap: 6px; }
+.can-i-buy-nav { grid-template-columns: 1fr 1fr; } .can-i-buy-nav > :nth-child(3) { grid-column: 1 / -1; }

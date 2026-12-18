@@ -13,6 +13,8 @@ process.env.TEST_DATABASE_URL = testDbUrl;
 
 export default defineConfig({
   test: {
+    // Threads keep file isolation without starting a new Node process for each test file.
+    pool: 'threads',
     projects: [
       {
         test: {
@@ -29,6 +31,8 @@ export default defineConfig({
           name: 'web',
           include: ['web/src/**/*.test.{ts,tsx}'],
           environment: 'jsdom',
+          // Limit how many jsdom environments compete for resources on shared runners.
+          maxWorkers: 2,
           setupFiles: ['./web/src/test/setup.ts'],
         },
       },

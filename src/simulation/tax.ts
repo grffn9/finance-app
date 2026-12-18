@@ -86,3 +86,25 @@ export function deferralLimitCents(age: number, t: TaxTable): number {
   const catchUp = age >= 60 && age <= 63 ? r.catchUp60to63Cents : age >= 50 ? r.catchUp50Cents : 0;
   return r.deferralLimitCents + catchUp;
 }
+
+/**
+ * Estimates monthly after-tax take-home pay from monthly gross income and an optional flat state
+ * income tax rate (basis points). Uses single-filer standard deduction federal brackets and FICA
+ * from `taxYear` so Spending capacity and Simulation share consistent tax assumptions.
+ */
+export function estimateMonthlyAfterTaxCents(
+  monthlyGrossCents: number,
+  stateTaxBps: number | null | undefined,
+  today: Date = new Date(),
+): { monthlyNetCents: number; annualTaxCents: number } {
+  if (monthlyGrossCents <= 0) return { monthlyNetCents: 0, annualTaxCents: 0 };
+  const annualGrossCents = monthlyGrossCents * 12;
+  const table = taxYear(today.getUTCFullYear(), 250);
+  const { taxCents: federalCents } = federalTax(annualGrossCents, 'single', table);
+  const ficaCents = payrollTax(annualGrossCents, 0, table);
+  const stateBps = stateTaxBps ?? 500;
+  const stateCents = Math.round((annualGrossCents * stateBps) / 10_000);
+  const annualTaxCents = Math.min(annualGrossCents, federalCents + ficaCents + stateCents);
+  const monthlyNetCents = Math.max(0, Math.round((annualGrossCents - annualTaxCents) / 12));
+  return { monthlyNetCents, annualTaxCents };
+}

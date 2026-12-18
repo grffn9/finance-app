@@ -16,9 +16,9 @@ export interface FormState {
 
 export const FormCtx = createContext<FormState>({ setError() {}, errors: {}, submitted: false });
 
-/** Where a blank field's value comes from: the bank, transactions, terms typed on the Accounts tab, or a default. */
-export type Source = 'bank' | 'transactions' | 'terms' | 'default';
-const SOURCE_LABEL: Record<Source, string> = { bank: 'Bank', transactions: 'Detected', terms: 'Accounts tab', default: 'Default' };
+/** Where a blank field's value comes from: the bank, transactions, terms typed on the Accounts tab, the member's profile, or a default. */
+export type Source = 'bank' | 'transactions' | 'terms' | 'profile' | 'default';
+const SOURCE_LABEL: Record<Source, string> = { bank: 'Bank', transactions: 'Detected', terms: 'Accounts tab', profile: 'Profile', default: 'Default' };
 
 /** What the server will use when a field is left blank. */
 export interface Fallback {

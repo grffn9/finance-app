@@ -1,0 +1,443 @@
+import { PrismaClient } from '@prisma/client';
+import type { FastifyInstance } from 'fastify';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadEnv } from '../src/config/env.js';
+import { createServices } from '../src/container.js';
+import { cycleStatus, debtLinkRuleMatches, paidOffChange, paymentCents, paymentCycle, pickDebtLinkRule } from '../src/domain/debtPayments.js';
+import type { NormalizedAccount, NormalizedTransaction } from '../src/domain/types.js';
+import { buildApp } from '../src/http/app.js';
+import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
+import type { Providers } from '../src/providers/registry.js';
+import type { DataProvider } from '../src/providers/types.js';
+
+const db = new PrismaClient();
+const apiKey = 'k'.repeat(32);
+const encryptionKey = Buffer.alloc(32, 1).toString('base64');
+const env = loadEnv({ NODE_ENV: 'test', DATABASE_URL: process.env.DATABASE_URL, APP_API_KEY: apiKey, TOKEN_ENCRYPTION_KEY: encryptionKey });
+const silent = { info() {}, warn() {}, error() {} };
+
+/** One checking account whose transactions a test adds between syncs (the cursor is an index). */
+class FakeBank implements DataProvider {
+  readonly name = 'plaid' as const;
+  checkingCents = 500_000;
+  txns: NormalizedTransaction[] = [];
+  removed: string[] = [];
+  async fetchAccounts(): Promise<NormalizedAccount[]> {
+    return [{
+      externalId: 'chk', name: 'Everyday Checking', officialName: null, mask: '0001', type: 'depository', subtype: 'checking', currency: 'USD',
+      isClosed: false, currentBalanceCents: this.checkingCents, availableBalanceCents: this.checkingCents, creditLimitCents: null, apyBps: null, supportsTransactions: true,
+    }];
+  }
+  async syncTransactions(_c: unknown, cursor: string | null) {
+    const from = Number(cursor ?? 0);
+    const removedExternalIds = this.removed;
+    this.removed = [];
+    return { upserted: this.txns.slice(from), removedExternalIds, nextCursor: String(this.txns.length) };
+  }
+  async fetchDebtProfiles() {
+    return [];
+  }
+  async revoke() {}
+}
+
+let app: FastifyInstance;
+let services: ReturnType<typeof createServices>;
+let bank: FakeBank;
+let alex: { id: string; cookie: string };
+let blair: { id: string; cookie: string };
+
+type Who = { cookie: string } | 'apiKey';
+const call = (who: Who, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
+  app.inject({ method, url, headers: who === 'apiKey' ? { authorization: `Bearer ${apiKey}` } : { cookie: who.cookie }, ...(payload === undefined ? {} : { payload: payload as object }) });
+
+async function member(username: string, displayName: string) {
+  const user = await services.auth.createMember({ username, password: `${username}-Pass-123!`, displayName });
+  const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password: `${username}-Pass-123!` } });
+  expect(res.statusCode).toBe(200);
+  return { id: user.id, cookie: String(res.headers['set-cookie']).split(';')[0]! };
+}
+
+async function manualDebt(who: { id: string; cookie: string }, name: string, balanceCents: number, minimumPaymentCents: number, extra: object = {}) {
+  const res = await call(who, 'POST', `/api/users/${who.id}/manual-debts`, { name, type: 'loan', subtype: 'other', balanceCents, aprBps: 0, minimumPaymentCents, ...extra });
+  expect(res.statusCode).toBe(201);
+  return res.json() as { accountId: string };
+}
+
+async function purchase(who: Who, description: string, amountCents: number, extra: object = {}) {
+  const res = await call(who, 'POST', '/api/transactions', { description, amountCents, ...extra });
+  expect(res.statusCode).toBe(201);
+  return res.json() as { id: string };
+}
+
+const link = (who: Who, txId: string, debtAccountId: string | null, extra: object = {}) =>
+  call(who, 'PUT', `/api/transactions/${txId}/debt-link`, { debtAccountId, ...extra });
+
+async function debtOf(who: { id: string; cookie: string }, accountId: string) {
+  const res = await call(who, 'GET', `/api/users/${who.id}/debts`);
+  return (res.json().debts as Array<Record<string, unknown> & { accountId: string }>).find((d) => d.accountId === accountId)!;
+}
+
+const snapshots = (accountId: string) =>
+  db.balanceSnapshot.findMany({ where: { accountId }, orderBy: [{ capturedAt: 'asc' }, { id: 'asc' }], select: { currentCents: true } });
+
+/** Links the fake bank to `userId` and returns the connection id. */
+async function linkBank(userId: string) {
+  const externalId = `item_${userId}`;
+  const conn = await db.connection.create({
+    data: {
+      userId, provider: 'plaid', externalId, institutionName: 'Acceptance Credit Union',
+      accessTokenCiphertext: new TokenCipher(encryptionKey).encrypt('tok', connectionAad('plaid', externalId)),
+    },
+  });
+  return conn.id;
+}
+
+const bankTxn = (externalId: string, description: string, amountCents: number, over: Partial<NormalizedTransaction> = {}): NormalizedTransaction => ({
+  externalId, accountExternalId: 'chk', amountCents, currency: 'USD', date: '2026-12-16', description, merchantName: null,
+  category: 'LOAN_PAYMENTS', categoryDetailed: null, pending: false, ...over,
+});
+
+const txnByExternal = (externalId: string) => db.transaction.findFirstOrThrow({ where: { externalId } });
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 17, 12, 0, 0)); // Thu Dec 17, 2026
+  await db.user.deleteMany();
+  bank = new FakeBank();
+  const providers = { plaid: {}, get: () => bank } as unknown as Providers;
+  services = createServices(env, silent, { providers, db });
+  app = await buildApp(env, services, { webRoot: join(tmpdir(), 'finance-app-no-web') });
+  alex = await member('alex', 'Alex');
+  blair = await member('blair', 'Blair');
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await app.close();
+});
+
+afterAll(async () => {
+  await db.user.deleteMany();
+  await db.$disconnect();
+});
+
+describe('Debt payments (pure)', () => {
+  it('counts money out, or money in on the debt itself, as a payment', () => {
+    expect(paymentCents({ amountCents: 5_000, accountId: 'chk' }, 'loan')).toBe(5_000);
+    expect(paymentCents({ amountCents: 5_000, accountId: null }, 'loan')).toBe(5_000);
+    expect(paymentCents({ amountCents: -5_000, accountId: 'loan' }, 'loan')).toBe(5_000);
+    expect(paymentCents({ amountCents: -5_000, accountId: 'chk' }, 'loan')).toBeNull(); // a deposit
+    expect(paymentCents({ amountCents: 0, accountId: 'chk' }, 'loan')).toBeNull();
+  });
+
+  it('matches rule text where it looks and the amount within its tolerance', () => {
+    const rule = { id: 'r', field: 'any', patternKey: 'dental office', amountCents: 10_000, amountToleranceCents: 500, createdAt: new Date(0), debtAccountId: 'loan' };
+    const tx = (description: string, amountCents: number) => ({ description, merchantName: null, amountCents, accountId: 'chk' });
+    expect(debtLinkRuleMatches(rule, tx('DENTAL OFFICE PMT 0517', 10_400))).toBe(true);
+    expect(debtLinkRuleMatches(rule, tx('DENTAL OFFICE PMT 0517', 9_500))).toBe(true);
+    expect(debtLinkRuleMatches(rule, tx('DENTAL OFFICE PMT 0517', 10_501))).toBe(false);
+    expect(debtLinkRuleMatches(rule, tx('GROCERY STORE', 10_000))).toBe(false);
+    expect(debtLinkRuleMatches(rule, tx('DENTAL OFFICE REFUND', -10_000))).toBe(false);
+    expect(debtLinkRuleMatches({ ...rule, amountCents: null }, tx('Dental Office pmt', 99_999))).toBe(true);
+    expect(debtLinkRuleMatches({ ...rule, field: 'merchant' }, tx('DENTAL OFFICE PMT', 10_000))).toBe(false);
+  });
+
+  it('picks the longest text, then a rule with an amount, then the oldest, whatever the order', () => {
+    const base = { field: 'any', amountToleranceCents: 0, debtAccountId: 'loan' };
+    const rules = [
+      { ...base, id: 'b', patternKey: 'dental', amountCents: null, createdAt: new Date(1) },
+      { ...base, id: 'a', patternKey: 'dental office', amountCents: null, createdAt: new Date(2) },
+      { ...base, id: 'c', patternKey: 'dental office', amountCents: 5_000, createdAt: new Date(3) },
+    ];
+    const tx = { description: 'DENTAL OFFICE PMT', merchantName: null, amountCents: 5_000, accountId: 'chk' };
+    expect(pickDebtLinkRule(rules, tx)?.id).toBe('c');
+    expect(pickDebtLinkRule([...rules].reverse(), tx)?.id).toBe('c');
+    expect(pickDebtLinkRule(rules, { ...tx, amountCents: 7_000 })?.id).toBe('a');
+    expect(pickDebtLinkRule(rules, { ...tx, description: 'PHARMACY' })).toBeNull();
+  });
+
+  it('uses the month up to the due date as the payment cycle, else the calendar month', () => {
+    expect(paymentCycle(null, '2026-12-17')).toEqual({ start: '2026-12-01', end: '2026-12-31' });
+    expect(paymentCycle('2026-12-28', '2026-12-17')).toEqual({ start: '2026-11-29', end: '2026-12-28' });
+    expect(paymentCycle('2027-03-31', '2027-03-10')).toEqual({ start: '2027-03-01', end: '2027-03-31' });
+    // A due date already past: the next cycle has started.
+    expect(paymentCycle('2026-12-10', '2026-12-17')).toEqual({ start: '2026-12-11', end: '2027-01-10' });
+  });
+
+  it('is paid this cycle once the payments in it reach the minimum, or nothing is owed', () => {
+    const debt = { nextPaymentDueDate: null, minimumPaymentCents: 10_000, balanceOwedCents: 20_000 };
+    const pays = [{ date: '2026-11-30', cents: 10_000 }, { date: '2026-12-02', cents: 6_000 }];
+    expect(cycleStatus(debt, pays, '2026-12-17')).toMatchObject({ paidThisCycleCents: 6_000, paidThisCycle: false });
+    expect(cycleStatus(debt, [...pays, { date: '2026-12-15', cents: 4_000 }], '2026-12-17')).toMatchObject({ paidThisCycleCents: 10_000, paidThisCycle: true });
+    expect(cycleStatus({ ...debt, balanceOwedCents: 0 }, pays, '2026-12-17').paidThisCycle).toBe(true);
+    expect(cycleStatus({ ...debt, minimumPaymentCents: null }, pays, '2026-12-17').paidThisCycle).toBe(true);
+    expect(cycleStatus(debt, [], '2026-12-17').paidThisCycle).toBe(false);
+  });
+
+  it('marks a debt paid off when its balance reaches 0 and unmarks it when it owes again', () => {
+    const now = new Date('2026-12-17T12:00:00Z');
+    const earlier = new Date('2026-11-01T00:00:00Z');
+    expect(paidOffChange(5_000, 0, null, now)).toBe(now);
+    expect(paidOffChange(5_000, 0, earlier, now)).toBeUndefined(); // keeps the first time
+    expect(paidOffChange(0, 0, null, now)).toBeUndefined(); // never owed: nothing was paid off
+    expect(paidOffChange(0, 3_000, earlier, now)).toBeNull();
+    expect(paidOffChange(3_000, 2_000, null, now)).toBeUndefined();
+  });
+});
+
+describe('Linking payments to debts', () => {
+  it('links a manual payment to a manual debt: the balance drops through a new snapshot, and unlinking puts it back', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000, { paymentDueDay: null, notes: 'Dr. Ortiz' });
+    const check = await purchase(alex, 'Check to Dental Office', 10_000);
+
+    const res = await link(alex, check.id, dental.accountId);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ linkedDebtAccountId: dental.accountId, linkedDebtName: 'Dental Plan', debtLinkSource: 'user', spendingExclusion: 'debtPayment' });
+
+    expect(await debtOf(alex, dental.accountId)).toMatchObject({
+      balanceOwedCents: 20_000, paidThisCycleCents: 10_000, paidThisCycle: true, paidOff: false, cycleStart: '2026-12-01', cycleEnd: '2026-12-31',
+      // Terms typed in stay as they were.
+      minimumPaymentCents: 10_000, minimumPaymentSource: 'manual',
+    });
+    expect((await snapshots(dental.accountId)).map((s) => s.currentCents)).toEqual([30_000, 20_000]);
+    expect(await db.manualDebtTerms.findUnique({ where: { accountId: dental.accountId } })).toMatchObject({ minimumPaymentCents: 10_000, notes: 'Dr. Ortiz' });
+
+    // Unlinking appends another snapshot (history is never rewritten).
+    const un = await call(alex, 'DELETE', `/api/transactions/${check.id}/debt-link`);
+    expect(un.statusCode).toBe(200);
+    expect(un.json()).toMatchObject({ linkedDebtAccountId: null, debtLinkSource: 'user', spendingExclusion: null });
+    expect(await debtOf(alex, dental.accountId)).toMatchObject({ balanceOwedCents: 30_000, paidThisCycleCents: 0, paidThisCycle: false });
+    expect((await snapshots(dental.accountId)).map((s) => s.currentCents)).toEqual([30_000, 20_000, 30_000]);
+  });
+
+  it('never takes a manual balance below 0, and puts back only what it took off', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 5_000, 2_500);
+    const big = await purchase(alex, 'Final payment', 8_000);
+    expect((await link(alex, big.id, dental.accountId)).statusCode).toBe(200);
+    expect(await debtOf(alex, dental.accountId)).toMatchObject({ balanceOwedCents: 0, paidOff: true, paidThisCycle: true });
+    expect((await db.transaction.findUniqueOrThrow({ where: { id: big.id } })).debtLinkAppliedCents).toBe(5_000);
+
+    expect((await link(alex, big.id, null)).statusCode).toBe(200);
+    expect(await debtOf(alex, dental.accountId)).toMatchObject({ balanceOwedCents: 5_000, paidOff: false, paidOffAt: null });
+  });
+
+  it('moves a payment from one debt to another, and deleting a linked manual payment restores the balance', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const car = await manualDebt(alex, 'Old Car Loan', 200_000, 15_000);
+    const pay = await purchase(alex, 'Payment', 10_000);
+    await link(alex, pay.id, dental.accountId);
+    expect((await link(alex, pay.id, car.accountId)).json()).toMatchObject({ linkedDebtName: 'Old Car Loan' });
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(30_000);
+    expect((await debtOf(alex, car.accountId)).balanceOwedCents).toBe(190_000);
+
+    expect((await call(alex, 'DELETE', `/api/transactions/${pay.id}`)).statusCode).toBe(204);
+    expect((await debtOf(alex, car.accountId)).balanceOwedCents).toBe(200_000);
+  });
+
+  it('excludes linked payments from category spending', async () => {
+    const target = (await call(alex, 'POST', '/api/category-targets', { name: 'Health', cadence: 'monthly', amountCents: 50_000 })).json() as { id: string };
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const check = await purchase(alex, 'Check to Dental Office', 10_000, { categoryTargetId: target.id });
+    const spent = async () =>
+      ((await call(alex, 'GET', '/api/spending/summary?scope=personal&asOf=2026-12-17')).json().targets as Array<{ id: string; spentCents: number }>).find((t) => t.id === target.id)!.spentCents;
+    expect(await spent()).toBe(10_000);
+
+    await link(alex, check.id, dental.accountId);
+    expect(await spent()).toBe(0);
+    // A linked payment can't be categorized either.
+    expect((await call(alex, 'PUT', `/api/transactions/${check.id}/categorization`, { categoryTargetId: target.id })).statusCode).toBe(400);
+
+    await link(alex, check.id, null);
+    expect(await spent()).toBe(10_000);
+  });
+
+  it('refuses deposits, other members, and debts that are not the owner’s', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const blairDebt = await manualDebt(blair, 'Blair Loan', 50_000, 5_000, { isShared: true });
+    const check = await purchase(alex, 'Check', 5_000);
+    const blairCheck = await purchase(blair, 'Blair check', 5_000, { isShared: true });
+
+    // Blair can see Alex's shared purchase, but only its owner links it.
+    expect((await link(blair, check.id, dental.accountId)).statusCode).toBe(404);
+    expect((await link(blair, blairCheck.id, dental.accountId)).statusCode).toBe(404);
+    // Alex can see Blair's shared debt, but can't pay it down with a link.
+    expect((await link(alex, check.id, blairDebt.accountId)).statusCode).toBe(404);
+    expect((await link(alex, check.id, dental.accountId, { userId: blair.id })).statusCode).toBe(403);
+    expect((await link(alex, blairCheck.id, blairDebt.accountId)).statusCode).toBe(403);
+
+    // Money in on a checking account isn't a payment.
+    const conn = await linkBank(alex.id);
+    bank.txns.push(bankTxn('dep', 'PAYROLL', -300_000, { category: 'INCOME' }));
+    expect((await services.sync.syncConnection(conn)).ok).toBe(true);
+    expect((await link(alex, (await txnByExternal('dep')).id, dental.accountId)).statusCode).toBe(400);
+
+    // APP_API_KEY may link for the owner, naming them.
+    expect((await link('apiKey', check.id, dental.accountId, { userId: alex.id })).statusCode).toBe(200);
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(25_000);
+  });
+
+  it('shows the linked debt only to viewers who may read it', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const check = await purchase(alex, 'Check to Dental Office', 10_000, { isShared: true });
+    await link(alex, check.id, dental.accountId);
+    const seenByBlair = (await call(blair, 'GET', '/api/transactions?scope=household')).json() as Array<{ id: string }>;
+    expect(seenByBlair.find((t) => t.id === check.id)).toMatchObject({ linkedDebtAccountId: null, linkedDebtName: null, spendingExclusion: 'debtPayment' });
+
+    await call(alex, 'PATCH', `/api/accounts/${dental.accountId}/sharing`, { isShared: true });
+    const again = (await call(blair, 'GET', '/api/transactions?scope=household')).json() as Array<{ id: string }>;
+    expect(again.find((t) => t.id === check.id)).toMatchObject({ linkedDebtName: 'Dental Plan' });
+  });
+});
+
+describe('Payment rules and sync', () => {
+  it('saves private rules that link future synced payments, lowering the manual balance in the same sync', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const conn = await linkBank(alex.id);
+    bank.txns.push(bankTxn('t1', 'DENTAL OFFICE PMT 0423', 5_000));
+    await services.sync.syncConnection(conn);
+    const first = await txnByExternal('t1');
+    expect(first.linkedDebtAccountId).toBeNull();
+
+    const rule = await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: dental.accountId, pattern: 'Dental Office PMT' });
+    expect(rule.statusCode).toBe(201);
+    expect(rule.json()).toMatchObject({ userId: alex.id, debtName: 'Dental Plan', field: 'any', pattern: 'Dental Office PMT', amountCents: null, amountToleranceCents: 0 });
+    expect((await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: dental.accountId, pattern: 'dental office pmt ' })).statusCode).toBe(409);
+    expect((await link(alex, first.id, dental.accountId)).statusCode).toBe(200);
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(25_000);
+
+    // Private: nobody else sees it or changes it.
+    expect((await call(blair, 'GET', '/api/debt-link-rules')).json()).toEqual([]);
+    expect((await call(blair, 'GET', `/api/debt-link-rules?userId=${alex.id}`)).statusCode).toBe(403);
+    expect((await call(blair, 'DELETE', `/api/debt-link-rules/${rule.json().id}`)).statusCode).toBe(404);
+    expect((await call('apiKey', 'GET', `/api/debt-link-rules?userId=${alex.id}`)).json()).toHaveLength(1);
+
+    bank.txns.push(bankTxn('t2', 'DENTAL OFFICE PMT 0517', 25_000), bankTxn('t3', 'GROCERY OUTLET', 4_000, { category: 'FOOD_AND_DRINK' }));
+    const outcome = await services.sync.syncConnection(conn);
+    expect(outcome).toMatchObject({ ok: true, linked: 1 });
+    expect(await txnByExternal('t2')).toMatchObject({ linkedDebtAccountId: dental.accountId, debtLinkSource: 'rule', debtLinkRuleId: rule.json().id, debtLinkAppliedCents: 25_000 });
+    expect((await txnByExternal('t3')).linkedDebtAccountId).toBeNull();
+    expect(await debtOf(alex, dental.accountId)).toMatchObject({ balanceOwedCents: 0, paidOff: true, paidThisCycle: true });
+    expect((await snapshots(dental.accountId)).map((s) => s.currentCents)).toEqual([30_000, 25_000, 0]);
+
+    // The transactions list says a rule linked it.
+    const listed = (await call(alex, 'GET', '/api/transactions?scope=personal')).json() as Array<{ description: string; debtLinkSource: string | null }>;
+    expect(listed.find((t) => t.description === 'DENTAL OFFICE PMT 0517')).toMatchObject({ debtLinkSource: 'rule', linkedDebtName: 'Dental Plan' });
+  });
+
+  it('saves a rule along with a link in one transaction: both, or neither', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const first = await purchase(alex, 'DENTAL OFFICE PMT 0423', 5_000);
+    const res = await link(alex, first.id, dental.accountId, { rule: { pattern: 'DENTAL OFFICE PMT', amountCents: 5_000, amountToleranceCents: 20_000 } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ linkedDebtAccountId: dental.accountId });
+    expect((await call(alex, 'GET', '/api/debt-link-rules')).json()).toMatchObject([
+      { debtAccountId: dental.accountId, pattern: 'DENTAL OFFICE PMT', field: 'any', amountCents: 5_000, amountToleranceCents: 20_000 },
+    ]);
+
+    // A duplicate rule refuses the whole request: the payment stays unlinked and the balance as it was.
+    const second = await purchase(alex, 'DENTAL OFFICE PMT 0517', 5_000);
+    const dup = await link(alex, second.id, dental.accountId, { rule: { pattern: 'dental office pmt' } });
+    expect(dup.statusCode).toBe(409);
+    expect((await db.transaction.findUniqueOrThrow({ where: { id: second.id } })).linkedDebtAccountId).toBeNull();
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(25_000);
+    // Unlinking can't carry a rule.
+    expect((await link(alex, second.id, null, { rule: { pattern: 'X' } })).statusCode).toBe(400);
+  });
+
+  it('only links amounts within the tolerance, and never relinks a payment unlinked by hand', async () => {
+    const car = await manualDebt(alex, 'Old Car Loan', 200_000, 15_000);
+    const conn = await linkBank(alex.id);
+    await services.sync.syncConnection(conn);
+    const rule = await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: car.accountId, pattern: 'AUTO LOAN', field: 'description', amountCents: 15_000, amountToleranceCents: 1_000 });
+    expect(rule.statusCode).toBe(201);
+
+    bank.txns.push(bankTxn('a1', 'AUTO LOAN PMT', 15_500), bankTxn('a2', 'AUTO LOAN PMT', 30_000), bankTxn('a3', 'AUTO LOAN PMT', 14_000, { pending: true }));
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ linked: 1 });
+    expect((await txnByExternal('a1')).linkedDebtAccountId).toBe(car.accountId);
+    expect((await txnByExternal('a2')).linkedDebtAccountId).toBeNull();
+    expect((await txnByExternal('a3')).linkedDebtAccountId).toBeNull(); // pending: it may come back under a new id
+    expect((await debtOf(alex, car.accountId)).balanceOwedCents).toBe(184_500);
+
+    // Unlinked by hand: a resync of the same transaction (Plaid "modified") leaves it alone.
+    const a1 = await txnByExternal('a1');
+    await link(alex, a1.id, null);
+    bank.txns.push({ ...bank.txns[0]!, description: 'AUTO LOAN PMT (posted)' });
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ linked: 0 });
+    expect((await txnByExternal('a1')).linkedDebtAccountId).toBeNull();
+    expect((await debtOf(alex, car.accountId)).balanceOwedCents).toBe(200_000);
+
+    // Rules can be changed and deleted by their owner.
+    const patched = await call(alex, 'PATCH', `/api/debt-link-rules/${rule.json().id}`, { amountCents: null });
+    expect(patched.json()).toMatchObject({ amountCents: null });
+    expect((await call(alex, 'DELETE', `/api/debt-link-rules/${rule.json().id}`)).statusCode).toBe(204);
+    expect((await call(alex, 'GET', '/api/debt-link-rules')).json()).toEqual([]);
+  });
+
+  it('puts the balance back when the bank removes a linked payment', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const conn = await linkBank(alex.id);
+    await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: dental.accountId, pattern: 'DENTAL' });
+    bank.txns.push(bankTxn('d1', 'DENTAL PMT', 10_000));
+    await services.sync.syncConnection(conn);
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(20_000);
+
+    bank.removed = ['d1'];
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, removed: 1 });
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(30_000);
+  });
+
+  it('refuses rules for debts that are not the owner’s', async () => {
+    const blairDebt = await manualDebt(blair, 'Blair Loan', 50_000, 5_000, { isShared: true });
+    expect((await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: blairDebt.accountId, pattern: 'LOAN' })).statusCode).toBe(404);
+    expect((await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: blairDebt.accountId, pattern: '  ' })).statusCode).toBe(400);
+    expect((await call('apiKey', 'POST', '/api/debt-link-rules', { debtAccountId: blairDebt.accountId, pattern: 'LOAN' })).statusCode).toBe(400);
+  });
+
+  it('keeps the existing payment-match text working alongside links', async () => {
+    const irs = await manualDebt(alex, 'IRS plan', 600_000, 50_000, { paymentMatch: 'IRS USATAXPYMT' });
+    const conn = await linkBank(alex.id);
+    bank.txns.push(bankTxn('irs', 'IRS USATAXPYMT 0099', 50_000, { category: 'GOVERNMENT_AND_NON_PROFIT' }));
+    await services.sync.syncConnection(conn);
+    const listed = (await call(alex, 'GET', '/api/transactions?scope=personal')).json() as Array<{ description: string; spendingExclusion: string | null; linkedDebtAccountId: string | null }>;
+    // Matched by text, it is a debt payment that doesn't count as spending, without being linked.
+    expect(listed.find((t) => t.description === 'IRS USATAXPYMT 0099')).toMatchObject({ spendingExclusion: 'debtPayment', linkedDebtAccountId: null });
+    expect((await debtOf(alex, irs.accountId)).balanceOwedCents).toBe(600_000);
+  });
+});
+
+describe('Paid off and the Debt Payoff plan', () => {
+  it('rolls a paid-off debt’s minimum to the next target in the active strategy', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    await manualDebt(alex, 'Old Car Loan', 200_000, 15_000, { aprBps: 500 });
+    await call(alex, 'PUT', '/api/payoff-plan/strategy', { strategyId: 'snowball' });
+    await call(alex, 'PUT', '/api/payoff-plan/extra', { extraOverrideCents: 0 });
+    type PlanDebt = { name: string; recommendedPaymentCents: number; paidOff: boolean; paidThisCycle: boolean; minimumRollsTo: { name: string } | null };
+    const plan = async () => (await call(alex, 'GET', '/api/payoff-plan?scope=personal')).json() as { monthlyBudgetCents: number; rolledOverMinimumsCents: number; debts: PlanDebt[] };
+    const row = (p: Awaited<ReturnType<typeof plan>>, name: string) => p.debts.find((d) => d.name === name)!;
+
+    let p = await plan();
+    expect(row(p, 'Old Car Loan').recommendedPaymentCents).toBe(15_000);
+    expect(p.rolledOverMinimumsCents).toBe(0);
+
+    const first = await purchase(alex, 'Check to Dental Office', 10_000);
+    await link(alex, first.id, dental.accountId);
+    p = await plan();
+    expect(row(p, 'Dental Plan')).toMatchObject({ paidThisCycle: true, paidOff: false });
+
+    const last = await purchase(alex, 'Dental final', 20_000);
+    await link(alex, last.id, dental.accountId);
+    p = await plan();
+    expect(row(p, 'Dental Plan')).toMatchObject({ paidOff: true, recommendedPaymentCents: 0, minimumRollsTo: { name: 'Old Car Loan' } });
+    expect(p.rolledOverMinimumsCents).toBe(10_000);
+    expect(p.monthlyBudgetCents).toBe(25_000);
+    expect(row(p, 'Old Car Loan').recommendedPaymentCents).toBe(25_000);
+
+    // Owing again (the last payment unlinked): the minimum goes back to it.
+    await link(alex, last.id, null);
+    p = await plan();
+    expect(row(p, 'Dental Plan')).toMatchObject({ paidOff: false, minimumRollsTo: null, recommendedPaymentCents: 10_000 });
+    expect(row(p, 'Old Car Loan').recommendedPaymentCents).toBe(15_000);
+  });
+});

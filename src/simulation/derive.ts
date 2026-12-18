@@ -233,6 +233,21 @@ export function cardPaidInFull(p: {
 }
 
 export type RetirementBucket = 'traditional' | 'roth' | 'taxable' | 'hsa';
+export type ManualAssetBucket = 'cash' | RetirementBucket;
+
+/** Maps a non-Plaid Profile asset account into its simulation cash/investment bucket. */
+export function inferAssetBucket(account: { name: string; kind: string; subtype: string | null }): ManualAssetBucket {
+  if (account.subtype === 'savings') return 'cash';
+  if (account.subtype === 'taxable') return 'taxable';
+  if (account.subtype === 'roth') return 'roth';
+  if (account.subtype === 'hsa') return 'hsa';
+  if (account.subtype === 'traditional') return 'traditional';
+  if (account.kind === 'savings') return 'cash';
+  if (account.kind === 'investment') return 'taxable';
+  if (/\bhsa\b/i.test(account.name)) return 'hsa';
+  if (/\broth\b/i.test(account.name)) return 'roth';
+  return 'traditional';
+}
 
 const TRADITIONAL = new Set([
   '401a', '401k', '403b', '457b', 'ira', 'sep ira', 'simple ira', 'sarsep', 'keogh', 'pension', 'profit sharing plan', 'retirement', 'thrift savings plan',

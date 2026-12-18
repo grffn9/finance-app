@@ -5,6 +5,47 @@ const json = (status: number, body: unknown) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 describe('api client', () => {
+  it('uses a configured server base for every request', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, { user: null }));
+    const api = createApi('session-token', fetch, 'https://home.example');
+    await api.getSession();
+    expect(fetch.mock.calls[0]![0]).toBe('https://home.example/api/auth/me');
+    expect(new Headers(fetch.mock.calls[0]![1].headers).get('Authorization')).toBe('Bearer session-token');
+  });
+  it('sends no Authorization header by default: the browser sends its session cookie by itself', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, []));
+    await createApi(null, fetch).getUsers();
+    expect(new Headers(fetch.mock.calls[0]![1].headers).has('Authorization')).toBe(false);
+  });
+
+  it('logs in, reads the session, logs out and manages members', async () => {
+    const user = { id: 'u1', username: 'alex', displayName: 'Alex', isAdmin: true };
+    const fetch = vi.fn(async (url: string, init: RequestInit) => (url === '/api/auth/logout' ? new Response(null, { status: 204 }) : json(init.method === 'POST' ? 201 : 200, { user })));
+    const api = createApi(null, fetch);
+
+    await api.login('alex', 'secret-pass');
+    await api.getSession();
+    await api.logout();
+    await api.getMembers();
+    await api.createMember({ username: 'jamie', password: 'Jamie-pass-123!', isAdmin: false });
+
+    expect(fetch.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
+      'POST /api/auth/login',
+      'GET /api/auth/me',
+      'POST /api/auth/logout',
+      'GET /api/members',
+      'POST /api/members',
+    ]);
+    expect(JSON.parse(fetch.mock.calls[0]![1].body as string)).toEqual({ username: 'alex', password: 'secret-pass' });
+  });
+
+  it('turns a 401 into an UnauthorizedError that carries the server\'s message', async () => {
+    const api = createApi(null, vi.fn(async (_url: string, _init: RequestInit) => json(401, { error: 'Incorrect username or password' })));
+    const err = await api.login('alex', 'nope').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedError);
+    expect(err).toMatchObject({ status: 401, message: 'Incorrect username or password' });
+  });
+
   it('sends the API key as a bearer token and parses JSON', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, [{ id: 'u1', displayName: 'Alex' }]));
     const api = createApi('secret-key', fetch);

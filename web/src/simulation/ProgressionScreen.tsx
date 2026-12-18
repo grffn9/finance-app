@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useMemo, useState } from 'react';
 import { formatCents } from '../format';
+import { formatPercent } from './fields';
 import {
   AssetsSection,
   CreditSection,
@@ -50,7 +51,12 @@ export function ProgressionScreen({
 
     // 1. Income
     const streamCount = view.derived.incomeStreams.length;
-    const incomeNote = streamCount > 0 ? `Connected: ${streamCount} detected paycheck stream${streamCount > 1 ? 's' : ''}` : null;
+    const profileIncomeNote =
+      view.profile?.incomeCents !== null && view.profile?.incomeCents !== undefined
+        ? `Profile income: ${formatCents(view.profile.incomeCents)}/mo`
+        : null;
+    const streamNote = streamCount > 0 ? `Connected: ${streamCount} detected paycheck stream${streamCount > 1 ? 's' : ''}` : null;
+    const incomeNote = [profileIncomeNote, streamNote].filter(Boolean).join(' · ') || null;
     list.push({
       id: 'income',
       title: 'Income',
@@ -60,10 +66,16 @@ export function ProgressionScreen({
     });
 
     // 2. Taxes
+    const profileTaxNote = view.profile?.taxState
+      ? `Profile tax location: ${view.profile.taxState}${
+          view.profile.effectiveStateTaxBps !== null ? ` (${formatPercent(view.profile.effectiveStateTaxBps)})` : ''
+        }`
+      : null;
     list.push({
       id: 'taxes',
       title: 'Taxes',
       shortTitle: 'Taxes',
+      detectedNote: profileTaxNote,
       render: (p) => <TaxesSection {...p} />,
     });
 

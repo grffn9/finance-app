@@ -1,0 +1,335 @@
+import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import type { Db } from '../db.js';
+import { matchKey, RULE_FIELDS, type RuleField } from '../domain/categorization.js';
+import { type DebtLinkSource, MAX_TOLERANCE_CENTS, paidOffChange, paymentCents, pickDebtLinkRule } from '../domain/debtPayments.js';
+import { ownedAccount, type Viewer } from '../domain/ownership.js';
+import { DEBT_ACCOUNT_TYPES, MANUAL_PROVIDER } from '../domain/types.js';
+import { HttpError } from './connectionService.js';
+import type { RecordsService, TransactionView } from './recordsService.js';
+
+/** The app's client, or the client inside an interactive transaction (sync writes through one). */
+type DbLike = Db | Prisma.TransactionClient;
+type Tx = Prisma.TransactionClient;
+
+const MAX_STORED_CENTS = 2_147_483_647;
+/** Attempts at a conditional balance update before giving up on a debt that keeps changing underneath. */
+const MAX_UPDATE_ATTEMPTS = 5;
+const id = z.string().min(1).max(64);
+const isDuplicate = (err: unknown) => (err as { code?: string } | null)?.code === 'P2002';
+
+const ruleFields = {
+  pattern: z.string().trim().min(1, 'Enter the text to look for').max(80),
+  field: z.enum(RULE_FIELDS),
+  /** The usual payment; null = any amount. */
+  amountCents: z.number().int().min(1).max(MAX_STORED_CENTS).nullable(),
+  amountToleranceCents: z.number().int().min(0).max(MAX_TOLERANCE_CENTS),
+};
+
+export const debtLinkRuleCreateSchema = z.object({
+  debtAccountId: id,
+  pattern: ruleFields.pattern,
+  field: ruleFields.field.default('any'),
+  amountCents: ruleFields.amountCents.optional(),
+  amountToleranceCents: ruleFields.amountToleranceCents.optional(),
+});
+export type DebtLinkRuleCreateInput = z.input<typeof debtLinkRuleCreateSchema>;
+
+/** A rule saved along with a link: it links future payments like this one to the same debt. */
+const linkRuleSchema = debtLinkRuleCreateSchema.omit({ debtAccountId: true });
+export type DebtLinkRuleFromLink = z.input<typeof linkRuleSchema>;
+
+export const debtLinkSchema = z
+  .object({
+    /** One of the owner's open debts, or null to unlink. */
+    debtAccountId: id.nullable(),
+    /** Also save a rule linking future synced payments like this one to the same debt (in the same transaction). */
+    rule: linkRuleSchema.optional(),
+  })
+  .refine((b) => b.rule === undefined || b.debtAccountId !== null, 'A rule needs the debt to link payments to');
+export type DebtLinkInput = z.input<typeof debtLinkSchema>;
+
+export const debtLinkRuleUpdateSchema = z.object({
+  debtAccountId: id.optional(),
+  pattern: ruleFields.pattern.optional(),
+  field: ruleFields.field.optional(),
+  amountCents: ruleFields.amountCents.optional(),
+  amountToleranceCents: ruleFields.amountToleranceCents.optional(),
+});
+export type DebtLinkRuleUpdateInput = z.infer<typeof debtLinkRuleUpdateSchema>;
+
+export interface DebtLinkRuleView {
+  id: string;
+  userId: string;
+  debtAccountId: string;
+  debtName: string;
+  field: RuleField;
+  pattern: string;
+  /** The usual payment in cents; null = any amount. */
+  amountCents: number | null;
+  amountToleranceCents: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const ruleInclude = { debtAccount: { select: { name: true } } } as const;
+type RuleRow = Prisma.DebtLinkRuleGetPayload<{ include: typeof ruleInclude }>;
+
+function toRuleView({ debtAccount, patternKey: _key, ...r }: RuleRow): DebtLinkRuleView {
+  return { ...r, field: r.field as RuleField, debtName: debtAccount.name, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() };
+}
+
+/** A new rule's row: `rule` already parsed (or parseable) by `linkRuleSchema`. */
+function ruleData(userId: string, debtAccountId: string, rule: DebtLinkRuleFromLink) {
+  const parsed = linkRuleSchema.parse(rule);
+  return {
+    userId,
+    debtAccountId,
+    field: parsed.field,
+    pattern: parsed.pattern,
+    patternKey: matchKey(parsed.pattern),
+    amountCents: parsed.amountCents ?? null,
+    amountToleranceCents: parsed.amountToleranceCents ?? 0,
+  };
+}
+
+const duplicateRule = (pattern: string) => new HttpError(409, `You already have a payment rule for "${pattern.trim()}"`);
+
+/** A debt a payment can be linked to. */
+export interface LinkableDebt {
+  id: string;
+  /** Added by hand: linking a payment lowers its balance (a bank reports its own debts' balances). */
+  isManual: boolean;
+}
+
+/** One of `ownerId`'s open debts, or null. */
+export async function ownOpenDebt(db: DbLike, ownerId: string, debtAccountId: string): Promise<LinkableDebt | null> {
+  const row = await db.account.findFirst({
+    where: { AND: [{ id: debtAccountId }, ownedAccount(ownerId), { isClosed: false, type: { in: [...DEBT_ACCOUNT_TYPES] } }] },
+    select: { id: true, connection: { select: { provider: true } } },
+  });
+  return row ? { id: row.id, isManual: row.connection.provider === MANUAL_PROVIDER } : null;
+}
+
+/**
+ * Changes a debt added by hand by `deltaCents` (negative pays it down, never below 0) and appends a
+ * BalanceSnapshot read back from the written row. The write is conditional on the balance it read, so
+ * a concurrent change is retried rather than overwritten. Returns the change actually made.
+ */
+async function adjustManualBalance(tx: Tx, accountId: string, deltaCents: number, now: Date): Promise<number> {
+  for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+    const a = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { currentBalanceCents: true, paidOffAt: true } });
+    const before = a.currentBalanceCents ?? 0;
+    const after = deltaCents < 0 ? (before > 0 ? Math.max(0, before + deltaCents) : before) : Math.min(MAX_STORED_CENTS, before + deltaCents);
+    if (after === before) return 0;
+    const { count } = await tx.account.updateMany({
+      where: { id: accountId, currentBalanceCents: a.currentBalanceCents },
+      data: { currentBalanceCents: after, balanceAsOf: now, paidOffAt: paidOffChange(before, after, a.paidOffAt, now) },
+    });
+    if (count === 0) continue;
+    const row = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { currentBalanceCents: true, creditLimitCents: true } });
+    await tx.balanceSnapshot.create({ data: { accountId, currentCents: row.currentBalanceCents, limitCents: row.creditLimitCents, capturedAt: now } });
+    return after - before;
+  }
+  throw new HttpError(409, 'This debt was changed by another request; try again');
+}
+
+/**
+ * Links a payment to a debt (it must not be linked yet). On a debt added by hand the payment comes
+ * off the balance, never below 0, and the amount taken off is kept on the transaction so unlinking
+ * can put it back. False when it isn't a payment toward that debt or something linked it first.
+ */
+export async function linkPayment(
+  tx: Tx,
+  payment: { id: string; amountCents: number; accountId: string | null },
+  debt: LinkableDebt,
+  source: DebtLinkSource,
+  ruleId: string | null,
+  now: Date,
+): Promise<boolean> {
+  const paid = paymentCents(payment, debt.id);
+  if (paid === null) return false;
+  const { count } = await tx.transaction.updateMany({
+    where: { id: payment.id, linkedDebtAccountId: null },
+    data: { linkedDebtAccountId: debt.id, debtLinkSource: source, debtLinkRuleId: ruleId, debtLinkedAt: now, debtLinkAppliedCents: 0 },
+  });
+  if (count === 0) return false;
+  if (debt.isManual) {
+    const change = await adjustManualBalance(tx, debt.id, -paid, now);
+    if (change !== 0) await tx.transaction.update({ where: { id: payment.id }, data: { debtLinkAppliedCents: -change } });
+  }
+  return true;
+}
+
+/**
+ * Unlinks a payment, putting back what it took off a manual debt's balance (with a new snapshot).
+ * `source` "user" records that the owner unlinked it, so rules never link it again; null lets them.
+ */
+export async function unlinkPayment(tx: Tx, transactionId: string, now: Date, source: 'user' | null): Promise<void> {
+  const row = await tx.transaction.findUnique({
+    where: { id: transactionId },
+    select: { linkedDebtAccountId: true, debtLinkAppliedCents: true, linkedDebt: { select: { connection: { select: { provider: true } } } } },
+  });
+  if (!row) return;
+  if (row.linkedDebtAccountId === null) {
+    if (source !== null) await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkSource: source } });
+    return;
+  }
+  const { count } = await tx.transaction.updateMany({
+    where: { id: transactionId, linkedDebtAccountId: row.linkedDebtAccountId },
+    data: { linkedDebtAccountId: null, debtLinkSource: source, debtLinkRuleId: null, debtLinkAppliedCents: null, debtLinkedAt: null },
+  });
+  const applied = row.debtLinkAppliedCents ?? 0;
+  if (count > 0 && applied > 0 && row.linkedDebt?.connection.provider === MANUAL_PROVIDER) {
+    await adjustManualBalance(tx, row.linkedDebtAccountId, applied, now);
+  }
+}
+
+export interface AutoLink {
+  ruleId: string;
+  debt: LinkableDebt;
+}
+
+/**
+ * Loads `userId`'s payment rules (those for their open debts) and returns the function sync uses on
+ * each incoming payment: the debt the matching rule links it to, or null. Deterministic text and
+ * amount matching only.
+ */
+export async function loadAutoLinker(
+  db: DbLike,
+  userId: string,
+): Promise<(tx: { description: string; merchantName: string | null; amountCents: number; accountId: string | null }) => AutoLink | null> {
+  const rules = await db.debtLinkRule.findMany({
+    where: { userId, debtAccount: { AND: [ownedAccount(userId), { isClosed: false }] } },
+    select: {
+      id: true, field: true, patternKey: true, amountCents: true, amountToleranceCents: true, createdAt: true, debtAccountId: true,
+      debtAccount: { select: { connection: { select: { provider: true } } } },
+    },
+  });
+  if (rules.length === 0) return () => null;
+  return (tx) => {
+    const rule = pickDebtLinkRule(rules, tx);
+    return rule ? { ruleId: rule.id, debt: { id: rule.debtAccountId, isManual: rule.debtAccount.connection.provider === MANUAL_PROVIDER } } : null;
+  };
+}
+
+/**
+ * Linking payments (synced or logged by hand) to debts, and each member's rules that link future
+ * synced payments automatically. Only the owner of a payment links it, and only to their own debts;
+ * rules are private to their owner.
+ */
+export class DebtPaymentService {
+  constructor(
+    private readonly db: Db,
+    private readonly records: RecordsService,
+  ) {}
+
+  /**
+   * Links a transaction to one of its owner's debts, moves it to another, or unlinks it (null). A
+   * linked payment is a debt payment: it never counts toward a category, and on a debt added by hand
+   * it lowers the balance. A rule never relinks a payment its owner linked or unlinked by hand.
+   */
+  async link(viewer: Viewer, transactionId: string, input: DebtLinkInput, claimedUserId?: string, now: Date = new Date()): Promise<TransactionView> {
+    const { debtAccountId, rule } = debtLinkSchema.parse(input);
+    const ownerId = await this.records.authorize(viewer, 'transaction', transactionId, 'modify', claimedUserId);
+    const debt = debtAccountId === null ? null : await ownOpenDebt(this.db, ownerId, debtAccountId);
+    if (debtAccountId !== null && !debt) throw new HttpError(404, 'Debt not found');
+    const payment = await this.db.transaction.findUniqueOrThrow({
+      where: { id: transactionId },
+      select: { id: true, amountCents: true, accountId: true, linkedDebtAccountId: true },
+    });
+    if (debt && paymentCents(payment, debt.id) === null) {
+      throw new HttpError(400, 'Only payments can be linked to a debt: money out of an account, or a payment the debt itself received');
+    }
+
+    try {
+      // One transaction: the rule, the link and the balance it lowers are all saved, or none are.
+      await this.db.$transaction(async (tx) => {
+        if (rule && debt) await tx.debtLinkRule.create({ data: ruleData(ownerId, debt.id, rule) });
+        await tx.transaction.update({ where: { id: transactionId }, data: { userId: ownerId } });
+        if (debt && payment.linkedDebtAccountId === debt.id) {
+          // Already linked there: it is now the owner's choice, so rules leave it alone.
+          await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkSource: 'user', debtLinkRuleId: null } });
+          return;
+        }
+        await unlinkPayment(tx, transactionId, now, 'user');
+        if (debt && !(await linkPayment(tx, payment, debt, 'user', null, now))) {
+          throw new HttpError(409, 'This payment was linked by another request; try again');
+        }
+      });
+    } catch (err) {
+      if (rule && isDuplicate(err)) throw duplicateRule(rule.pattern);
+      throw err;
+    }
+    const [view] = await this.records.listTransactions(viewer, { transactionId, limit: 1 });
+    if (!view) throw new HttpError(404, 'Transaction not found');
+    return view;
+  }
+
+  /** The owner of a rule `viewer` may change, or a 404: rules are never visible to anyone else. */
+  private async authorizeRule(viewer: Viewer, ruleId: string, claimedUserId?: string): Promise<string> {
+    const rule = await this.db.debtLinkRule.findUnique({ where: { id: ruleId }, select: { userId: true } });
+    const allowed =
+      rule !== null &&
+      (viewer.kind === 'apiKey' ? claimedUserId === undefined || claimedUserId === rule.userId : viewer.userId === rule.userId);
+    if (!allowed) throw new HttpError(404, 'Rule not found');
+    if (viewer.kind === 'user' && claimedUserId !== undefined && claimedUserId !== viewer.userId) {
+      throw new HttpError(403, 'You can only change your own records');
+    }
+    return rule.userId;
+  }
+
+  private async requireOwnDebt(ownerId: string, debtAccountId: string) {
+    if (!(await ownOpenDebt(this.db, ownerId, debtAccountId))) throw new HttpError(404, 'Debt not found');
+  }
+
+  /** The viewer's own payment rules (APP_API_KEY: everyone's, or `ownerId`'s). Never another member's. */
+  async listRules(viewer: Viewer, ownerId?: string): Promise<DebtLinkRuleView[]> {
+    if (viewer.kind === 'user' && ownerId !== undefined && ownerId !== viewer.userId) {
+      throw new HttpError(403, 'Payment rules are private to their owner');
+    }
+    const userId = viewer.kind === 'user' ? viewer.userId : ownerId;
+    const rows = await this.db.debtLinkRule.findMany({
+      where: userId === undefined ? {} : { userId },
+      include: ruleInclude,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(toRuleView);
+  }
+
+  async createRule(userId: string, input: DebtLinkRuleCreateInput): Promise<DebtLinkRuleView> {
+    const parsed = debtLinkRuleCreateSchema.parse(input);
+    if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
+    await this.requireOwnDebt(userId, parsed.debtAccountId);
+    try {
+      const row = await this.db.debtLinkRule.create({ data: ruleData(userId, parsed.debtAccountId, parsed), include: ruleInclude });
+      return toRuleView(row);
+    } catch (err) {
+      if (isDuplicate(err)) throw duplicateRule(parsed.pattern);
+      throw err;
+    }
+  }
+
+  async updateRule(viewer: Viewer, ruleId: string, changes: DebtLinkRuleUpdateInput, claimedUserId?: string): Promise<DebtLinkRuleView> {
+    const ownerId = await this.authorizeRule(viewer, ruleId, claimedUserId);
+    const { pattern, ...rest } = debtLinkRuleUpdateSchema.parse(changes);
+    if (rest.debtAccountId !== undefined) await this.requireOwnDebt(ownerId, rest.debtAccountId);
+    try {
+      const row = await this.db.debtLinkRule.update({
+        where: { id: ruleId },
+        data: { ...rest, ...(pattern === undefined ? {} : { pattern, patternKey: matchKey(pattern) }) },
+        include: ruleInclude,
+      });
+      return toRuleView(row);
+    } catch (err) {
+      if (isDuplicate(err)) throw duplicateRule(pattern ?? '');
+      throw err;
+    }
+  }
+
+  /** Deletes a rule. Payments it already linked stay linked. */
+  async deleteRule(viewer: Viewer, ruleId: string, claimedUserId?: string): Promise<void> {
+    await this.authorizeRule(viewer, ruleId, claimedUserId);
+    await this.db.debtLinkRule.deleteMany({ where: { id: ruleId } });
+  }
+}

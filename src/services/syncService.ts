@@ -2,6 +2,7 @@ import type { Connection, Prisma } from '@prisma/client';
 import type { Db } from '../db.js';
 import {
   type ConnectionStatus,
+  DEBT_ACCOUNT_TYPES,
   MANUAL_PROVIDER,
   type NormalizedAccount,
   type NormalizedDebtProfile,
@@ -12,6 +13,10 @@ import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
+import { loadAutoCategorizer } from './categorizationService.js';
+import { paidOffChange } from '../domain/debtPayments.js';
+import { linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
+import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -22,6 +27,12 @@ export interface SyncOutcome {
   accounts?: number;
   upserted?: number;
   removed?: number;
+  /** Transactions a saved categorization rule filed during this sync. */
+  categorized?: number;
+  /** Payments a saved payment rule linked to a debt during this sync. */
+  linked?: number;
+  /** Payments that paid a tracked recurring bill during this sync (each moves that bill's next due date). */
+  billsPaid?: number;
   error?: string;
 }
 
@@ -61,7 +72,16 @@ export class SyncService {
     const results: SyncOutcome[] = [];
     // Sequential on purpose: a household's worth of connections doesn't need parallelism,
     // and it keeps us far from provider rate limits.
-    for (const c of connections) results.push(await this.syncConnection(c.id));
+    // One connection failing in a way syncOnce doesn't catch (e.g. a DB error) must not stop the rest.
+    for (const c of connections) {
+      try {
+        results.push(await this.syncConnection(c.id));
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        this.log.error({ connectionId: c.id, err: error }, 'sync failed');
+        results.push({ connectionId: c.id, ok: false, status: 'error', error });
+      }
+    }
     return results;
   }
 
@@ -118,7 +138,7 @@ export class SyncService {
     accounts: NormalizedAccount[],
     txns: TransactionSyncResult,
     debts: NormalizedDebtProfile[],
-  ): Promise<{ upserted: number; removed: number }> {
+  ): Promise<{ upserted: number; removed: number; categorized: number; linked: number; billsPaid: number }> {
     const now = new Date();
     const accountIds = new Map<string, string>(); // externalId -> our id
 
@@ -136,11 +156,19 @@ export class SyncService {
         creditLimitCents: a.creditLimitCents,
         apyBps: a.apyBps,
         balanceAsOf: now,
+        // The bank's owner owns its accounts; setting it on update too repairs rows from before ownership existed.
+        userId: conn.userId,
       };
+      const where = { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } };
+      // A debt whose balance reaches 0 is marked paid off (and unmarked when it owes again).
+      const before = DEBT_ACCOUNT_TYPES.has(a.type)
+        ? await tx.account.findUnique({ where, select: { currentBalanceCents: true, paidOffAt: true } })
+        : null;
+      const paidOffAt = before ? paidOffChange(before.currentBalanceCents, a.currentBalanceCents, before.paidOffAt, now) : undefined;
       const row = await tx.account.upsert({
-        where: { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } },
+        where,
         create: { connectionId: conn.id, externalId: a.externalId, ...data },
-        update: data,
+        update: { ...data, paidOffAt },
       });
       accountIds.set(a.externalId, row.id);
       await tx.balanceSnapshot.create({
@@ -160,7 +188,20 @@ export class SyncService {
       data: { isClosed: true },
     });
 
+    // The owner's saved merchant/description rules file new purchases (plain text matching, no AI).
+    // Inside this DB transaction, so a sync that fails leaves no half-categorized rows behind.
+    const autoCategory = await loadAutoCategorizer(tx, conn.userId);
+    // Their saved payment rules link new payments to their debts, here too so the cursor only
+    // advances with the links (and the manual balances they lower) written.
+    const autoLink = await loadAutoLinker(tx, conn.userId);
+    // Their tracked bills: a new payment that matches one marks it paid and moves its next due date.
+    const recurringMatch = await loadRecurringMatcher(tx, conn.userId);
+    /** Bills whose payments changed, refreshed (last paid, next due) once every row is written. */
+    const touchedSeries = new Set<string>();
+    let billsPaid = 0;
     let upserted = 0;
+    let categorized = 0;
+    let linked = 0;
     for (const t of txns.upserted) {
       const accountId = accountIds.get(t.accountExternalId);
       if (!accountId) continue; // transaction for an account the user didn't share
@@ -173,20 +214,66 @@ export class SyncService {
         category: t.category,
         categoryDetailed: t.categoryDetailed,
         pending: t.pending,
+        userId: conn.userId,
       };
-      await tx.transaction.upsert({
+      const row = await tx.transaction.upsert({
         where: { accountId_externalId: { accountId, externalId: t.externalId } },
         create: { accountId, externalId: t.externalId, ...data },
         update: data,
+        select: { id: true, categorySource: true, categoryTargetId: true, linkedDebtAccountId: true, debtLinkSource: true, recurringSeriesId: true },
       });
       upserted++;
+      if (row.recurringSeriesId !== null) touchedSeries.add(row.recurringSeriesId); // its date or amount may have changed
+      else if (!t.pending) {
+        // Posted payments only: a pending one may come back under a new id.
+        const seriesId = recurringMatch(t);
+        if (seriesId && (await tx.transaction.updateMany({ where: { id: row.id, recurringSeriesId: null }, data: { recurringSeriesId: seriesId } })).count > 0) {
+          touchedSeries.add(seriesId);
+          billsPaid++;
+        }
+      }
+      // Only posted payments never linked or unlinked before: a pending one may come back under a new id.
+      let isLinked = row.linkedDebtAccountId !== null;
+      if (!isLinked && row.debtLinkSource === null && !t.pending) {
+        const payment = { id: row.id, amountCents: t.amountCents, accountId };
+        const hit = autoLink({ ...payment, description: t.description, merchantName: t.merchantName });
+        if (hit && (await linkPayment(tx, payment, hit.debt, 'rule', hit.ruleId, now))) {
+          isLinked = true;
+          linked++;
+        }
+      }
+      // Only purchases never categorized: a category set by hand, or by a rule before, stays. Debt payments never are.
+      const filed = !isLinked && row.categorySource === null && row.categoryTargetId === null ? autoCategory(t) : null;
+      if (filed) {
+        categorized += (
+          await tx.transaction.updateMany({
+            where: { id: row.id, categorySource: null, categoryTargetId: null, splits: { none: {} } },
+            data: { categoryTargetId: filed.categoryTargetId, categorySource: 'rule', categoryRuleId: filed.ruleId },
+          })
+        ).count;
+      }
     }
 
     const scopeAccountIds = [...accountIds.values()];
+    // A removed payment no longer pays its debt: put back what it took off a manual balance.
+    for (let i = 0; i < txns.removedExternalIds.length; i += DELETE_CHUNK) {
+      const gone = await tx.transaction.findMany({
+        where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, linkedDebtAccountId: { not: null } },
+        select: { id: true },
+      });
+      for (const g of gone) await unlinkPayment(tx, g.id, now, null);
+      // A removed payment no longer pays its bill: that bill's last payment is worked out again below.
+      const paidBills = await tx.transaction.findMany({
+        where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, recurringSeriesId: { not: null } },
+        select: { recurringSeriesId: true },
+      });
+      for (const b of paidBills) touchedSeries.add(b.recurringSeriesId!);
+    }
     const removed = await deleteInChunks(tx, txns.removedExternalIds, (ids) => ({
       accountId: { in: scopeAccountIds },
       externalId: { in: ids },
     }));
+    await refreshSeries(tx, touchedSeries);
 
     for (const d of debts) {
       const accountId = accountIds.get(d.accountExternalId);
@@ -217,7 +304,7 @@ export class SyncService {
       },
     });
 
-    return { upserted, removed };
+    return { upserted, removed, categorized, linked, billsPaid };
   }
 
   private async handleFailure(conn: Connection, err: unknown): Promise<SyncOutcome> {

@@ -10,12 +10,41 @@ export interface User {
   displayName: string;
 }
 
+/** Who is signed in. */
+export interface SessionUser {
+  id: string;
+  displayName: string;
+  username: string | null;
+  isAdmin: boolean;
+}
+
+/** A person on the member list, as the admin sees them. */
+export interface Member extends SessionUser {
+  createdAt: string;
+}
+
+export interface NewMember {
+  username: string;
+  password: string;
+  displayName?: string;
+  isAdmin?: boolean;
+}
+
 export interface AppConfig {
   plaid: { environment: string } | null;
 }
 
+/**
+ * Every bank, account and debt belongs to one member (`userId`) and is private to them until they
+ * share it with the household (`isShared`). Only the owner can change or share it; the server
+ * enforces this and leaves out what the signed-in member may not see.
+ */
 export interface Account {
   id: string;
+  /** Owner. */
+  userId: string;
+  /** Shared with the household on its own. */
+  isShared: boolean;
   name: string;
   mask: string | null;
   type: AccountType;
@@ -29,17 +58,30 @@ export interface Account {
 
 export interface Connection {
   id: string;
+  /** Owner. */
+  userId: string;
+  ownerDisplayName: string;
+  /** The whole bank, every account under it, is shared with the household. */
+  isShared: boolean;
   provider: string;
   institutionName: string;
   status: ConnectionStatus;
   statusReason: string | null;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  /** For another member's bank, only the accounts they shared. */
   accounts: Account[];
 }
 
 export interface Debt {
   accountId: string;
+  /** Owner. */
+  userId: string;
+  ownerDisplayName: string;
+  /** Shared with the household on its own. */
+  isShared: boolean;
+  /** Shared because its whole bank is shared. */
+  connectionShared: boolean;
   connectionId: string;
   institutionName: string;
   connectionStatus: string;
@@ -64,6 +106,17 @@ export interface Debt {
   /** Text in the bank description of payments on this debt; matching transactions aren't counted as spending. */
   paymentMatch: string | null;
   missing: MissingTerm[];
+  /** When its balance reached 0 through linked payments or a sync, while it still owes nothing. */
+  paidOffAt: string | null;
+  /** Paid off: its minimum rolls on to the next debt in the payoff plan. */
+  paidOff: boolean;
+  /** The payment cycle today falls in (the month up to the due date, or the calendar month), YYYY-MM-DD. */
+  cycleStart: string;
+  cycleEnd: string;
+  /** Payments linked to this debt within the cycle. */
+  paidThisCycleCents: number;
+  /** At least the minimum was paid this cycle (or anything, with no minimum), or nothing is owed. */
+  paidThisCycle: boolean;
 }
 
 export interface DebtsResponse {
@@ -95,8 +148,112 @@ export interface ManualDebtInput extends DebtTermsInput {
   creditLimitCents?: number | null;
 }
 
+/** What a sharing switch saved. */
+export interface SharingResult {
+  id: string;
+  kind: 'connection' | 'account' | 'transaction' | 'categoryTarget' | 'recurringSeries';
+  userId: string;
+  isShared: boolean;
+}
+
 export interface ManualDebtChanges {
   name?: string;
   balanceCents?: number;
   creditLimitCents?: number | null;
 }
+
+export type PayFrequency = 'WEEKLY' | 'BIWEEKLY' | 'SEMI_MONTHLY' | 'MONTHLY';
+export type AssetKind = 'savings' | 'investment' | 'retirement';
+export type AssetSubtype = 'savings' | 'taxable' | 'traditional' | 'roth' | 'hsa';
+
+export interface FinancialProfile {
+  userId: string;
+  incomeCents: number | null;
+  payFrequency: PayFrequency | null;
+  bonusCents: number | null;
+  bonusMonths: number[];
+  taxState: string | null;
+  taxRateOverrideBps: number | null;
+  builtinStateTaxBps: number | null;
+  effectiveStateTaxBps: number | null;
+  setupStep: number;
+  setupCompletedAt: string | null;
+}
+
+export interface FinancialProfileUpdate {
+  incomeCents?: number | null;
+  payFrequency?: PayFrequency | null;
+  bonusCents?: number | null;
+  bonusMonths?: number[] | null;
+  taxState?: string | null;
+  taxRateOverrideBps?: number | null;
+  setupStep?: number;
+  completeSetup?: boolean;
+}
+
+export interface ManualAssetAccount {
+  id: string;
+  userId: string;
+  name: string;
+  kind: AssetKind;
+  subtype: AssetSubtype | null;
+  balanceCents: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManualAssetAccountInput {
+  name: string;
+  kind: AssetKind;
+  subtype?: AssetSubtype | null;
+  balanceCents: number;
+}
+
+export interface ManualAssetAccountChanges {
+  name?: string;
+  kind?: AssetKind;
+  subtype?: AssetSubtype | null;
+  balanceCents?: number;
+}
+
+export interface ProfileData {
+  profile: FinancialProfile;
+  accounts: ManualAssetAccount[];
+}
+
+export type { Scope } from '../../src/domain/ownership';
+export type { TargetCadence } from '../../src/domain/spending';
+export type { TransactionSplitView as TransactionSplit, TransactionView as Transaction } from '../../src/services/recordsService';
+export type { CategorySource, RuleField, SpendingExclusion } from '../../src/domain/categorization';
+export type { DebtLinkSource } from '../../src/domain/debtPayments';
+export type { BillStatus, RecurringCadence, RecurringSource, RecurringStatus, RecurringSuggestion } from '../../src/domain/recurring';
+export type {
+  RecurringBillView as RecurringBill,
+  SeriesCreateInput as RecurringBillInput,
+  SeriesUpdateInput as RecurringBillChanges,
+} from '../../src/services/recurringService';
+export type {
+  DebtLinkRuleView as DebtLinkRule,
+  DebtLinkRuleCreateInput as DebtLinkRuleInput,
+  DebtLinkRuleFromLink,
+  DebtLinkRuleUpdateInput as DebtLinkRuleChanges,
+} from '../../src/services/debtPaymentService';
+export type {
+  CategorizationInput,
+  CategorizationRuleView as CategorizationRule,
+  RuleCreateInput as CategorizationRuleInput,
+  RuleUpdateInput as CategorizationRuleChanges,
+} from '../../src/services/categorizationService';
+export type {
+  CategoryTargetView as CategoryTarget,
+  CategoryTargetSummary,
+  ManualTransactionCreateInput as ManualTransactionInput,
+  CanIBuyResponse,
+  SpendingCapacitySummary,
+  SpendingSummaryResponse,
+  SpendingTotals,
+  TargetCreateInput as CategoryTargetInput,
+  TargetUpdateInput as CategoryTargetChanges,
+} from '../../src/services/spendingService';
+export type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, PayoffStrategyId } from '../../src/domain/payoff';
+export type { PayoffSettings } from '../../src/services/payoffService';

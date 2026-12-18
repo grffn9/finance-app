@@ -164,7 +164,7 @@ describe('refresh after sync', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked');
   });
 
-  it('returns to the key screen when the refresh is unauthorized', async () => {
+  it('returns to the login form when the refresh is unauthorized', async () => {
     let synced = false;
     await renderApp({
       'POST /api/connections/conn_schwab/sync': () => {
@@ -174,7 +174,7 @@ describe('refresh after sync', () => {
       'GET /api/users/u_alex/connections': () => (synced ? reply(401, { error: 'Unauthorized' }) : [connection()]),
     });
     await userEvent.click(within(bank(/charles schwab/i)).getByRole('button', { name: /sync now/i }));
-    expect(await screen.findByLabelText(/api key/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText('Username')).toBeInTheDocument();
   });
 
   it('keeps the sync error when both the sync and the refresh fail', async () => {
