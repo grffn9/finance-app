@@ -402,6 +402,8 @@ model FinancialProfile {
   user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// Monthly income in cents.
   incomeCents        Int?
+  /// Cash the owner reserves before a purchase can be considered affordable.
+  minimumCashBufferCents Int @default(0)
   /// WEEKLY | BIWEEKLY | SEMI_MONTHLY | MONTHLY
   payFrequency       String?
   /// Expected annual bonus in cents.

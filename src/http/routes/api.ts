@@ -505,6 +505,16 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     s.spending.getSummary(viewerOf(req), z.object({ scope, asOf: date.optional(), userId: id.optional() }).parse(req.query)),
   );
 
+  app.get('/api/spending/can-i-buy', async (req) => {
+    const q = z.object({
+      amountCents: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().safe().max(MAX_STORED_CENTS)),
+      categoryId: id,
+      scope,
+      userId: id.optional(),
+    }).parse(req.query);
+    return s.spending.canIBuy(viewerOf(req), q.amountCents, q.categoryId, q.scope, q.userId);
+  });
+
   // ─── Debt Payoff (each member's own plan; APP_API_KEY names the member) ─────
 
   /**

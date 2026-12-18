@@ -112,6 +112,14 @@ export function spendingTotals(targets: ReadonlyArray<{ cadence: TargetCadence }
 }
 export type SpendingTotals = ReturnType<typeof spendingTotals>;
 
+/** A purchase must fit both the category's remaining period target and cash after the saved reserve. */
+export function canIBuy(amountCents: number, remainingTargetCents: number, availableCashCents: number) {
+  const remainingTargetAfterCents = remainingTargetCents - amountCents;
+  const cashBufferAfterCents = availableCashCents - amountCents;
+  const verdict = remainingTargetAfterCents < 0 ? 'over-target' : cashBufferAfterCents < 0 ? 'over-buffer' : 'yes';
+  return { verdict, canAfford: verdict === 'yes', remainingTargetAfterCents, cashBufferAfterCents };
+}
+
 /** Take-home minus debt minimums and active targets' monthly equivalents, floored at 0. */
 export function debtPaydownCapacity(takeHomeCents: number | null, minimumDebtPaymentsCents: number, activeTargetsMonthlyCents: number) {
   const available = takeHomeCents === null ? null : takeHomeCents - minimumDebtPaymentsCents - activeTargetsMonthlyCents;

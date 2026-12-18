@@ -9,7 +9,7 @@ import type { Db } from '../src/db.js';
 import { API_KEY_VIEWER, isCategoryTargetVisible, userViewer, type Viewer, visibleCategoryTargets } from '../src/domain/ownership.js';
 import { buildApp } from '../src/http/app.js';
 import type { Providers } from '../src/providers/registry.js';
-import { isIsoCalendarDay, periodBounds } from '../src/domain/spending.js';
+import { canIBuy, isIsoCalendarDay, periodBounds } from '../src/domain/spending.js';
 import { SpendingService } from '../src/services/spendingService.js';
 import { estimateMonthlyAfterTaxCents } from '../src/simulation/tax.js';
 
@@ -72,6 +72,66 @@ afterEach(async () => {
 afterAll(async () => {
   await db.user.deleteMany();
   await db.$disconnect();
+});
+
+const check = (who: Who, categoryId: string, amountCents: string, scope = 'personal') =>
+  call(who, 'GET', `/api/spending/can-i-buy?categoryId=${categoryId}&amountCents=${amountCents}&scope=${scope}`);
+
+async function cashAccount(userId: string, balanceCents: number, isShared = false) {
+  const connection = await db.connection.create({
+    data: { userId, provider: 'plaid', externalId: `bank:${crypto.randomUUID()}`, institutionName: 'Test bank' },
+  });
+  return db.account.create({
+    data: { connectionId: connection.id, userId, externalId: 'checking', name: 'Checking', type: 'depository',
+      subtype: 'checking', currentBalanceCents: balanceCents, isShared },
+  });
+}
+
+describe('Can I buy this?', () => {
+  it('uses the current weekly target and cash after the owner’s reserve', async () => {
+    const target = await newTarget(alex, 'Groceries', 'weekly', 10_000);
+    await buy(alex, { description: 'Shop', amountCents: 7_000, categoryTargetId: target.id, date: '2026-12-17' });
+    await cashAccount(alex.id, 20_000);
+    expect((await call(alex, 'PATCH', '/api/profile', { minimumCashBufferCents: 5_000 })).statusCode).toBe(200);
+    expect((await check(alex, target.id, '2000')).json()).toMatchObject({
+      verdict: 'yes', canAfford: true, remainingTargetCents: 3_000, remainingTargetAfterCents: 1_000,
+      cashBalanceCents: 20_000, minimumCashBufferCents: 5_000, availableCashCents: 15_000, cashBufferAfterCents: 13_000,
+      cadence: 'weekly', periodStart: '2026-12-13', periodEnd: '2026-12-19',
+    });
+    expect((await check(alex, target.id, '5000')).json()).toMatchObject({ verdict: 'over-target', canAfford: false, remainingTargetAfterCents: -2_000 });
+    expect(canIBuy(3_000, 5_000, 2_000)).toEqual({ verdict: 'over-buffer', canAfford: false, remainingTargetAfterCents: 2_000, cashBufferAfterCents: -1_000 });
+  });
+
+  it('ignores another member’s private accounts and targets, and includes shared cash in either scope', async () => {
+    const own = await newTarget(alex, 'Groceries', 'monthly', 10_000);
+    const privateTarget = await newTarget(blair, 'Private', 'monthly', 10_000);
+    const sharedTarget = await newTarget(blair, 'Shared', 'monthly', 10_000, { isShared: true });
+    await cashAccount(alex.id, 1_000);
+    await cashAccount(blair.id, 100_000);
+    await cashAccount(blair.id, 2_000, true);
+    expect((await check(alex, own.id, '2000', 'household')).json()).toMatchObject({
+      verdict: 'yes', cashBalanceCents: 3_000, cashBufferAfterCents: 1_000,
+    });
+    expect((await check(alex, own.id, '2000')).json()).toMatchObject({
+      verdict: 'yes', cashBalanceCents: 3_000, cashBufferAfterCents: 1_000,
+    });
+    expect((await check(alex, own.id, '4000')).json()).toMatchObject({
+      verdict: 'over-buffer', canAfford: false, cashBufferAfterCents: -1_000,
+    });
+    expect((await check(alex, sharedTarget.id, '2000', 'household')).statusCode).toBe(200);
+    expect((await check(alex, sharedTarget.id, '2000')).statusCode).toBe(404);
+    expect((await check(alex, privateTarget.id, '2000', 'household')).statusCode).toBe(404);
+  });
+
+  it('rejects invalid input and requires authentication', async () => {
+    const target = await newTarget(alex, 'Groceries', 'weekly', 10_000);
+    for (const amount of ['0', '-1', '1.5', 'abc', '2147483648', '']) {
+      expect((await check(alex, target.id, amount)).statusCode, amount).toBe(400);
+    }
+    expect((await call(alex, 'GET', '/api/spending/can-i-buy?amountCents=100')).statusCode).toBe(400);
+    expect((await check(alex, target.id, '100', 'bad')).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: `/api/spending/can-i-buy?categoryId=${target.id}&amountCents=100` })).statusCode).toBe(401);
+  });
 });
 
 /**

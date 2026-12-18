@@ -3,8 +3,9 @@ import type { CategoryTarget } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { spendingExclusion } from '../domain/categorization.js';
-import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
+import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleAccounts, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
 import {
+  canIBuy,
   debtPaydownCapacity,
   isIsoCalendarDay,
   isoDayToUtcDate,
@@ -100,6 +101,20 @@ export interface SpendingSummaryResponse extends ReturnType<typeof periodBounds>
   capacity: SpendingCapacitySummary;
 }
 
+export interface CanIBuyResponse extends ReturnType<typeof canIBuy> {
+  amountCents: number;
+  categoryId: string;
+  categoryName: string;
+  cadence: TargetCadence;
+  periodStart: string;
+  periodEnd: string;
+  scope: Scope;
+  remainingTargetCents: number;
+  cashBalanceCents: number;
+  minimumCashBufferCents: number;
+  availableCashCents: number;
+}
+
 function toTargetView({ user, activeNameKey: _key, ...row }: CategoryTarget & { user: { displayName: string } }): CategoryTargetView {
   const cadence = row.cadence as TargetCadence;
   return {
@@ -134,6 +149,38 @@ export class SpendingService {
     private readonly db: Db,
     private readonly debts: DebtService,
   ) {}
+
+  async canIBuy(viewer: Viewer, amountCents: number, categoryId: string, scope: Scope, userId?: string): Promise<CanIBuyResponse> {
+    if (viewer.kind === 'user' && userId !== undefined && userId !== viewer.userId) {
+      throw new HttpError(403, 'You can only view your own spending');
+    }
+    const ownerId = viewer.kind === 'user' ? viewer.userId : userId;
+    if (!ownerId) throw new HttpError(400, 'userId is required when using the API key');
+
+    // The summary applies the same category matching and transaction sharing rules as Spending.
+    const summary = await this.getSummary(userViewer(ownerId), { scope });
+    const category = summary.targets.find((target) => target.id === categoryId);
+    if (!category) throw new HttpError(404, 'Category target not found');
+
+    const [accounts, manualSavings, profile] = await Promise.all([
+      this.db.account.findMany({
+        where: { AND: [visibleAccounts(userViewer(ownerId), 'household'), { type: 'depository', isClosed: false }] },
+        select: { currentBalanceCents: true },
+      }),
+      this.db.manualAssetAccount.findMany({ where: { userId: ownerId, kind: 'savings' }, select: { balanceCents: true } }),
+      this.db.financialProfile.findUnique({ where: { userId: ownerId }, select: { minimumCashBufferCents: true } }),
+    ]);
+    const cashBalanceCents = accounts.reduce((sum, account) => sum + (account.currentBalanceCents ?? 0), 0)
+      + manualSavings.reduce((sum, account) => sum + account.balanceCents, 0);
+    const minimumCashBufferCents = profile?.minimumCashBufferCents ?? 0;
+    const availableCashCents = cashBalanceCents - minimumCashBufferCents;
+    return {
+      ...canIBuy(amountCents, category.remainingCents, availableCashCents),
+      amountCents, categoryId, categoryName: category.name, cadence: category.cadence,
+      periodStart: category.periodStart, periodEnd: category.periodEnd, scope,
+      remainingTargetCents: category.remainingCents, cashBalanceCents, minimumCashBufferCents, availableCashCents,
+    };
+  }
 
   /** Checks `viewer` may change `targetId` and returns its owner's id. */
   private async authorizeChange(viewer: Viewer, targetId: string, claimedUserId?: string): Promise<string> {

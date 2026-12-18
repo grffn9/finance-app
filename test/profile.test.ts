@@ -54,6 +54,7 @@ describe('Financial profile API', () => {
     expect(initial.json()).toEqual({
       profile: {
         userId: morgan.id,
+        minimumCashBufferCents: 0,
         incomeCents: null,
         payFrequency: null,
         bonusCents: null,

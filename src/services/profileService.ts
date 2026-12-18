@@ -18,6 +18,7 @@ export const ASSET_SUBTYPES = ['savings', 'taxable', 'traditional', 'roth', 'hsa
 export type AssetSubtype = (typeof ASSET_SUBTYPES)[number];
 
 export const profileUpdateSchema = z.object({
+  minimumCashBufferCents: z.number().int().min(0).max(MAX_STORED_CENTS).optional(),
   incomeCents: z.number().int().min(0).max(MAX_STORED_CENTS).nullable().optional(),
   payFrequency: z.enum(PAY_FREQUENCIES).nullable().optional(),
   bonusCents: z.number().int().min(0).max(MAX_STORED_CENTS).nullable().optional(),
@@ -59,6 +60,7 @@ export type ManualAssetUpdateInput = z.infer<typeof manualAssetUpdateSchema>;
 
 export interface FinancialProfileView {
   userId: string;
+  minimumCashBufferCents: number;
   incomeCents: number | null;
   payFrequency: (typeof PAY_FREQUENCIES)[number] | null;
   bonusCents: number | null;
@@ -100,6 +102,7 @@ function parseBonusMonths(json: string | null | undefined): number[] {
 function toProfileView(
   userId: string,
   row: {
+    minimumCashBufferCents: number;
     incomeCents: number | null;
     payFrequency: string | null;
     bonusCents: number | null;
@@ -114,6 +117,7 @@ function toProfileView(
   const taxRateOverrideBps = row?.taxRateOverrideBps ?? null;
   return {
     userId,
+    minimumCashBufferCents: row?.minimumCashBufferCents ?? 0,
     incomeCents: row?.incomeCents ?? null,
     payFrequency: (row?.payFrequency as FinancialProfileView['payFrequency']) ?? null,
     bonusCents: row?.bonusCents ?? null,
@@ -177,6 +181,7 @@ export class ProfileService {
 
     const existing = await this.db.financialProfile.findUnique({ where: { userId } });
     const data: {
+      minimumCashBufferCents?: number;
       incomeCents?: number | null;
       payFrequency?: string | null;
       bonusCents?: number | null;
@@ -188,6 +193,7 @@ export class ProfileService {
     } = {};
 
     if (input.incomeCents !== undefined) data.incomeCents = input.incomeCents;
+    if (input.minimumCashBufferCents !== undefined) data.minimumCashBufferCents = input.minimumCashBufferCents;
     if (input.payFrequency !== undefined) data.payFrequency = input.payFrequency;
     if (input.bonusCents !== undefined) data.bonusCents = input.bonusCents;
     if (input.bonusMonths !== undefined) {
