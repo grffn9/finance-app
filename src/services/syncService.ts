@@ -115,7 +115,7 @@ export class SyncService {
         externalId: conn.externalId,
       };
       // Network first, then one DB transaction. The cursor only advances if every row it
-      // covers was written — a crash mid-sync just replays the same delta next time.
+      // covers was written, so a crash mid-sync just replays the same delta next time.
       const accounts = await provider.fetchAccounts(creds);
       const txns = await provider.syncTransactions(creds, conn.transactionsCursor);
       const debts = await provider.fetchDebtProfiles(creds);

@@ -245,7 +245,7 @@ describe('SpendingPage', () => {
     expect(server.targets.find((t) => t.id === 'ct_mine')!.isShared).toBe(true);
   });
 
-  // an amount edit must not resend a stale sharing flag.
+  // An amount edit must not resend a stale sharing flag.
   it('saves only the fields changed in the edit dialog, so it cannot undo a sharing change made elsewhere', async () => {
     const server = serverWith([{ id: 'ct_trip', name: 'Group Trip', amountCents: 10_000, isShared: true }]);
     await openSpending();

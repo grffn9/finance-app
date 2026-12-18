@@ -103,7 +103,7 @@ describe('Spending period rollover', () => {
     expect(cardOf('Groceries')).toHaveTextContent(range);
   });
 
-  // a page left open from Saturday into Sunday moves to the new week.
+  // A page left open from Saturday into Sunday moves to the new week.
   it('moves the weekly targets to the new week at local midnight on Sunday, with no user action', async () => {
     const { asked } = setUp();
     startClock(SATURDAY_BEFORE_MIDNIGHT);
@@ -131,7 +131,7 @@ describe('Spending period rollover', () => {
     expect(capacity()).toBe(expectedCapacity('2026-12-20'));
   });
 
-  // the same at month-end, into the 1st.
+  // The same at month-end, into the 1st.
   it('moves the monthly targets to the new month at local midnight on the 1st, with no user action', async () => {
     const { asked } = setUp();
     startClock(new Date(2026, 11, 31, 23, 59, 50)); // Thursday Dec 31, ten seconds before midnight
@@ -170,7 +170,7 @@ describe('Spending period rollover', () => {
 });
 
 describe('Spending catch-up on resume', () => {
-  // Hidden on Saturday, visible on Sunday, then a later focus.
+  // Hidden on Saturday, visible on Sunday, then a later focus:
   // a reload on becoming visible must not stand in for the later focus reload.
   it('refetches when the page becomes visible on Sunday after being hidden on Saturday, and again on a later focus', async () => {
     const { asked, buy } = setUp();

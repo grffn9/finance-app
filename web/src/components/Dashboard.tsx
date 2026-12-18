@@ -173,7 +173,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
         setConfig(cfg);
         setUsers(list);
 
-        // Back from an OAuth bank (Schwab, Capital One): resume the Link flow we started.
+        // Back from an OAuth bank: resume the Link flow we started.
         if (isOAuthReturn()) {
           const saved = linkSession.load();
           if (saved && saved.userId === me.id) {

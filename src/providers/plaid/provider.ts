@@ -13,7 +13,7 @@ import {
   toPlaidProviderError,
 } from './mappers.js';
 
-/** Liabilities errors that just mean "this institution has no debt data" — not failures. */
+/** Liabilities errors that just mean "this institution has no debt data", not failures. */
 const NO_LIABILITIES_CODES = new Set(['PRODUCTS_NOT_SUPPORTED', 'NO_LIABILITY_ACCOUNTS', 'PRODUCT_NOT_ENABLED', 'ADDITIONAL_CONSENT_REQUIRED']);
 const MAX_SYNC_RESTARTS = 3;
 

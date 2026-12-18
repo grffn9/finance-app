@@ -119,15 +119,15 @@ describe('adding a debt by hand', () => {
   });
 
   it('flags terms left blank, the same way as for a bank debt', async () => {
-    const res = await addDebt(sam, { name: 'Roof repair', type: 'loan', subtype: 'personal', balanceCents: 480_000 });
+    const res = await addDebt(sam, { name: 'Roof repair', type: 'loan', subtype: 'personal', balanceCents: 500_000 });
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ aprSource: null, minimumPaymentSource: null, missing: ['apr', 'minimumPayment', 'dueDate'] });
   });
 
   it("puts each person's later debts under the same login", async () => {
     await addDebt(alex, irsPlan);
-    await addDebt(alex, { name: 'SBA loan', type: 'loan', subtype: 'business', balanceCents: 15_000_000 });
-    await addDebt(sam, { name: 'Roof repair', type: 'loan', balanceCents: 480_000 });
+    await addDebt(alex, { name: 'SBA loan', type: 'loan', subtype: 'business', balanceCents: 5_000_000 });
+    await addDebt(sam, { name: 'Roof repair', type: 'loan', balanceCents: 500_000 });
 
     const manual = await db.connection.findMany({ where: { provider: 'manual' }, include: { accounts: true }, orderBy: { userId: 'asc' } });
     expect(manual).toHaveLength(2);
@@ -206,7 +206,7 @@ describe('changing and removing a debt added by hand', () => {
 
   it('deletes it, and drops the "Added by hand" login once it holds nothing', async () => {
     const first = (await addDebt(alex, irsPlan)).json();
-    const second = (await addDebt(alex, { name: 'SBA loan', type: 'loan', balanceCents: 15_000_000 })).json();
+    const second = (await addDebt(alex, { name: 'SBA loan', type: 'loan', balanceCents: 5_000_000 })).json();
     const del = (accountId: string, userId = alex) => app.inject({ method: 'DELETE', url: `/api/accounts/${accountId}?userId=${userId}`, headers: auth });
 
     expect((await del(linkedCard)).statusCode).toBe(404);

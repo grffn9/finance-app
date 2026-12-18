@@ -10,7 +10,7 @@ interface PlaidWebhook {
 
 /**
  * Webhooks are hints, not data. Every handler either flips a status flag or triggers the
- * same idempotent sync the scheduler runs — so duplicates, reordering and missed
+ * same idempotent sync the scheduler runs, so duplicates, reordering and missed
  * deliveries are all harmless. We ack fast (Plaid retries on slow responses) and do the
  * work after replying.
  *

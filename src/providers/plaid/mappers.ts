@@ -48,7 +48,7 @@ export function mapPlaidTransaction(t: Transaction): NormalizedTransaction {
   return {
     externalId: t.transaction_id,
     accountExternalId: t.account_id,
-    amountCents: toCents(t.amount), // Plaid: positive = outflow — matches our convention.
+    amountCents: toCents(t.amount), // Plaid: positive = outflow, which matches our convention.
     currency: t.iso_currency_code ?? t.unofficial_currency_code ?? 'USD',
     date: t.date,
     description: t.name,

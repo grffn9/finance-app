@@ -40,7 +40,7 @@ export interface DebtView {
   isManual: boolean;
   /** Text in the bank description of payments on this debt; matching transactions aren't counted as spending. */
   paymentMatch: string | null;
-  /** Fields the payoff planner needs but nobody has filled in yet — prompt the user. */
+  /** Fields the payoff planner needs but nobody has filled in yet, so prompt the user. */
   missing: Array<'apr' | 'minimumPayment' | 'dueDate'>;
   /** When the balance reached 0, while it still owes nothing; null otherwise. */
   paidOffAt: Date | null;

@@ -31,7 +31,7 @@ export type ProviderErrorKind =
   /** Access is gone for good (revoked, item removed). Re-link from scratch. */
   | 'disconnected'
   | 'rate_limited'
-  /** Institution or provider hiccup — retry later, don't bother the user. */
+  /** Institution or provider hiccup: retry later, don't bother the user. */
   | 'transient'
   /** Our bug or misconfiguration. */
   | 'fatal';
