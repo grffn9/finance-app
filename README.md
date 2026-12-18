@@ -37,12 +37,20 @@ This service collects account, balance, transaction and debt-terms data through 
 
 ## Running with Docker Compose
 
+You need a running Docker Linux engine, such as Docker Desktop on Windows or macOS, or Docker Engine on Linux. Check it with `docker info`: it must print a **Server** section with `OSType: linux`. If it can't connect, start Docker and run it again.
+
 1. Copy `.env.example` to `.env`, run `npm run keys:generate`, and paste `APP_API_KEY` and `TOKEN_ENCRYPTION_KEY` into `.env`. Optionally set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 8 characters) to create the initial admin user on first start, and `APP_PORT` (defaults to `3000`).
 2. Start the server, built dashboard, and persistent SQLite volume with one command:
    ```bash
    docker compose up -d --build
    ```
 3. Open http://127.0.0.1:3000 (or your `APP_PORT`). Database data is stored on the `finance_data` named volume and persists across `docker compose down` and `docker compose up`. Container health is checked via `GET /healthz`.
+
+To verify the stack from a checkout, with the engine running and dependencies installed (`npm ci`):
+```bash
+node --test acceptance/01-docker.test.mjs
+```
+It builds and starts a separate copy of the stack on a free port, checks its health, the web UI and that data survives a restart, then removes its containers, volume and image.
 
 ## Running it locally
 
