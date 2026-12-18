@@ -1,6 +1,6 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, RecurringBill, RecurringBillChanges, RecurringBillInput, RecurringSuggestion, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CanIBuyResponse, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, RecurringBill, RecurringBillChanges, RecurringBillInput, RecurringSuggestion, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
 } from './types';
 
 export class ApiError extends Error {
@@ -132,6 +132,9 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     /** Cents to use instead of the derived extra, or null to go back to the derived amount. */
     setExtraOverride: (extraOverrideCents: number | null) => request<PayoffSettings>('PUT', '/api/payoff-plan/extra', { extraOverrideCents }),
     getTransactions: (scope: Scope = 'household', limit = 200) => request<Transaction[]>('GET', `/api/transactions?scope=${enc(scope)}&limit=${limit}`),
+    /** Whether a purchase fits the category's remaining target and the cash left above the buffer. */
+    canIBuy: (amountCents: number, categoryId: string, scope: Scope = 'personal') =>
+      request<CanIBuyResponse>('GET', `/api/spending/can-i-buy?${new URLSearchParams({ amountCents: String(amountCents), categoryId, scope })}`),
     createManualTransaction: (txn: ManualTransactionInput) => request<Transaction>('POST', '/api/transactions', txn),
     deleteManualTransaction: (transactionId: string) => request<null>('DELETE', `/api/transactions/${enc(transactionId)}`),
     setTransactionSharing: (transactionId: string, isShared: boolean) =>

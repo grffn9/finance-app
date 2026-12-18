@@ -1814,3 +1814,10 @@ tr.closed td {
 .mobile-progress-card progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .mobile-progress-values { flex-wrap: wrap; }
 .mobile-debt-total { margin: 0 0 10px; }
+.can-i-buy { display: grid; gap: 12px; }
+.can-i-buy h2, .can-i-buy p { margin: 0; }
+.can-i-buy-form { display: grid; gap: 10px; }
+.can-i-buy-form label { display: grid; gap: 4px; }
+.can-i-buy-form input, .can-i-buy-form select, .can-i-buy-form button, .can-i-buy .mobile-scope button { min-height: 44px; }
+.can-i-buy-answer { display: grid; gap: 6px; }
+.can-i-buy-nav { grid-template-columns: 1fr 1fr; } .can-i-buy-nav > :nth-child(3) { grid-column: 1 / -1; }

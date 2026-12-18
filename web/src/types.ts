@@ -248,6 +248,7 @@ export type {
   CategoryTargetView as CategoryTarget,
   CategoryTargetSummary,
   ManualTransactionCreateInput as ManualTransactionInput,
+  CanIBuyResponse,
   SpendingCapacitySummary,
   SpendingSummaryResponse,
   SpendingTotals,
