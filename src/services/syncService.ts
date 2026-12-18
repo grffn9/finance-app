@@ -16,6 +16,7 @@ import { ProviderError } from '../providers/types.js';
 import { loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
 import { linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
+import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -30,6 +31,8 @@ export interface SyncOutcome {
   categorized?: number;
   /** Payments a saved payment rule linked to a debt during this sync. */
   linked?: number;
+  /** Payments that paid a tracked recurring bill during this sync (each moves that bill's next due date). */
+  billsPaid?: number;
   error?: string;
 }
 
@@ -135,7 +138,7 @@ export class SyncService {
     accounts: NormalizedAccount[],
     txns: TransactionSyncResult,
     debts: NormalizedDebtProfile[],
-  ): Promise<{ upserted: number; removed: number; categorized: number; linked: number }> {
+  ): Promise<{ upserted: number; removed: number; categorized: number; linked: number; billsPaid: number }> {
     const now = new Date();
     const accountIds = new Map<string, string>(); // externalId -> our id
 
@@ -191,6 +194,11 @@ export class SyncService {
     // Their saved payment rules link new payments to their debts, here too so the cursor only
     // advances with the links (and the manual balances they lower) written.
     const autoLink = await loadAutoLinker(tx, conn.userId);
+    // Their tracked bills: a new payment that matches one marks it paid and moves its next due date.
+    const recurringMatch = await loadRecurringMatcher(tx, conn.userId);
+    /** Bills whose payments changed, refreshed (last paid, next due) once every row is written. */
+    const touchedSeries = new Set<string>();
+    let billsPaid = 0;
     let upserted = 0;
     let categorized = 0;
     let linked = 0;
@@ -212,9 +220,18 @@ export class SyncService {
         where: { accountId_externalId: { accountId, externalId: t.externalId } },
         create: { accountId, externalId: t.externalId, ...data },
         update: data,
-        select: { id: true, categorySource: true, categoryTargetId: true, linkedDebtAccountId: true, debtLinkSource: true },
+        select: { id: true, categorySource: true, categoryTargetId: true, linkedDebtAccountId: true, debtLinkSource: true, recurringSeriesId: true },
       });
       upserted++;
+      if (row.recurringSeriesId !== null) touchedSeries.add(row.recurringSeriesId); // its date or amount may have changed
+      else if (!t.pending) {
+        // Posted payments only: a pending one may come back under a new id.
+        const seriesId = recurringMatch(t);
+        if (seriesId && (await tx.transaction.updateMany({ where: { id: row.id, recurringSeriesId: null }, data: { recurringSeriesId: seriesId } })).count > 0) {
+          touchedSeries.add(seriesId);
+          billsPaid++;
+        }
+      }
       // Only posted payments never linked or unlinked before: a pending one may come back under a new id.
       let isLinked = row.linkedDebtAccountId !== null;
       if (!isLinked && row.debtLinkSource === null && !t.pending) {
@@ -245,11 +262,18 @@ export class SyncService {
         select: { id: true },
       });
       for (const g of gone) await unlinkPayment(tx, g.id, now, null);
+      // A removed payment no longer pays its bill: that bill's last payment is worked out again below.
+      const paidBills = await tx.transaction.findMany({
+        where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, recurringSeriesId: { not: null } },
+        select: { recurringSeriesId: true },
+      });
+      for (const b of paidBills) touchedSeries.add(b.recurringSeriesId!);
     }
     const removed = await deleteInChunks(tx, txns.removedExternalIds, (ids) => ({
       accountId: { in: scopeAccountIds },
       externalId: { in: ids },
     }));
+    await refreshSeries(tx, touchedSeries);
 
     for (const d of debts) {
       const accountId = accountIds.get(d.accountExternalId);
@@ -280,7 +304,7 @@ export class SyncService {
       },
     });
 
-    return { upserted, removed, categorized, linked };
+    return { upserted, removed, categorized, linked, billsPaid };
   }
 
   private async handleFailure(conn: Connection, err: unknown): Promise<SyncOutcome> {

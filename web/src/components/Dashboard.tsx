@@ -8,6 +8,7 @@ import { KEYS, local } from '../storage';
 import { summarize } from '../summarize';
 import type { AppConfig, Connection, DebtsResponse, ProfileData, SessionUser, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
+import { BillsPage } from './BillsPage';
 import { DebtPayoffPage } from './DebtPayoffPage';
 import { DebtsList } from './DebtsList';
 import { MembersPage } from './MembersPage';
@@ -15,10 +16,11 @@ import { ProfilePage } from './ProfilePage';
 import { SpendingPage } from './SpendingPage';
 import { SummaryCards } from './SummaryCards';
 
-type Tab = 'accounts' | 'spending' | 'payoff' | 'simulation' | 'profile' | 'members';
+type Tab = 'accounts' | 'spending' | 'bills' | 'payoff' | 'simulation' | 'profile' | 'members';
 const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['accounts', 'Accounts'],
   ['spending', 'Spending'],
+  ['bills', 'Bills'],
   ['payoff', 'Debt Payoff'],
   ['simulation', 'Simulation'],
   ['profile', 'Profile'],
@@ -367,6 +369,8 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             onError={handleError}
           />
         )}
+
+        {tab === 'bills' && <BillsPage api={api} me={me} refreshKey={linkRevision} onError={handleError} />}
 
         {tab === 'payoff' && (
           <DebtPayoffPage

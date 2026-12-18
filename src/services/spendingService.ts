@@ -22,6 +22,7 @@ import { estimateMonthlyAfterTaxCents } from '../simulation/tax.js';
 import { effectiveStateTaxBps } from '../simulation/taxTables.js';
 import { debtPaymentMatches } from './categorizationService.js';
 import { unlinkPayment } from './debtPaymentService.js';
+import { refreshSeries } from './recurringService.js';
 import { HttpError } from './connectionService.js';
 import type { DebtService } from './debtService.js';
 import type { TransactionView } from './recordsService.js';
@@ -236,7 +237,8 @@ export class SpendingService {
     return {
       id, userId, accountId: null, accountName: null, amountCents, currency, date, description, merchantName, category,
       categoryTargetId: target?.id ?? null, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null,
-      spendingExclusion: null, linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, pending, isShared, accountShared: false, isManual: true,
+      spendingExclusion: null, linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null,
+      pending, isShared, accountShared: false, isManual: true,
     };
   }
 
@@ -245,9 +247,13 @@ export class SpendingService {
     if (!row?.userId || !mayChange(viewer, row.userId, row.isShared, claimedUserId, 'delete this transaction')) return false;
     if (row.accountId !== null) throw new HttpError(400, 'Synced bank transactions cannot be deleted manually');
     // A deleted payment no longer pays its debt: put back what it took off a manual balance first.
+    // Nor its recurring bill: that bill's last payment is worked out again without it.
     return this.db.$transaction(async (tx) => {
       await unlinkPayment(tx, transactionId, new Date(), null);
-      return (await tx.transaction.deleteMany({ where: { id: transactionId, accountId: null } })).count > 0;
+      const bill = await tx.transaction.findUnique({ where: { id: transactionId }, select: { recurringSeriesId: true } });
+      const deleted = (await tx.transaction.deleteMany({ where: { id: transactionId, accountId: null } })).count > 0;
+      if (bill?.recurringSeriesId) await refreshSeries(tx, [bill.recurringSeriesId]);
+      return deleted;
     });
   }
 

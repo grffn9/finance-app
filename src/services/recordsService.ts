@@ -1,6 +1,7 @@
 import type { Db } from '../db.js';
 import { type CategorySource, type SpendingExclusion, spendingExclusion } from '../domain/categorization.js';
 import type { DebtLinkSource } from '../domain/debtPayments.js';
+import type { RecurringCadence } from '../domain/recurring.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
 import { canModify, canRead, type Scope, type Viewer, visibleConnections, visibleTransactions } from '../domain/ownership.js';
 import { debtPaymentMatches } from './categorizationService.js';
@@ -93,6 +94,12 @@ export interface TransactionView {
   linkedDebtName: string | null;
   /** "user" (linked or unlinked by hand), "rule" (a saved payment rule linked it during sync) or null. */
   debtLinkSource: DebtLinkSource | null;
+  /**
+   * The recurring bill this payment paid, and how often it repeats. Both are null when it isn't one, or
+   * when the viewer may not read that bill (another member's private bill).
+   */
+  recurringSeriesId: string | null;
+  recurringCadence: RecurringCadence | null;
   pending: boolean;
   /** Shared on its own. */
   isShared: boolean;
@@ -316,6 +323,8 @@ export class RecordsService {
         linkedDebtAccountId: true,
         linkedDebt: { select: { name: true, userId: true, isShared: true, connection: { select: { userId: true, isShared: true } } } },
         debtLinkSource: true,
+        recurringSeriesId: true,
+        recurringSeries: { select: { userId: true, isShared: true, status: true, cadence: true } },
         pending: true,
         isShared: true,
         account: { select: { name: true, userId: true, isShared: true, connection: { select: { userId: true, isShared: true } } } },
@@ -326,7 +335,7 @@ export class RecordsService {
     const matches = await debtPaymentMatches(this.db, [...new Set(rows.map(ownerOf))]);
     const canSee = (target: { userId: string; isShared: boolean } | null) => (target ? canRead(viewer, target.userId, target.isShared) : false);
     return rows.map((row) => {
-      const { account, categoryTarget, splits, linkedDebt, ...t } = row;
+      const { account, categoryTarget, splits, linkedDebt, recurringSeries, ...t } = row;
       const ownerId = ownerOf(row);
       const accountShared = account ? account.isShared || account.connection.isShared : false;
       const showAccount = account ? canRead(viewer, ownerId, accountShared) : false;
@@ -334,6 +343,7 @@ export class RecordsService {
       const showDebt = linkedDebt
         ? canRead(viewer, linkedDebt.userId ?? linkedDebt.connection.userId, linkedDebt.isShared || linkedDebt.connection.isShared)
         : false;
+      const showBill = recurringSeries ? canRead(viewer, recurringSeries.userId, recurringSeries.isShared && recurringSeries.status === 'active') : false;
       return {
         ...t,
         userId: ownerId,
@@ -350,6 +360,8 @@ export class RecordsService {
         linkedDebtAccountId: showDebt ? t.linkedDebtAccountId : null,
         linkedDebtName: showDebt && linkedDebt ? linkedDebt.name : null,
         debtLinkSource: t.debtLinkSource as DebtLinkSource | null,
+        recurringSeriesId: showBill ? t.recurringSeriesId : null,
+        recurringCadence: showBill && recurringSeries ? (recurringSeries.cadence as RecurringCadence) : null,
         accountShared,
         isManual: t.accountId === null,
       };

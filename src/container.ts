@@ -10,6 +10,7 @@ import { DebtService } from './services/debtService.js';
 import { PayoffService } from './services/payoffService.js';
 import { ProfileService } from './services/profileService.js';
 import { RecordsService } from './services/recordsService.js';
+import { RecurringService } from './services/recurringService.js';
 import { type SimulationEngine, SimulationService } from './services/simulationService.js';
 import { SpendingService } from './services/spendingService.js';
 import { SyncService, type Logger } from './services/syncService.js';
@@ -25,6 +26,7 @@ export interface AppServices {
   spending: SpendingService;
   categorization: CategorizationService;
   debtPayments: DebtPaymentService;
+  recurring: RecurringService;
   payoff: PayoffService;
   simulation: SimulationService;
   auth: AuthService;
@@ -56,6 +58,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     spending,
     categorization: new CategorizationService(db, records),
     debtPayments: new DebtPaymentService(db, records),
+    recurring: new RecurringService(db),
     payoff: new PayoffService(db, debts, spending),
     auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),

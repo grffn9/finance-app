@@ -2,10 +2,14 @@ import { vi } from 'vitest';
 import { buildPayoffPlan, isPayoffStrategyId } from '../../../src/domain/payoff';
 import { matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
 import { cycleStatus, paymentCents } from '../../../src/domain/debtPayments';
+import {
+  addCadence, billStanding, defaultToleranceCents, detectRecurring, payeeKey, payeeOf, pickSeries, RECURRING_CADENCES, type RecurringCadence,
+  scheduleFromOccurrences, seriesMatches,
+} from '../../../src/domain/recurring';
 import { debtPaydownCapacity, isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, periodBounds, spendingTotals, targetNameKey, targetPeriod } from '../../../src/domain/spending';
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { effectiveStateTaxBps, stateTaxRateBps } from '../../../src/simulation/taxTables';
-import type { CategorizationRule, CategoryTarget, Debt, DebtLinkRule, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, Scope, TargetCadence, Transaction } from '../types';
+import type { CategorizationRule, CategoryTarget, Debt, DebtLinkRule, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, RecurringBill, Scope, TargetCadence, Transaction } from '../types';
 import { connection, debt, debtsResponse } from './fixtures';
 
 export interface FakeRequest {
@@ -97,12 +101,15 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
   const rules: CategorizationRule[] = [];
   const debtLinkRules: DebtLinkRule[] = [];
   const payoffPlans = new Map<string, FakePayoffSettings>();
+  const bills: FakeBill[] = [];
+  const spending = spendingRoutes(session, profileFor, targets, transactions, () => table);
+  const recurring = recurringRoutes(session, accounts, transactions, bills, spending);
   const table: Routes = {
     ...defaultRoutes(), ...authRoutes(session, accounts), ...profileRoutes(session, profileFor),
-    ...spendingRoutes(session, profileFor, targets, transactions, () => table),
+    ...spending,
     ...categorizationRoutes(session, targets, transactions, rules),
     ...debtLinkRoutes(session, transactions, debtLinkRules, () => table),
-    ...payoffRoutes(session, profileFor, targets, payoffPlans, () => table), ...routes,
+    ...payoffRoutes(session, profileFor, targets, payoffPlans, () => table), ...recurring.routes, ...routes,
   };
   const requests: FakeRequest[] = [];
 
@@ -123,7 +130,7 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     if (path.startsWith('/api/') && !open && !session.user) return json(401, { error: 'Unauthorized' });
 
     const exact = table[`${method} ${path}`];
-    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions|categorization-rules|debt-link-rules)\/[^/]+/) : null;
+    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions|categorization-rules|debt-link-rules|recurring)\/[^/]+/) : null;
     const route = exact ?? (param ? table[`${method} /api/${param[1]}/:${param[1] === 'profile/accounts' ? 'accountId' : 'id'}${path.slice(param[0].length)}`] : undefined);
     if (route === undefined) return json(404, { error: `No fake route for ${method} ${path}` });
     const out = typeof route === 'function' ? await (route as Handler)(req) : route;
@@ -147,6 +154,10 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     debtLinkRules,
     /** Each member's stored Debt Payoff strategy and extra override. */
     payoffPlans,
+    /** Every member's recurring bills and dismissed suggestions (the routes show only what the signed-in member may see). */
+    bills,
+    /** What a bank sync does to bills: links each posted payment that matches its owner's bill and moves that bill's due date. */
+    syncBills: recurring.sync,
     /** Requests other than the initial page loads (GETs). */
     mutations: () => requests.filter((r) => r.method !== 'GET'),
   };
@@ -334,7 +345,7 @@ function spendingRoutes(
         // Like the server: the target's name is never copied onto the purchase.
         category: typeof b.category === 'string' && b.category.trim() ? b.category.trim() : null,
         categoryTargetId: targetId, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null, spendingExclusion: null,
-        linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
+        linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
       };
       transactions.push(created);
       return reply(201, created);
@@ -537,6 +548,175 @@ function debtLinkRoutes(session: { user: FakeAccount | null }, transactions: Tra
       return reply(204);
     },
   };
+}
+
+/** A recurring bill as the fake stores it: the server's view without the parts worked out on read. */
+export type FakeBill = Omit<RecurringBill, 'paymentStatus' | 'daysUntilDue' | 'occurrences' | 'ownerDisplayName'> & { payeeKey: string };
+
+/** A stored bill (Alex's, monthly, active, private unless overridden). */
+export function fakeBill(b: Partial<FakeBill> & Pick<FakeBill, 'id' | 'payee' | 'expectedAmountCents'>): FakeBill {
+  return {
+    userId: ALEX.id, cadence: 'monthly', amountToleranceCents: defaultToleranceCents(b.expectedAmountCents), status: 'active', source: 'user',
+    lastPaidDate: null, lastPaidCents: null, nextDueDate: '2027-01-01', isShared: false, createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-01T00:00:00.000Z', payeeKey: payeeKey(b.payee), ...b,
+  };
+}
+
+/**
+ * Recurring bills and the detector's suggestions, with the server's own rules (src/domain/recurring.ts):
+ * bills are private to their owner until shared, only the owner changes one, suggestions come from the
+ * signed-in member's own posted payments, and a dismissed payee is never suggested again.
+ */
+function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAccount[], transactions: Transaction[], bills: FakeBill[], spending: Routes) {
+  let seq = 1;
+  const NOW = '2026-12-17T12:00:00.000Z';
+  const me = () => session.user!;
+  const query = (req: FakeRequest) => new URLSearchParams(req.url.split('?')[1] ?? '');
+  const idOf = (req: FakeRequest) => req.path.split('/')[3]!;
+  const asOfOf = (req: FakeRequest) => query(req).get('asOf') ?? (typeof req.body?.asOf === 'string' ? req.body.asOf : localIsoDay());
+  const activeOf = (userId: string) => bills.filter((b) => b.userId === userId && b.status === 'active');
+  const view = (b: FakeBill, asOf: string): RecurringBill => {
+    const { payeeKey: _key, ...rest } = b;
+    const standing = b.status === 'active' && b.nextDueDate !== null ? billStanding({ cadence: b.cadence, lastPaidDate: b.lastPaidDate, nextDueDate: b.nextDueDate }, asOf) : null;
+    return {
+      ...rest, ownerDisplayName: accounts.find((a) => a.id === b.userId)?.displayName ?? '', paymentStatus: standing?.status ?? null,
+      daysUntilDue: standing?.daysUntilDue ?? null, occurrences: transactions.filter((t) => t.recurringSeriesId === b.id).length,
+    };
+  };
+  /** Like refreshSeries: last paid and next due from the latest posted payment linked to the bill. */
+  const refresh = (b: FakeBill) => {
+    const occurrences = transactions.filter((t) => t.recurringSeriesId === b.id && !t.pending);
+    const latest = occurrences.reduce<Transaction | null>((best, t) => (best === null || t.date > best.date ? t : best), null);
+    if ((latest?.date ?? null) === b.lastPaidDate && (latest?.amountCents ?? null) === b.lastPaidCents) return;
+    Object.assign(b, scheduleFromOccurrences(b.cadence, latest ? [latest] : [], b.nextDueDate));
+  };
+  const link = (t: Transaction, b: FakeBill) => Object.assign(t, { recurringSeriesId: b.id, recurringCadence: b.cadence });
+  /** Like linkOccurrences: the owner's unlinked posted payments whose best match is `b` (or `also`, when it matches). */
+  const linkMatching = (b: FakeBill, also: string[] = []) => {
+    for (const t of transactions) {
+      if (t.userId !== b.userId || t.recurringSeriesId !== null || t.pending || t.amountCents <= 0) continue;
+      const best = also.includes(t.id) ? (seriesMatches(b, t) ? b : null) : pickSeries(activeOf(b.userId), t);
+      if (best?.id === b.id) link(t, b);
+    }
+    refresh(b);
+  };
+  const owned = (req: FakeRequest, then: (b: FakeBill) => unknown) => {
+    const b = bills.find((x) => x.id === idOf(req));
+    if (!b || (b.userId !== me().id && !(b.isShared && b.status === 'active'))) return reply(404, { error: 'Bill not found' });
+    return b.userId === me().id ? then(b) : reply(403, { error: 'Only its owner can change this bill' });
+  };
+  const suggestionsFor = (userId: string, asOf: string) =>
+    detectRecurring(
+      transactions.filter((t) => t.userId === userId && spendingExclusion(t) === null),
+      asOf,
+      bills.filter((b) => b.userId === userId),
+    );
+  const fromSuggestion = (req: FakeRequest, status: 'active' | 'dismissed') => {
+    const s = suggestionsFor(me().id, asOfOf(req)).find((x) => x.key === req.body?.key);
+    if (!s) return reply(404, { error: 'That suggestion is no longer offered; reload to see the current ones' });
+    const b: FakeBill = {
+      id: `bill_${seq++}`, userId: me().id, payee: s.payee, payeeKey: s.payeeKey, cadence: s.cadence, expectedAmountCents: s.expectedAmountCents,
+      amountToleranceCents: s.amountToleranceCents, status, source: 'detected', lastPaidDate: null, lastPaidCents: null,
+      nextDueDate: status === 'active' ? s.nextDueDate : null, isShared: req.body?.isShared === true, createdAt: NOW, updatedAt: NOW,
+    };
+    bills.push(b);
+    if (status === 'active') linkMatching(b, s.transactionIds);
+    return reply(201, view(b, asOfOf(req)));
+  };
+
+  const routes: Routes = {
+    'GET /api/recurring': (req: FakeRequest) => {
+      const q = query(req);
+      const personal = q.get('scope') === 'personal';
+      return bills
+        .filter((b) => (b.userId === me().id ? b.status === 'active' || q.get('includeDismissed') === 'true' : !personal && b.isShared && b.status === 'active'))
+        .sort((a, b) => Number(a.status !== 'active') - Number(b.status !== 'active') || (a.nextDueDate ?? '').localeCompare(b.nextDueDate ?? '') || a.payee.localeCompare(b.payee))
+        .map((b) => view(b, asOfOf(req)));
+    },
+    'POST /api/recurring': (req: FakeRequest) => {
+      const body = req.body ?? {};
+      const cadence = body.cadence as RecurringCadence;
+      if (!(RECURRING_CADENCES as readonly string[]).includes(cadence)) return reply(400, { error: 'Choose weekly, monthly or annual' });
+      const tx = typeof body.transactionId === 'string' ? transactions.find((t) => t.id === body.transactionId && t.userId === me().id) : undefined;
+      if (body.transactionId !== undefined && !tx) return reply(404, { error: 'Transaction not found' });
+      if (tx && tx.amountCents <= 0) return reply(400, { error: 'Only payments (money out) can be marked recurring' });
+      if (tx?.recurringSeriesId) return reply(409, { error: 'This payment is already part of a recurring bill' });
+      const payee = typeof body.payee === 'string' ? body.payee.trim() : tx ? payeeOf(tx) : '';
+      const expectedAmountCents = typeof body.expectedAmountCents === 'number' ? body.expectedAmountCents : tx?.amountCents;
+      if (!payee || expectedAmountCents === undefined) return reply(400, { error: 'Send a transactionId, or a payee and expectedAmountCents' });
+      const b: FakeBill = {
+        id: `bill_${seq++}`, userId: me().id, payee, payeeKey: payeeKey(payee), cadence, expectedAmountCents,
+        amountToleranceCents: typeof body.amountToleranceCents === 'number' ? body.amountToleranceCents : defaultToleranceCents(expectedAmountCents),
+        status: 'active', source: 'user', lastPaidDate: null, lastPaidCents: null, nextDueDate: typeof body.nextDueDate === 'string' ? body.nextDueDate : localIsoDay(),
+        isShared: body.isShared === true, createdAt: NOW, updatedAt: NOW,
+      };
+      if (tx && !seriesMatches(b, tx)) return reply(400, { error: `The payee and amount must match this payment` });
+      if (activeOf(me().id).some((x) => x.payeeKey === b.payeeKey && Math.abs(x.expectedAmountCents - expectedAmountCents) <= Math.max(x.amountToleranceCents, b.amountToleranceCents))) {
+        return reply(409, { error: `You already track a bill for "${payee}" at about that amount` });
+      }
+      for (let i = bills.length - 1; i >= 0; i--) if (bills[i]!.userId === me().id && bills[i]!.payeeKey === b.payeeKey && bills[i]!.status === 'dismissed') bills.splice(i, 1);
+      bills.push(b);
+      linkMatching(b, tx ? [tx.id] : []);
+      if (typeof body.nextDueDate === 'string') b.nextDueDate = body.nextDueDate;
+      return reply(201, view(b, localIsoDay()));
+    },
+    'PATCH /api/recurring/:id': (req: FakeRequest) =>
+      owned(req, (b) => {
+        const body = req.body ?? {};
+        if (typeof body.cadence === 'string' && body.cadence !== b.cadence && b.lastPaidDate && body.nextDueDate === undefined) {
+          b.nextDueDate = addCadence(b.lastPaidDate, body.cadence as RecurringCadence);
+        }
+        for (const k of ['cadence', 'expectedAmountCents', 'amountToleranceCents', 'nextDueDate'] as const) if (body[k] !== undefined) Object.assign(b, { [k]: body[k] });
+        if (typeof body.payee === 'string') Object.assign(b, { payee: body.payee.trim(), payeeKey: payeeKey(body.payee) });
+        linkMatching(b);
+        return view(b, localIsoDay());
+      }),
+    'PATCH /api/recurring/:id/sharing': (req: FakeRequest) =>
+      owned(req, (b) => {
+        b.isShared = req.body?.isShared === true;
+        return { id: b.id, kind: 'recurringSeries', userId: b.userId, isShared: b.isShared };
+      }),
+    'DELETE /api/recurring/:id': (req: FakeRequest) =>
+      owned(req, (b) => {
+        bills.splice(bills.indexOf(b), 1);
+        for (const t of transactions) if (t.recurringSeriesId === b.id) Object.assign(t, { recurringSeriesId: null, recurringCadence: null });
+        return reply(204);
+      }),
+    'GET /api/recurring/suggestions': (req: FakeRequest) => suggestionsFor(me().id, asOfOf(req)),
+    'POST /api/recurring/suggestions/confirm': (req: FakeRequest) => fromSuggestion(req, 'active'),
+    'POST /api/recurring/suggestions/dismiss': (req: FakeRequest) => fromSuggestion(req, 'dismissed'),
+    // A purchase logged by hand pays a bill like a synced one; deleting it puts the bill back.
+    'POST /api/transactions': async (req: FakeRequest) => {
+      const out = await (spending['POST /api/transactions'] as Handler)(req);
+      const created = isReply(out) && out.status === 201 ? transactions.find((t) => t.id === (out.body as Transaction).id) : undefined;
+      const b = created ? pickSeries(activeOf(created.userId), created) : null;
+      if (!created || !b) return out;
+      link(created, b);
+      refresh(b);
+      return reply(201, { ...created });
+    },
+    'DELETE /api/transactions/:id': async (req: FakeRequest) => {
+      const b = bills.find((x) => x.id === transactions.find((t) => t.id === idOf(req))?.recurringSeriesId);
+      const out = await (spending['DELETE /api/transactions/:id'] as Handler)(req);
+      if (b) refresh(b);
+      return out;
+    },
+  };
+
+  /** Returns how many payments paid a bill. */
+  const sync = () => {
+    let paid = 0;
+    for (const t of transactions) {
+      if (t.recurringSeriesId !== null || t.pending) continue;
+      const b = pickSeries(activeOf(t.userId), t);
+      if (!b) continue;
+      link(t, b);
+      refresh(b);
+      paid++;
+    }
+    return paid;
+  };
+  return { routes, sync };
 }
 
 /** Runs a route from the table, as the app would get it. */

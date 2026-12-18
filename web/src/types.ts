@@ -151,7 +151,7 @@ export interface ManualDebtInput extends DebtTermsInput {
 /** What a sharing switch saved. */
 export interface SharingResult {
   id: string;
-  kind: 'connection' | 'account' | 'transaction' | 'categoryTarget';
+  kind: 'connection' | 'account' | 'transaction' | 'categoryTarget' | 'recurringSeries';
   userId: string;
   isShared: boolean;
 }
@@ -226,6 +226,12 @@ export type { TargetCadence } from '../../src/domain/spending';
 export type { TransactionSplitView as TransactionSplit, TransactionView as Transaction } from '../../src/services/recordsService';
 export type { CategorySource, RuleField, SpendingExclusion } from '../../src/domain/categorization';
 export type { DebtLinkSource } from '../../src/domain/debtPayments';
+export type { BillStatus, RecurringCadence, RecurringSource, RecurringStatus, RecurringSuggestion } from '../../src/domain/recurring';
+export type {
+  RecurringBillView as RecurringBill,
+  SeriesCreateInput as RecurringBillInput,
+  SeriesUpdateInput as RecurringBillChanges,
+} from '../../src/services/recurringService';
 export type {
   DebtLinkRuleView as DebtLinkRule,
   DebtLinkRuleCreateInput as DebtLinkRuleInput,

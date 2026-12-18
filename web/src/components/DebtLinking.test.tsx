@@ -24,7 +24,7 @@ function bankTxn(id: string, description: string, amountCents: number, over: Par
   return {
     id, userId: ALEX.id, accountId: 'acc_checking', accountName: 'Everyday Checking', amountCents, currency: 'USD', date: '2026-12-16', description,
     merchantName: null, category: 'LOAN_PAYMENTS', categoryTargetId: null, categoryTargetName: null, splits: [], categorySource: null,
-    spendingExclusion: 'debtPayment', linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, pending: false, isShared: false,
+    spendingExclusion: 'debtPayment', linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null, pending: false, isShared: false,
     accountShared: false, isManual: false, ...over,
   };
 }

@@ -1,6 +1,6 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, RecurringBill, RecurringBillChanges, RecurringBillInput, RecurringSuggestion, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
 } from './types';
 
 export class ApiError extends Error {
@@ -159,6 +159,25 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     updateDebtLinkRule: (ruleId: string, changes: DebtLinkRuleChanges) =>
       request<DebtLinkRule>('PATCH', `/api/debt-link-rules/${enc(ruleId)}`, changes),
     deleteDebtLinkRule: (ruleId: string) => request<null>('DELETE', `/api/debt-link-rules/${enc(ruleId)}`),
+    /**
+     * Tracked recurring bills, soonest due first, with their paid / upcoming / due / overdue status on
+     * `asOf` (the local day): the signed-in member's own, plus (household) what others shared.
+     * `includeDismissed` adds their own dismissed suggestions.
+     */
+    getRecurringBills: (scope: Scope, asOf: string, includeDismissed = false) =>
+      request<RecurringBill[]>('GET', `/api/recurring?${new URLSearchParams({ scope, asOf, ...(includeDismissed ? { includeDismissed: 'true' } : {}) })}`),
+    /** Marks a payee, or one of the member's own payments (`transactionId`), recurring. */
+    createRecurringBill: (bill: RecurringBillInput) => request<RecurringBill>('POST', '/api/recurring', bill),
+    updateRecurringBill: (seriesId: string, changes: RecurringBillChanges) => request<RecurringBill>('PATCH', `/api/recurring/${enc(seriesId)}`, changes),
+    setRecurringBillSharing: (seriesId: string, isShared: boolean) =>
+      request<SharingResult>('PATCH', `/api/recurring/${enc(seriesId)}/sharing`, { isShared }),
+    /** Stops tracking a bill (its payments stay), or deletes a dismissal so the payee can be suggested again. */
+    deleteRecurringBill: (seriesId: string) => request<null>('DELETE', `/api/recurring/${enc(seriesId)}`),
+    /** Probable bills the server's deterministic rules found in the member's own payments. */
+    getRecurringSuggestions: (asOf: string) => request<RecurringSuggestion[]>('GET', `/api/recurring/suggestions?asOf=${enc(asOf)}`),
+    confirmRecurringSuggestion: (key: string, asOf: string) => request<RecurringBill>('POST', '/api/recurring/suggestions/confirm', { key, asOf }),
+    /** That payee is never suggested again (until the dismissal is deleted). */
+    dismissRecurringSuggestion: (key: string, asOf: string) => request<RecurringBill>('POST', '/api/recurring/suggestions/dismiss', { key, asOf }),
   };
 }
 

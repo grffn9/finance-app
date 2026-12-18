@@ -7,9 +7,11 @@ import { publicUserSelect } from '../../services/authService.js';
 import { categorizationSchema, ruleCreateSchema, ruleUpdateSchema } from '../../services/categorizationService.js';
 import { HttpError } from '../../services/connectionService.js';
 import { debtLinkRuleCreateSchema, debtLinkRuleUpdateSchema, debtLinkSchema } from '../../services/debtPaymentService.js';
+import { seriesCreateSchema, seriesUpdateSchema, suggestionActionSchema } from '../../services/recurringService.js';
 import { manualAssetCreateSchema, manualAssetUpdateSchema, profileUpdateSchema } from '../../services/profileService.js';
 import { isoCalendarDay, manualTransactionCreateSchema, targetCreateSchema, targetUpdateSchema } from '../../services/spendingService.js';
 import { API_KEY_VIEWER, userViewer, type Viewer } from '../../domain/ownership.js';
+import { localIsoDay } from '../../domain/spending.js';
 
 const id = z.string().min(1).max(64);
 /** Members act as themselves, so `userId` may be left out; APP_API_KEY callers name the user they act for. */
@@ -258,8 +260,11 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
 
   app.post('/api/transactions', async (req, reply) => {
     const { userId, ...body } = userBody.merge(manualTransactionCreateSchema).parse(req.body ?? {});
-    const created = await s.spending.createManualTransaction(actingUserId(req, userId), body);
-    return reply.status(201).send(created);
+    const ownerId = actingUserId(req, userId);
+    const created = await s.spending.createManualTransaction(ownerId, body);
+    // A purchase logged by hand pays a recurring bill like a synced one does.
+    const bill = await s.recurring.matchPayment(ownerId, created.id);
+    return reply.status(201).send(bill ? { ...created, recurringSeriesId: bill.id, recurringCadence: bill.cadence } : created);
   });
 
   /**
@@ -433,6 +438,66 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
   app.delete('/api/debt-link-rules/:ruleId', async (req, reply) => {
     const { userId } = userBody.parse(req.query);
     await s.debtPayments.deleteRule(viewerOf(req), debtRuleIdOf(req), userId);
+    return reply.status(204).send();
+  });
+
+  // ─── Recurring bills (private to their owner until shared) ──────────────────
+
+  const seriesIdOf = (req: FastifyRequest) => z.object({ seriesId: id }).parse(req.params).seriesId;
+  const flag = z.enum(['true', 'false']).transform((v) => v === 'true').optional();
+
+  /**
+   * Tracked bills the signed-in member may see, soonest due first, each with its paid / upcoming / due /
+   * overdue status as of `asOf` (their local day): their own, plus (household scope) what others shared.
+   * `includeDismissed=true` adds their own dismissed suggestions. APP_API_KEY may narrow to one user.
+   */
+  app.get('/api/recurring', async (req) => {
+    const q = z.object({ scope, asOf: date.optional(), includeDismissed: flag, userId: id.optional() }).parse(req.query);
+    return s.recurring.list(viewerOf(req), { scope: q.scope, asOf: q.asOf, includeDismissed: q.includeDismissed, ownerId: q.userId });
+  });
+
+  /**
+   * Marks a payee recurring ({ payee, cadence, expectedAmountCents, amountToleranceCents?, nextDueDate? })
+   * or one of the member's payments ({ transactionId, cadence, ... }); matching payments are linked to it.
+   */
+  app.post('/api/recurring', async (req, reply) => {
+    const { userId, ...body } = userBody.and(seriesCreateSchema).parse(req.body ?? {});
+    return reply.status(201).send(await s.recurring.create(actingUserId(req, userId), body));
+  });
+
+  /** The member's probable bills, found by deterministic rules over their own payments (never anyone else's). */
+  app.get('/api/recurring/suggestions', async (req) => {
+    const q = z.object({ asOf: date.optional(), userId: id.optional() }).parse(req.query);
+    return s.recurring.suggestions(actingUserId(req, q.userId), q.asOf ?? localIsoDay());
+  });
+
+  /** Confirms a suggestion ({ key, isShared? }): it becomes a tracked bill with the payments it was found in. */
+  app.post('/api/recurring/suggestions/confirm', async (req, reply) => {
+    const { userId, ...body } = userBody.merge(suggestionActionSchema).parse(req.body ?? {});
+    return reply.status(201).send(await s.recurring.confirm(actingUserId(req, userId), body));
+  });
+
+  /** Dismisses a suggestion ({ key }): that payee is never suggested again. */
+  app.post('/api/recurring/suggestions/dismiss', async (req, reply) => {
+    const { userId, ...body } = userBody.merge(suggestionActionSchema).parse(req.body ?? {});
+    return reply.status(201).send(await s.recurring.dismiss(actingUserId(req, userId), body));
+  });
+
+  app.patch('/api/recurring/:seriesId', async (req) => {
+    const { userId, ...changes } = userBody.merge(seriesUpdateSchema).parse(req.body ?? {});
+    return s.recurring.update(viewerOf(req), seriesIdOf(req), changes, userId);
+  });
+
+  /** Shares (or stops sharing) one bill with the household. Owners only. */
+  app.patch('/api/recurring/:seriesId/sharing', async (req) => {
+    const { userId, isShared } = sharingBody.parse(req.body ?? {});
+    return s.recurring.setSharing(viewerOf(req), seriesIdOf(req), isShared, userId);
+  });
+
+  /** Stops tracking a bill (its payments stay), or deletes a dismissal so the payee can be suggested again. */
+  app.delete('/api/recurring/:seriesId', async (req, reply) => {
+    const { userId } = userBody.parse(req.query);
+    await s.recurring.remove(viewerOf(req), seriesIdOf(req), userId);
     return reply.status(204).send();
   });
 

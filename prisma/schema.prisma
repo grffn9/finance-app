@@ -44,6 +44,7 @@ model User {
   payoffPlan          PayoffPlan?
   categorizationRules CategorizationRule[]
   debtLinkRules       DebtLinkRule[]
+  recurringSeries     RecurringSeries[]
 }
 
 /// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database
@@ -197,6 +198,10 @@ model Transaction {
   /// Cents this link took off a manual debt's balance (never more than it owed); 0 for a bank's debt.
   debtLinkAppliedCents Int?
   debtLinkedAt         DateTime?
+  /// The bill or subscription this payment is an occurrence of (one of the owner's active RecurringSeries),
+  /// linked when the series was created or confirmed, or by sync / logging a purchase when it matches.
+  recurringSeriesId    String?
+  recurringSeries      RecurringSeries?    @relation(fields: [recurringSeriesId], references: [id], onDelete: SetNull)
   pending              Boolean             @default(false)
   /// Shared with the household on its own, even when its account is private.
   isShared             Boolean             @default(false)
@@ -208,6 +213,7 @@ model Transaction {
   @@index([userId, date])
   @@index([categoryTargetId, date])
   @@index([linkedDebtAccountId, date])
+  @@index([recurringSeriesId, date])
 }
 
 /// One line of a purchase split across categories: `amountCents` of the transaction counts toward
@@ -279,6 +285,51 @@ model DebtLinkRule {
   @@unique([userId, field, patternKey])
   @@index([userId])
   @@index([debtAccountId])
+}
+
+/// A bill or subscription a member tracks: payments to `payee` that repeat every week, month or year for
+/// about `expectedAmountCents` (within `amountToleranceCents` either way). Made by marking a transaction or
+/// a payee recurring ("user"), or by confirming a probable bill the deterministic detector found
+/// ("detected", src/domain/recurring.ts: same merchant, amounts within a tolerance, regular gaps; no AI).
+///
+/// A dismissed suggestion is kept as a row with status "dismissed" (and no due date), so the detector never
+/// offers that payee again; deleting the row brings it back.
+///
+/// Paid/upcoming: a payment is an occurrence when its merchant name or description contains `payeeKey` and
+/// its amount is within the tolerance. Occurrences are linked through Transaction.recurringSeriesId (by
+/// sync, inside the same DB transaction as the cursor). `lastPaidDate` is the latest occurrence and
+/// `nextDueDate` one cadence after it; whether the bill is paid, due or overdue is worked out on read from
+/// these and today's date. Owned by and private to its user until `isShared`.
+model RecurringSeries {
+  id                   String        @id @default(cuid())
+  userId               String
+  user                 User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Who is paid, as shown ("SPOTIFY USA", "Water utility").
+  payee                String
+  /// `payee` lower-cased with whitespace collapsed: the text occurrences must contain.
+  payeeKey             String
+  /// weekly | monthly | annual
+  cadence              String
+  /// The usual payment in integer cents (> 0).
+  expectedAmountCents  Int
+  /// How far (in cents, either way) a payment may be from `expectedAmountCents` and still be an occurrence.
+  amountToleranceCents Int           @default(0)
+  /// active | dismissed
+  status               String        @default("active")
+  /// user (marked by hand) | detected (a confirmed or dismissed suggestion)
+  source               String        @default("user")
+  /// Latest occurrence (YYYY-MM-DD) and its amount; null until one is linked.
+  lastPaidDate         String?
+  lastPaidCents        Int?
+  /// When the next payment is due (YYYY-MM-DD); null for a dismissed suggestion.
+  nextDueDate          String?
+  /// Shared with the household: other members see the bill (never its payments unless those are shared).
+  isShared             Boolean       @default(false)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  transactions         Transaction[]
+
+  @@index([userId, status])
 }
 
 /// Debt terms as reported by the provider (Plaid Liabilities). Overwritten on every sync.

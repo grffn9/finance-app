@@ -41,7 +41,7 @@ export function purchase(id: string, date: string, amountCents: number, t: Categ
   return {
     id, userId: ALEX.id, accountId: null, accountName: null, amountCents, currency: 'USD', date, description: id, merchantName: null, category: null,
     categoryTargetId: t.id, categoryTargetName: t.name, splits: [], categorySource: 'user', spendingExclusion: null,
-    linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, pending: false, isShared: false, accountShared: false, isManual: true,
+    linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null, pending: false, isShared: false, accountShared: false, isManual: true,
   };
 }
 

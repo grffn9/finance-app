@@ -1,0 +1,369 @@
+import { PrismaClient } from '@prisma/client';
+import type { FastifyInstance } from 'fastify';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadEnv } from '../src/config/env.js';
+import { createServices } from '../src/container.js';
+import {
+  addCadence,
+  billStanding,
+  type DetectableTransaction,
+  detectRecurring,
+  payeeKey,
+  pickSeries,
+  scheduleFromOccurrences,
+  seriesMatches,
+} from '../src/domain/recurring.js';
+import type { NormalizedAccount, NormalizedTransaction } from '../src/domain/types.js';
+import { buildApp } from '../src/http/app.js';
+import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
+import type { Providers } from '../src/providers/registry.js';
+import type { DataProvider } from '../src/providers/types.js';
+
+const db = new PrismaClient();
+const apiKey = 'k'.repeat(32);
+const encryptionKey = Buffer.alloc(32, 1).toString('base64');
+const env = loadEnv({ NODE_ENV: 'test', DATABASE_URL: process.env.DATABASE_URL, APP_API_KEY: apiKey, TOKEN_ENCRYPTION_KEY: encryptionKey });
+const silent = { info() {}, warn() {}, error() {} };
+const TODAY = '2026-12-17';
+
+/** One card account whose transactions a test adds between syncs (the cursor is an index). */
+class FakeBank implements DataProvider {
+  readonly name = 'plaid' as const;
+  txns: NormalizedTransaction[] = [];
+  removed: string[] = [];
+  async fetchAccounts(): Promise<NormalizedAccount[]> {
+    return [{
+      externalId: 'card', name: 'Everyday Card', officialName: null, mask: '0001', type: 'credit', subtype: 'credit card', currency: 'USD',
+      isClosed: false, currentBalanceCents: 30_000, availableBalanceCents: null, creditLimitCents: 500_000, apyBps: null, supportsTransactions: true,
+    }];
+  }
+  async syncTransactions(_c: unknown, cursor: string | null) {
+    const from = Number(cursor ?? 0);
+    const removedExternalIds = this.removed;
+    this.removed = [];
+    return { upserted: this.txns.slice(from), removedExternalIds, nextCursor: String(this.txns.length) };
+  }
+  async fetchDebtProfiles() {
+    return [];
+  }
+  async revoke() {}
+}
+
+let app: FastifyInstance;
+let services: ReturnType<typeof createServices>;
+let bank: FakeBank;
+let alex: { id: string; cookie: string };
+let blair: { id: string; cookie: string };
+
+type Who = { cookie: string } | 'apiKey';
+const call = (who: Who, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
+  app.inject({ method, url, headers: who === 'apiKey' ? { authorization: `Bearer ${apiKey}` } : { cookie: who.cookie }, ...(payload === undefined ? {} : { payload: payload as object }) });
+
+async function member(username: string, displayName: string) {
+  const user = await services.auth.createMember({ username, password: `${username}-Pass-123!`, displayName });
+  const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password: `${username}-Pass-123!` } });
+  expect(res.statusCode).toBe(200);
+  return { id: user.id, cookie: String(res.headers['set-cookie']).split(';')[0]! };
+}
+
+async function purchase(who: Who, description: string, amountCents: number, extra: object = {}) {
+  const res = await call(who, 'POST', '/api/transactions', { description, amountCents, ...extra });
+  expect(res.statusCode).toBe(201);
+  return res.json() as { id: string; recurringSeriesId: string | null; recurringCadence: string | null };
+}
+
+/** Links the fake bank to `userId` and returns the connection id. */
+async function linkBank(userId: string) {
+  const externalId = `item_${userId}`;
+  const conn = await db.connection.create({
+    data: {
+      userId, provider: 'plaid', externalId, institutionName: 'Acceptance Credit Union',
+      accessTokenCiphertext: new TokenCipher(encryptionKey).encrypt('tok', connectionAad('plaid', externalId)),
+    },
+  });
+  return conn.id;
+}
+
+const card = (externalId: string, description: string, amountCents: number, date: string, over: Partial<NormalizedTransaction> = {}): NormalizedTransaction => ({
+  externalId, accountExternalId: 'card', amountCents, currency: 'USD', date, description, merchantName: null,
+  category: 'ENTERTAINMENT', categoryDetailed: null, pending: false, ...over,
+});
+
+/** The acceptance scenario's history: a monthly subscription a few cents apart, a gym, and a one-off. */
+function seedHistory() {
+  bank.txns.push(
+    card('sp1', 'SPOTIFY USA', 1_199, '2026-09-17'),
+    card('sp2', 'SPOTIFY USA', 1_199, '2026-10-17'),
+    card('sp3', 'SPOTIFY USA', 1_209, '2026-11-17'),
+    card('gym1', 'IRONWORKS GYM', 4_500, '2026-09-24', { category: 'PERSONAL_CARE' }),
+    card('gym2', 'IRONWORKS GYM', 4_500, '2026-10-22', { category: 'PERSONAL_CARE' }),
+    card('gym3', 'IRONWORKS GYM', 4_500, '2026-11-19', { category: 'PERSONAL_CARE' }),
+    card('garden', 'GARDEN CENTER', 8_999, '2026-11-27', { category: 'HOME_IMPROVEMENT' }),
+  );
+}
+
+type Suggestion = { key: string; payee: string; cadence: string; expectedAmountCents: number; amountToleranceCents: number; occurrences: number; nextDueDate: string };
+type Bill = Record<string, unknown> & { id: string; payee: string; paymentStatus: string | null; nextDueDate: string | null; lastPaidDate: string | null };
+
+const suggestionsOf = async (who: Who, query = '') => {
+  const res = await call(who, 'GET', `/api/recurring/suggestions${query}`);
+  expect(res.statusCode).toBe(200);
+  return res.json() as Suggestion[];
+};
+const billsOf = async (who: Who, query = '') => {
+  const res = await call(who, 'GET', `/api/recurring${query}`);
+  expect(res.statusCode).toBe(200);
+  return res.json() as Bill[];
+};
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 17, 12, 0, 0)); // Thu Dec 17, 2026
+  await db.user.deleteMany();
+  bank = new FakeBank();
+  const providers = { plaid: {}, get: () => bank } as unknown as Providers;
+  services = createServices(env, silent, { providers, db });
+  app = await buildApp(env, services, { webRoot: join(tmpdir(), 'finance-app-no-web') });
+  alex = await member('alex', 'Alex');
+  blair = await member('blair', 'Blair');
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await app.close();
+});
+
+afterAll(async () => {
+  await db.user.deleteMany();
+  await db.$disconnect();
+});
+
+describe('Recurring bills (pure)', () => {
+  it('moves dates by a week, a month (clamped to short months) or a year', () => {
+    expect(addCadence('2026-12-15', 'weekly')).toBe('2026-12-22');
+    expect(addCadence('2026-12-29', 'weekly')).toBe('2027-01-05');
+    expect(addCadence('2026-12-15', 'monthly')).toBe('2027-01-15');
+    expect(addCadence('2027-01-31', 'monthly')).toBe('2027-02-28');
+    expect(addCadence('2028-02-29', 'annual')).toBe('2029-02-28');
+    expect(addCadence('2027-01-15', 'monthly', -1)).toBe('2026-12-15');
+  });
+
+  it('is paid until the next due date, due for a few days after it, then overdue', () => {
+    const bill = { cadence: 'monthly' as const, lastPaidDate: '2026-12-15', nextDueDate: '2027-01-15' };
+    expect(billStanding(bill, TODAY)).toEqual({ status: 'paid', daysUntilDue: 29 });
+    expect(billStanding(bill, '2027-01-15')).toMatchObject({ status: 'due', daysUntilDue: 0 });
+    expect(billStanding(bill, '2027-01-18')).toMatchObject({ status: 'due', daysUntilDue: -3 });
+    expect(billStanding(bill, '2027-01-19')).toMatchObject({ status: 'overdue', daysUntilDue: -4 });
+    // Never paid, or the cycle ending at the due date started after the last payment: upcoming.
+    expect(billStanding({ ...bill, lastPaidDate: null }, TODAY).status).toBe('upcoming');
+    expect(billStanding({ ...bill, lastPaidDate: '2026-11-01' }, TODAY).status).toBe('upcoming');
+  });
+
+  it('takes the next due date from the latest occurrence', () => {
+    expect(scheduleFromOccurrences('monthly', [{ date: '2026-11-17', amountCents: 1_199 }, { date: '2026-12-17', amountCents: 1_209 }], null)).toEqual({
+      lastPaidDate: '2026-12-17', lastPaidCents: 1_209, nextDueDate: '2027-01-17',
+    });
+    expect(scheduleFromOccurrences('weekly', [], '2026-12-20')).toEqual({ lastPaidDate: null, lastPaidCents: null, nextDueDate: '2026-12-20' });
+  });
+
+  it('matches occurrences by payee text and amount tolerance, and picks the most specific bill', () => {
+    const base = { amountToleranceCents: 100, createdAt: new Date(0) };
+    const spotify = { ...base, id: 'a', payeeKey: 'spotify', expectedAmountCents: 1_199 };
+    const family = { ...base, id: 'b', payeeKey: 'spotify family', expectedAmountCents: 1_699 };
+    const tx = (description: string, amountCents: number) => ({ description, merchantName: null, amountCents });
+    expect(seriesMatches(spotify, tx('SPOTIFY  USA', 1_209))).toBe(true);
+    expect(seriesMatches(spotify, tx('SPOTIFY USA', 1_300))).toBe(false);
+    expect(seriesMatches(spotify, tx('SPOTIFY USA', -1_199))).toBe(false); // a refund
+    expect(seriesMatches(spotify, { description: 'POS 1234', merchantName: 'Spotify', amountCents: 1_199 })).toBe(true);
+    expect(pickSeries([spotify, family], tx('SPOTIFY FAMILY PLAN', 1_699))?.id).toBe('b');
+    expect(pickSeries([family, spotify], tx('SPOTIFY USA', 1_199))?.id).toBe('a');
+    expect(payeeKey('  Water   Utility ')).toBe('water utility');
+  });
+
+  it('suggests monthly, weekly and annual runs, and never one-offs, irregular, stale, incoming or transfer payments', () => {
+    let n = 0;
+    const t = (description: string, amountCents: number, date: string, over: Partial<DetectableTransaction> = {}): DetectableTransaction => ({
+      id: `t${++n}`, description, merchantName: null, amountCents, date, category: null, ...over,
+    });
+    const found = detectRecurring(
+      [
+        t('SPOTIFY USA', 1_199, '2026-09-17'), t('SPOTIFY USA', 1_199, '2026-10-17'), t('SPOTIFY USA', 1_209, '2026-11-17'),
+        t('IRONWORKS GYM #22', 4_500, '2026-09-24'), t('IRONWORKS GYM #23', 4_500, '2026-10-22'), t('IRONWORKS GYM #24', 4_500, '2026-11-19'),
+        t('GARDEN CENTER', 8_999, '2026-11-27'),
+        t('DOG WALKER', 2_000, '2026-11-26'), t('DOG WALKER', 2_000, '2026-12-03'), t('DOG WALKER', 2_000, '2026-12-10'),
+        t('AMAZON PRIME', 13_900, '2025-12-20'), t('AMAZON PRIME', 13_900, '2024-12-21'),
+        // Same store, but nothing regular about it.
+        t('CORNER MARKET', 4_210, '2026-10-02'), t('CORNER MARKET', 4_150, '2026-10-20'), t('CORNER MARKET', 4_300, '2026-12-01'),
+        // A gym that stopped months ago.
+        t('OLD GYM', 3_000, '2026-04-01'), t('OLD GYM', 3_000, '2026-05-01'), t('OLD GYM', 3_000, '2026-06-01'),
+        t('PAYROLL', -300_000, '2026-10-15'), t('PAYROLL', -300_000, '2026-11-15'), t('PAYROLL', -300_000, '2026-12-15'),
+        t('TO SAVINGS', 10_000, '2026-10-01', { category: 'TRANSFER_OUT' }), t('TO SAVINGS', 10_000, '2026-11-01', { category: 'TRANSFER_OUT' }), t('TO SAVINGS', 10_000, '2026-12-01', { category: 'TRANSFER_OUT' }),
+      ],
+      TODAY,
+    );
+    expect(found.map((s) => [s.payee, s.cadence, s.expectedAmountCents, s.occurrences, s.nextDueDate])).toEqual([
+      ['AMAZON PRIME', 'annual', 13_900, 2, '2026-12-20'],
+      ['DOG WALKER', 'weekly', 2_000, 3, '2026-12-17'],
+      ['IRONWORKS GYM', 'monthly', 4_500, 3, '2026-12-19'],
+      ['SPOTIFY USA', 'monthly', 1_209, 3, '2026-12-17'],
+    ]);
+    const spotify = found.find((s) => s.payee === 'SPOTIFY USA')!;
+    expect(spotify).toMatchObject({ key: 'monthly:1209:spotify usa', amountToleranceCents: 100, firstDate: '2026-09-17', lastDate: '2026-11-17' });
+  });
+
+  it('separates amounts at one payee, and leaves out what a bill covers or a dismissal names', () => {
+    let n = 0;
+    const t = (amountCents: number, date: string): DetectableTransaction => ({ id: `t${++n}`, description: 'APPLE.COM/BILL', merchantName: null, amountCents, date, category: null });
+    const history = [t(99, '2026-09-05'), t(99, '2026-10-05'), t(99, '2026-11-05'), t(999, '2026-09-12'), t(999, '2026-10-12'), t(999, '2026-11-12')];
+    expect(detectRecurring(history, TODAY).map((s) => s.expectedAmountCents)).toEqual([99, 999]);
+    const known = (status: 'active' | 'dismissed', expectedAmountCents: number) => ({ payeeKey: 'apple.com/bill', expectedAmountCents, amountToleranceCents: 100, status });
+    expect(detectRecurring(history, TODAY, [known('active', 999)]).map((s) => s.expectedAmountCents)).toEqual([99]);
+    // A dismissal covers the payee whatever the amount, so a price change doesn't bring it back.
+    expect(detectRecurring(history, TODAY, [known('dismissed', 5_000)])).toEqual([]);
+    // Payments already on a bill are never suggested again.
+    expect(detectRecurring(history.map((h) => ({ ...h, recurringSeriesId: 's1' })), TODAY)).toEqual([]);
+  });
+});
+
+describe('Marking transactions and payees recurring', () => {
+  it('marks a logged purchase monthly: listed with its next due date, paid, and private to its owner', async () => {
+    const water = await purchase(alex, 'Water utility', 3_850, { date: '2026-12-15' });
+    const res = await call(alex, 'POST', '/api/recurring', { transactionId: water.id, cadence: 'monthly' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({
+      userId: alex.id, payee: 'Water utility', cadence: 'monthly', expectedAmountCents: 3_850, amountToleranceCents: 193, status: 'active', source: 'user',
+      lastPaidDate: '2026-12-15', lastPaidCents: 3_850, nextDueDate: '2027-01-15', paymentStatus: 'paid', daysUntilDue: 29, occurrences: 1, isShared: false,
+    });
+    const seriesId = res.json().id as string;
+
+    const [tx] = (await call(alex, 'GET', '/api/transactions')).json() as Array<Record<string, unknown>>;
+    expect(tx).toMatchObject({ id: water.id, recurringSeriesId: seriesId, recurringCadence: 'monthly' });
+    // A second time is refused.
+    expect((await call(alex, 'POST', '/api/recurring', { transactionId: water.id, cadence: 'monthly' })).statusCode).toBe(409);
+
+    // Private: Blair sees nothing, can't change it, and can't mark Alex's purchase.
+    expect(await billsOf(blair)).toEqual([]);
+    expect((await call(blair, 'PATCH', `/api/recurring/${seriesId}`, { cadence: 'weekly' })).statusCode).toBe(404);
+    expect((await call(blair, 'DELETE', `/api/recurring/${seriesId}`)).statusCode).toBe(404);
+    expect((await call(blair, 'POST', '/api/recurring', { transactionId: water.id, cadence: 'monthly' })).statusCode).toBe(404);
+    expect((await call(blair, 'POST', '/api/recurring', { userId: alex.id, payee: 'Water', cadence: 'monthly', expectedAmountCents: 100 })).statusCode).toBe(403);
+
+    // Shared: Blair sees it in the household view (read only), never in her personal one.
+    expect((await call(blair, 'PATCH', `/api/recurring/${seriesId}/sharing`, { isShared: true })).statusCode).toBe(404);
+    expect((await call(alex, 'PATCH', `/api/recurring/${seriesId}/sharing`, { isShared: true })).json()).toMatchObject({ isShared: true });
+    expect(await billsOf(blair)).toMatchObject([{ id: seriesId, payee: 'Water utility', ownerDisplayName: 'Alex' }]);
+    expect(await billsOf(blair, '?scope=personal')).toEqual([]);
+    expect((await call(blair, 'PATCH', `/api/recurring/${seriesId}`, { cadence: 'weekly' })).statusCode).toBe(403);
+    // The shared bill doesn't share the private payment itself.
+    expect((await call(blair, 'GET', '/api/transactions')).json()).toEqual([]);
+  });
+
+  it('marks a payee recurring, linking past payments that match, and logging the next one pays it', async () => {
+    const old = await purchase(alex, 'City Water Dept', 3_900, { date: '2026-11-14' });
+    await purchase(alex, 'City Water Dept', 12_000, { date: '2026-11-20' }); // far from the usual amount
+    const res = await call(alex, 'POST', '/api/recurring', { payee: 'city water', cadence: 'monthly', expectedAmountCents: 3_850, amountToleranceCents: 200 });
+    expect(res.statusCode).toBe(201);
+    const bill = res.json() as Bill;
+    expect(bill).toMatchObject({ payee: 'city water', lastPaidDate: '2026-11-14', nextDueDate: '2026-12-14', paymentStatus: 'due', daysUntilDue: -3, occurrences: 1 });
+
+    const paid = await purchase(alex, 'CITY WATER DEPT AUTOPAY', 3_800, { date: '2026-12-17' });
+    expect(paid).toMatchObject({ recurringSeriesId: bill.id, recurringCadence: 'monthly' });
+    expect(await billsOf(alex)).toMatchObject([{ id: bill.id, lastPaidDate: '2026-12-17', lastPaidCents: 3_800, nextDueDate: '2027-01-17', paymentStatus: 'paid', occurrences: 2 }]);
+
+    // Deleting that payment puts the bill back where it was.
+    expect((await call(alex, 'DELETE', `/api/transactions/${paid.id}`)).statusCode).toBe(204);
+    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-11-14', nextDueDate: '2026-12-14', paymentStatus: 'due', occurrences: 1 }]);
+
+    // A new cadence moves the next due date from the last payment; stopping tracking keeps the payments.
+    expect((await call(alex, 'PATCH', `/api/recurring/${bill.id}`, { cadence: 'weekly' })).json()).toMatchObject({ cadence: 'weekly', nextDueDate: '2026-11-21' });
+    expect((await call(alex, 'DELETE', `/api/recurring/${bill.id}`)).statusCode).toBe(204);
+    expect(await billsOf(alex)).toEqual([]);
+    expect((await call(alex, 'GET', `/api/transactions/${old.id}`)).json()).toMatchObject({ recurringSeriesId: null });
+  });
+
+  it('refuses a payee and amount that don’t match the transaction, and income', async () => {
+    const water = await purchase(alex, 'Water utility', 3_850);
+    expect((await call(alex, 'POST', '/api/recurring', { transactionId: water.id, cadence: 'monthly', payee: 'Electric' })).statusCode).toBe(400);
+    expect((await call(alex, 'POST', '/api/recurring', { transactionId: water.id, cadence: 'monthly', expectedAmountCents: 9_000 })).statusCode).toBe(400);
+    expect((await call(alex, 'POST', '/api/recurring', { transactionId: water.id, cadence: 'fortnightly' })).statusCode).toBe(400);
+    expect((await call(alex, 'POST', '/api/recurring', { cadence: 'monthly', payee: 'Rent' })).statusCode).toBe(400);
+    const refund = await db.transaction.create({ data: { userId: alex.id, externalId: 'manual:refund', amountCents: -1_000, date: TODAY, description: 'Refund' } });
+    expect((await call(alex, 'POST', '/api/recurring', { transactionId: refund.id, cadence: 'monthly' })).statusCode).toBe(400);
+  });
+});
+
+describe('Probable bills from sync', () => {
+  it('suggests regular charges, confirms one, dismisses another for good, and marks the bill paid when the next one syncs', async () => {
+    seedHistory();
+    const connectionId = await linkBank(alex.id);
+    expect((await call(alex, 'POST', `/api/connections/${connectionId}/sync`)).json()).toMatchObject({ ok: true, billsPaid: 0 });
+
+    const found = await suggestionsOf(alex, `?asOf=${TODAY}`);
+    expect(found.map((s) => [s.payee, s.cadence, s.expectedAmountCents, s.occurrences])).toEqual([
+      ['IRONWORKS GYM', 'monthly', 4_500, 3],
+      ['SPOTIFY USA', 'monthly', 1_209, 3],
+    ]);
+    // Suggestions are private: Blair has none, and APP_API_KEY must name the member.
+    expect(await suggestionsOf(blair)).toEqual([]);
+    expect((await call('apiKey', 'GET', '/api/recurring/suggestions')).statusCode).toBe(400);
+    expect(await suggestionsOf('apiKey', `?userId=${alex.id}`)).toHaveLength(2);
+    expect((await call(blair, 'POST', '/api/recurring/suggestions/confirm', { key: found[1]!.key })).statusCode).toBe(404);
+
+    const confirmed = await call(alex, 'POST', '/api/recurring/suggestions/confirm', { key: found[1]!.key, asOf: TODAY });
+    expect(confirmed.statusCode).toBe(201);
+    expect(confirmed.json()).toMatchObject({
+      payee: 'SPOTIFY USA', source: 'detected', expectedAmountCents: 1_209, amountToleranceCents: 100, lastPaidDate: '2026-11-17', nextDueDate: '2026-12-17',
+      paymentStatus: 'due', daysUntilDue: 0, occurrences: 3,
+    });
+    const dismissed = await call(alex, 'POST', '/api/recurring/suggestions/dismiss', { key: found[0]!.key });
+    expect(dismissed.json()).toMatchObject({ payee: 'IRONWORKS GYM', status: 'dismissed', nextDueDate: null, paymentStatus: null });
+    // Neither is offered again, and the dismissal isn't a bill.
+    expect(await suggestionsOf(alex)).toEqual([]);
+    expect((await billsOf(alex)).map((b) => b.payee)).toEqual(['SPOTIFY USA']);
+    expect((await billsOf(alex, '?includeDismissed=true')).map((b) => [b.payee, b.status])).toEqual([['SPOTIFY USA', 'active'], ['IRONWORKS GYM', 'dismissed']]);
+    expect((await call(alex, 'POST', '/api/recurring/suggestions/confirm', { key: found[0]!.key })).statusCode).toBe(404);
+
+    // The next charges arrive: Spotify's pays the bill and moves its due date; the gym stays dismissed.
+    bank.txns.push(card('sp4', 'SPOTIFY USA', 1_209, TODAY), card('gym4', 'IRONWORKS GYM', 4_900, '2026-12-17', { category: 'PERSONAL_CARE' }));
+    expect((await call(alex, 'POST', `/api/connections/${connectionId}/sync`)).json()).toMatchObject({ ok: true, billsPaid: 1 });
+    expect(await billsOf(alex, `?asOf=${TODAY}`)).toMatchObject([
+      { payee: 'SPOTIFY USA', lastPaidDate: TODAY, lastPaidCents: 1_209, nextDueDate: '2027-01-17', paymentStatus: 'paid', occurrences: 4 },
+    ]);
+    expect(await suggestionsOf(alex)).toEqual([]);
+
+    // The bank takes that charge back: the bill is due again.
+    bank.removed = ['sp4'];
+    await call(alex, 'POST', `/api/connections/${connectionId}/sync`);
+    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-11-17', nextDueDate: '2026-12-17', paymentStatus: 'due', occurrences: 3 }]);
+
+    // Deleting the dismissal lets the gym be suggested again.
+    await call(alex, 'DELETE', `/api/recurring/${dismissed.json().id}`);
+    expect((await suggestionsOf(alex)).map((s) => s.payee)).toEqual(['IRONWORKS GYM']);
+  });
+
+  it('does not link pending charges, other members’ charges or debt payments', async () => {
+    seedHistory();
+    const connectionId = await linkBank(alex.id);
+    await call(alex, 'POST', `/api/connections/${connectionId}/sync`);
+    const [, spotify] = await suggestionsOf(alex);
+    await call(alex, 'POST', '/api/recurring/suggestions/confirm', { key: spotify!.key });
+
+    bank.txns.push(card('sp4p', 'SPOTIFY USA', 1_209, TODAY, { pending: true }));
+    expect((await call(alex, 'POST', `/api/connections/${connectionId}/sync`)).json()).toMatchObject({ billsPaid: 0 });
+    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-11-17', paymentStatus: 'due' }]);
+    // Blair's own Spotify never pays Alex's bill.
+    await purchase(blair, 'SPOTIFY USA', 1_209);
+    expect(await billsOf(alex)).toMatchObject([{ occurrences: 3 }]);
+
+    // A run of loan payments is tracked on Debt Payoff, not suggested as a bill.
+    bank.txns.push(
+      card('ln1', 'AUTO LOAN PMT', 30_000, '2026-10-05', { category: 'LOAN_PAYMENTS' }),
+      card('ln2', 'AUTO LOAN PMT', 30_000, '2026-11-05', { category: 'LOAN_PAYMENTS' }),
+      card('ln3', 'AUTO LOAN PMT', 30_000, '2026-12-05', { category: 'LOAN_PAYMENTS' }),
+    );
+    await call(alex, 'POST', `/api/connections/${connectionId}/sync`);
+    expect((await suggestionsOf(alex)).map((s) => s.payee)).toEqual(['IRONWORKS GYM']);
+  });
+});

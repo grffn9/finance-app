@@ -1,5 +1,6 @@
-import { type FormEvent, type ReactNode, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { suggestRulePattern } from '../../../src/domain/categorization';
+import { payeeOf } from '../../../src/domain/recurring';
 import { isIsoCalendarDay, isoDayToUtcDate, localIsoDay } from '../../../src/domain/spending';
 import type { Api } from '../api';
 import { formatCents } from '../format';
@@ -7,6 +8,8 @@ import {
   type CategorizationInput, type CategorizationRule, type CategorizationRuleInput, type CategoryTargetChanges, type CategoryTargetSummary,
   type Debt, type DebtLinkRule, type DebtLinkRuleFromLink, MAX_STORED_CENTS, type ProfileData, type RuleField, type Scope, type SessionUser, type SpendingSummaryResponse, type TargetCadence, type Transaction,
 } from '../types';
+import { BillDialog, CADENCE_LABELS } from './BillDialog';
+import { Dialog, Field, FormDialog, ShareCheck } from './formDialog';
 import { centsToInput, parseDollarsInput } from './profileForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
 
@@ -74,14 +77,6 @@ function Stats({ rows }: { rows: ReadonlyArray<readonly [string, number]> }) {
         </div>
       ))}
     </dl>
-  );
-}
-
-function Dialog({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="sim-edit-overlay" role="dialog" aria-modal="true" aria-label={label}>
-      <div className="profile-modal card">{children}</div>
-    </div>
   );
 }
 
@@ -165,6 +160,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [categorizing, setCategorizing] = useState<Transaction | null>(null);
   const [linking, setLinking] = useState<Transaction | null>(null);
+  const [markingRecurring, setMarkingRecurring] = useState<Transaction | null>(null);
   const [archiving, setArchiving] = useState<CategoryTargetSummary | null>(null);
   const [busyArchive, setBusyArchive] = useState(false);
 
@@ -297,6 +293,26 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
         />
       )}
 
+      {markingRecurring && (
+        <BillDialog
+          label="Mark recurring"
+          title={`Mark ${markingRecurring.description} recurring`}
+          submitLabel="Save"
+          initial={{
+            payee: payeeOf(markingRecurring), cadence: 'monthly', expectedAmountCents: markingRecurring.amountCents, amountToleranceCents: null,
+            nextDueDate: null, isShared: false,
+          }}
+          paidOn={markingRecurring.date}
+          askShare
+          onCancel={() => setMarkingRecurring(null)}
+          onSubmit={async (values) => {
+            await api.createRecurringBill({ transactionId: markingRecurring.id, ...values });
+            setMarkingRecurring(null);
+            await reload();
+          }}
+        />
+      )}
+
       {linking && (
         <LinkDebtModal
           tx={linking}
@@ -374,7 +390,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
             <div>
               <h3 id="purchases-heading">Recent purchases</h3>
               <p className="muted small">
-                Synced bank transactions and manual purchases in the current {scope} view. Use Categorize to file one under a category or split it across several, and Link to record a payment on one of your debts.
+                Synced bank transactions and manual purchases in the current {scope} view. Use Categorize to file one under a category or split it across several, Link to record a payment on one of your debts, and Mark recurring to track a bill or subscription.
               </p>
             </div>
             {logPurchaseButton}
@@ -421,6 +437,13 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                               <button type="button" className="compact" onClick={() => setLinking(tx)}>
                                 {tx.linkedDebtAccountId === null ? 'Link to debt' : 'Change link'}
                               </button>
+                            )}
+                            {tx.recurringSeriesId !== null && tx.recurringCadence !== null ? (
+                              <span className="pill" title="A payment on a recurring bill (see Bills)">Recurring · {CADENCE_LABELS[tx.recurringCadence]}</span>
+                            ) : (
+                              mine && tx.amountCents > 0 && !tx.pending && (
+                                <button type="button" className="compact" onClick={() => setMarkingRecurring(tx)}>Mark recurring</button>
+                              )
                             )}
                             {mine && tx.linkedDebtAccountId !== null && (
                               <button type="button" className="compact" onClick={() => void change(() => api.linkTransactionToDebt(tx.id, null))}>
@@ -642,67 +665,6 @@ type TargetFormValues = { name: string; cadence: TargetCadence; amountCents: num
 function changedTargetFields(initial: CategoryTargetSummary, values: TargetFormValues): CategoryTargetChanges {
   const keys = ['name', 'cadence', 'amountCents', 'isShared'] as const;
   return Object.fromEntries(keys.filter((k) => values[k] !== initial[k]).map((k) => [k, values[k]]));
-}
-
-/** A dialog form: `validate` returns an error message or the values to submit. */
-function FormDialog<T>({ label, title, submitLabel, validate, onSubmit, onCancel, children }: {
-  label: string;
-  title: string;
-  submitLabel: string;
-  validate: () => string | T;
-  onSubmit: (values: T) => Promise<void>;
-  onCancel: () => void;
-  children: ReactNode;
-}) {
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const values = validate();
-    if (typeof values === 'string') return setError(values);
-    setError(null);
-    setSaving(true);
-    try {
-      await onSubmit(values);
-    } catch (err) {
-      setError(message(err));
-      setSaving(false);
-    }
-  }
-  return (
-    <Dialog label={label}>
-      <form className="terms-form" style={{ marginTop: 0, paddingTop: 0, borderTop: 0 }} onSubmit={submit} noValidate>
-        <h4>{title}</h4>
-        {error && (
-          <p className="notice notice-bad" role="alert">{error}</p>
-        )}
-        {children}
-        <div className="row">
-          <button type="submit" className="primary" disabled={saving}>{saving ? 'Saving…' : submitLabel}</button>
-          <button type="button" onClick={onCancel} disabled={saving}>Cancel</button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
-function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
-  const id = useId();
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      {children(id)}
-    </div>
-  );
-}
-
-function ShareCheck({ checked, onChange }: { checked: boolean; onChange: (next: boolean) => void }) {
-  return (
-    <label className="check">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      <span>Share with household</span>
-    </label>
-  );
 }
 
 function TargetModal({ initial, onSubmit, onCancel }: {
