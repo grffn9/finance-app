@@ -102,6 +102,15 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
 
   const current = loaded?.scope === scope ? loaded : null;
   const day = current?.day ?? localIsoDay();
+  async function dismiss(suggestion: RecurringSuggestion) {
+    const bill = await api.dismissRecurringSuggestion(suggestion.key, day);
+    setLoaded((previous) => previous && ({
+      ...previous,
+      bills: [...previous.bills.filter((b) => b.id !== bill.id), bill],
+      suggestions: previous.suggestions.filter((s) => s.payeeKey !== suggestion.payeeKey),
+    }));
+  }
+
   const bills = (current?.bills ?? []).filter((b) => b.status === 'active');
   const dismissed = (current?.bills ?? []).filter((b) => b.status === 'dismissed' && b.userId === me.id);
   const suggestions = current?.suggestions ?? [];
@@ -243,7 +252,7 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
                   <button type="button" className="compact primary" disabled={busy === s.key} onClick={() => void change(s.key, () => api.confirmRecurringSuggestion(s.key, day))}>
                     Confirm
                   </button>
-                  <button type="button" className="compact" disabled={busy === s.key} onClick={() => void change(s.key, () => api.dismissRecurringSuggestion(s.key, day))}>
+                  <button type="button" className="compact" disabled={busy === s.key} onClick={() => void change(s.key, () => dismiss(s))}>
                     Dismiss
                   </button>
                 </span>

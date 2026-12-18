@@ -295,6 +295,23 @@ describe('Marking transactions and payees recurring', () => {
 });
 
 describe('Probable bills from sync', () => {
+  it('keeps a dismissal private when two members sync the same gym payments', async () => {
+    seedHistory();
+    const alexBank = await linkBank(alex.id);
+    const blairBank = await linkBank(blair.id);
+    for (const [member, connectionId] of [[alex, alexBank], [blair, blairBank]] as const) {
+      expect((await call(member, 'POST', `/api/connections/${connectionId}/sync`)).json()).toMatchObject({ ok: true });
+    }
+
+    const gym = (await suggestionsOf(alex)).find((s) => s.payee === 'IRONWORKS GYM')!;
+    expect(await suggestionsOf(blair)).toContainEqual(expect.objectContaining({ key: gym.key }));
+    expect((await call(alex, 'POST', '/api/recurring/suggestions/dismiss', { key: gym.key })).statusCode).toBe(201);
+    expect((await call(alex, 'POST', `/api/connections/${alexBank}/sync`)).json()).toMatchObject({ ok: true });
+    expect((await suggestionsOf(alex)).map((s) => s.payee)).toEqual(['SPOTIFY USA']);
+    expect(await suggestionsOf(blair)).toContainEqual(expect.objectContaining({ key: gym.key }));
+    expect(await billsOf(blair, '?scope=household&includeDismissed=true')).toEqual([]);
+  });
+
   it('suggests regular charges, confirms one, dismisses another for good, and marks the bill paid when the next one syncs', async () => {
     seedHistory();
     const connectionId = await linkBank(alex.id);

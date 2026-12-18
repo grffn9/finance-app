@@ -31,13 +31,13 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
  * Same-origin browsers use their HTTP-only session cookie. Remote clients use a bearer token.
  */
 export function createApi(token: string | null = null, fetchImpl: FetchLike = (url, init) => fetch(url, init), baseUrl = '') {
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function request<T>(method: string, path: string, body?: unknown, options?: Pick<RequestInit, 'keepalive'>): Promise<T> {
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let res: Response;
     try {
-      res = await fetchImpl(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      res = await fetchImpl(`${baseUrl}${path}`, { ...options, method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     } catch {
       throw new ApiError(0, "Couldn't reach the server. Is it running?");
     }
@@ -179,7 +179,8 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     getRecurringSuggestions: (asOf: string) => request<RecurringSuggestion[]>('GET', `/api/recurring/suggestions?asOf=${enc(asOf)}`),
     confirmRecurringSuggestion: (key: string, asOf: string) => request<RecurringBill>('POST', '/api/recurring/suggestions/confirm', { key, asOf }),
     /** That payee is never suggested again (until the dismissal is deleted). */
-    dismissRecurringSuggestion: (key: string, asOf: string) => request<RecurringBill>('POST', '/api/recurring/suggestions/dismiss', { key, asOf }),
+    dismissRecurringSuggestion: (key: string, asOf: string) =>
+      request<RecurringBill>('POST', '/api/recurring/suggestions/dismiss', { key, asOf }, { keepalive: true }),
   };
 }
 

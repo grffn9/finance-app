@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { SAM, fakeBill, fakeServer, ALEX } from '../test/fakeServer';
+import { SAM, fakeBill, type FakeRequest, fakeServer, ALEX } from '../test/fakeServer';
 import { fastUser, fillPurchase, openSpending, savePurchase } from '../test/spending';
 import type { Transaction } from '../types';
 
@@ -120,8 +120,19 @@ describe('Probable bills', () => {
     expect(within(probableSection()).queryByText('SPOTIFY USA')).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Due in the next 30 days: $12.09 across 1 bill.');
 
+    // A successful dismissal takes effect even while the following list request is still pending.
+    const suggestionsRoute = 'GET /api/recurring/suggestions';
+    const getSuggestions = server.routes[suggestionsRoute] as (req: FakeRequest) => unknown;
+    let finishRefresh!: () => void;
+    const pending = new Promise<void>((resolve) => { finishRefresh = resolve; });
+    server.routes[suggestionsRoute] = async (req: FakeRequest) => {
+      await pending;
+      return getSuggestions(req);
+    };
     await user.click(within(suggestion('IRONWORKS GYM')).getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(screen.queryByText('IRONWORKS GYM')).not.toBeInTheDocument());
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/recurring/suggestions/dismiss', expect.objectContaining({ keepalive: true }));
+    finishRefresh();
     expect(server.mutations().at(-1)).toMatchObject({ path: '/api/recurring/suggestions/dismiss', body: { key: 'monthly:4500:ironworks gym' } });
     expect(screen.getByText(/no probable bills right now/i)).toBeInTheDocument();
 
