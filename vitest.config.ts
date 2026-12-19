@@ -23,6 +23,8 @@ export default defineConfig({
           globalSetup: ['./test/globalSetup.ts'],
           env: { DATABASE_URL: testDbUrl, NODE_ENV: 'test' },
           fileParallelism: false,
+          // GitHub's Windows runners can take over 5 seconds (the default) on the database tests.
+          testTimeout: 20_000,
         },
       },
       {
@@ -31,6 +33,7 @@ export default defineConfig({
           name: 'web',
           include: ['web/src/**/*.test.{ts,tsx}'],
           environment: 'jsdom',
+          testTimeout: 20_000,
           // Limit how many jsdom environments compete for resources on shared runners.
           maxWorkers: 2,
           setupFiles: ['./web/src/test/setup.ts'],
