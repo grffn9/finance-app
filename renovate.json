@@ -22,6 +22,13 @@
         "pypi"
       ],
       "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "CI never builds the Android or iOS app, so green checks don't cover these. A person merges them after a build.",
+      "matchFileNames": [
+        "mobile/**"
+      ],
+      "automerge": false
     }
   ]
 }
