@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -28,7 +28,7 @@ afterEach(async () => {
 function builtDashboard() {
   const dir = mkdtempSync(join(tmpdir(), 'finance-web-'));
   dirs.push(dir);
-  writeFileSync(join(dir, 'index.html'), '<!doctype html><title>Dashboard build</title>');
+  writeFileSync(join(dir, 'index.html'), '<!doctype html><html><head><title>Dashboard build</title></head></html>');
   return dir;
 }
 
@@ -43,6 +43,18 @@ describe('static pages', () => {
     const consolePage = await app.inject({ method: 'GET', url: '/console.html' });
     expect(consolePage.statusCode).toBe(200);
     expect(consolePage.body).toContain('Data layer console');
+  });
+
+  it('marks the dashboard it sends, so the login form does not ask for a server address', async () => {
+    const webRoot = builtDashboard();
+    app = await buildApp(env, services, { webRoot });
+    for (const url of ['/', '/index.html']) {
+      const page = await app.inject({ method: 'GET', url });
+      expect(page.headers['content-type']).toMatch(/text\/html/);
+      expect(page.body).toContain('<meta name="finance-app-server"');
+    }
+    // The phone app ships the built file itself, which has to stay unmarked.
+    expect(readFileSync(join(webRoot, 'index.html'), 'utf8')).not.toContain('finance-app-server');
   });
 
   it('explains how to build the dashboard when it has not been built', async () => {

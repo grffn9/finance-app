@@ -1,7 +1,7 @@
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { JWTVerifyGetKey } from 'jose';
-import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
@@ -51,6 +51,9 @@ const redactPaths = [
 
 const defaultWebRoot = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const defaultPublicRoot = fileURLToPath(new URL('../../public', import.meta.url));
+
+/** Tells the dashboard that this server sent it, so its login form has no Server URL to ask for. The phone app's copy doesn't have it. */
+const servedMark = '<meta name="finance-app-server" content="same-origin">';
 
 const notBuiltPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -169,11 +172,18 @@ export async function buildApp(env: Env, services: AppServices, options: AppOpti
     index: false,
     suppressWarning: true,
   });
-  app.get('/', async (_req, reply) =>
-    existsSync(join(webRoot, 'index.html'))
-      ? reply.sendFile('index.html', webRoot)
-      : reply.type('text/html; charset=utf-8').send(notBuiltPage),
-  );
+  const sendDashboard = async (_req: FastifyRequest, reply: FastifyReply) => {
+    reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-cache');
+    try {
+      const page = await readFile(join(webRoot, 'index.html'), 'utf8');
+      return reply.send(page.replace('</head>', `${servedMark}</head>`));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      return reply.send(notBuiltPage);
+    }
+  };
+  app.get('/', sendDashboard);
+  app.get('/index.html', sendDashboard);
 
   // Databases from before per-record ownership: give old accounts and transactions their owner.
   // (Optional call: some tests build the app around a partial set of services.)

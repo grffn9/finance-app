@@ -1,8 +1,8 @@
 import { type FormEvent, useState } from 'react';
 
-/** The sign-in screen: each person has their own username and password. */
-export function LoginForm({ message, serverUrl, onSubmit }: { message: string | null; serverUrl: string; onSubmit: (serverUrl: string, username: string, password: string) => Promise<void> }) {
-  const [address, setAddress] = useState(serverUrl);
+/** The sign-in screen: each person has their own username and password. `serverUrl` is null on the website, which already knows its server. */
+export function LoginForm({ message, serverUrl, onSubmit }: { message: string | null; serverUrl: string | null; onSubmit: (serverUrl: string, username: string, password: string) => Promise<void> }) {
+  const [address, setAddress] = useState(serverUrl ?? '');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -28,10 +28,12 @@ export function LoginForm({ message, serverUrl, onSubmit }: { message: string | 
             {message}
           </p>
         )}
-        <label className="field">
-          <span>Server URL</span>
-          <input type="url" name="serverUrl" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="https://your-server.example" value={address} onChange={(e) => setAddress(e.target.value)} />
-        </label>
+        {serverUrl !== null && (
+          <label className="field">
+            <span>Server URL</span>
+            <input type="url" name="serverUrl" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="https://your-server.example" value={address} onChange={(e) => setAddress(e.target.value)} />
+          </label>
+        )}
         <label className="field">
           <span>Username</span>
           <input type="text" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
