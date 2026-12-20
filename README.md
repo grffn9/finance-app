@@ -102,6 +102,7 @@ Other commands:
 |---|---|
 | `npm run web:dev` | Dashboard with live reload at http://localhost:5173, next to `npm run dev` |
 | `npm run sync` | Syncs every connection once; suits cron or Task Scheduler |
+| `npm run user:login -- --person "Alex" --username alex` | Gives a person who is already in the database a login, or resets a forgotten password |
 | `npm run db:studio` | Opens the database in Prisma Studio |
 
 To reach it from anywhere, you can run it on your own server behind Cloudflare Access: see
@@ -148,6 +149,7 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
 | [docs/dashboard.md](docs/dashboard.md) | What each page does |
 | [docs/api.md](docs/api.md) | Every route, with its auth and privacy rules |
 | [docs/simulation-engine.md](docs/simulation-engine.md) | The strategies, the monthly loop and what the engine leaves out |
+| [docs/moving-an-older-database.md](docs/moving-an-older-database.md) | Moving a database to a new server, including one from before logins |
 | [docs/plaid-setup.md](docs/plaid-setup.md) | Plaid keys, production access, connection limits and webhooks |
 | [docs/hosting.md](docs/hosting.md) | Running your own copy on a server behind Cloudflare Access |
 | [docs/DESIGN.md](docs/DESIGN.md) | The design system |
