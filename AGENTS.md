@@ -60,7 +60,8 @@ tests are not in CI; run the ones your change touches.
   Capacitor, sharing API types with `web/`, producing a local Android APK and an iOS Xcode/IPA
   target.
 - **Auth & privacy:** per-user local username/password login via HTTP-only cookies or bearer
-  tokens, keeping `APP_API_KEY` for CLI/sync scripts and `public/console.html`. Personal records
+  tokens (or, approved by the owner on 2026-12-20 for a copy behind Cloudflare Access, the email
+  Access verified: `SIGN_IN_WITH_ACCESS`), keeping `APP_API_KEY` for CLI/sync scripts and `public/console.html`. Personal records
   stay private to their owner unless explicitly shared, **enforced server-side**, and all data
   stays strictly self-hosted.
 - **Data invariants:** keep `DataProvider` isolation (Plaid types stay in `src/providers/plaid/`),
@@ -74,6 +75,9 @@ tests are not in CI; run the ones your change touches.
 
 ### Repo conventions
 - Enum-like columns are strings so the schema runs on both SQLite and Postgres.
+- The container runs `prisma db push` at every start, without `--accept-data-loss`. A change it warns about
+  stops the live app from starting: a unique or required column on an existing table, or a removed one. Use a
+  new table or an optional column, and try `db push` on a database that has rows in the old shape.
 - Server tests never touch a real database: `vitest.config.ts` makes a fresh temp SQLite file per
   run and `test/globalSetup.ts` refuses anything else. Keep it that way.
 - Web tests use the fake API and fake Plaid in `web/src/test/`; tests sit next to the code.

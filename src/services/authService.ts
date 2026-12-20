@@ -39,6 +39,9 @@ export interface PublicUser {
 }
 export const publicUserSelect = { id: true, displayName: true, username: true, isAdmin: true } as const;
 
+/** As Cloudflare Access reports it: lower case. */
+export const emailSchema = z.string().trim().toLowerCase().pipe(z.email('That is not an email address'));
+
 export interface MemberRow extends PublicUser {
   createdAt: Date;
 }
@@ -128,6 +131,47 @@ export class AuthService {
       if ((err as { code?: string }).code === 'P2002') throw new HttpError(409, 'That username is already taken');
       throw err;
     }
+  }
+
+  /**
+   * The person behind an email Cloudflare Access has verified. Their first visit creates their own, empty profile,
+   * named after the part before the @ because Access sends no name.
+   */
+  async personForEmail(verifiedEmail: string): Promise<PublicUser> {
+    const email = verifiedEmail.toLowerCase();
+    const find = async () => (await this.db.accessEmail.findUnique({ where: { email }, select: { user: { select: publicUserSelect } } }))?.user;
+    const known = await find();
+    if (known) return known;
+    try {
+      return await this.db.user.create({
+        data: { displayName: email.split(/[@+]/)[0]!.slice(0, 80) || 'Member', accessEmails: { create: { email } } },
+        select: publicUserSelect,
+      });
+    } catch (err) {
+      // Two requests of a first visit at once: the other one created it.
+      const other = (err as { code?: string }).code === 'P2002' ? await find() : null;
+      if (other) return other;
+      throw err;
+    }
+  }
+
+  /** Makes an email open an existing person's profile. 409 when it already opens somebody else's. */
+  async addEmail(userId: string, email: string): Promise<PublicUser> {
+    const { user } = await this.db.accessEmail.upsert({ where: { email }, create: { email, userId }, update: {}, select: { user: { select: publicUserSelect } } });
+    if (user.id !== userId) throw new HttpError(409, `That email already opens the profile of "${user.displayName}" (id ${user.id}).`);
+    return user;
+  }
+
+  /** The signed-in person, and everyone who shared something with the household. Others don't show that they exist. */
+  listPeopleSharingWith(userId: string): Promise<MemberRow[]> {
+    const shared = { some: { isShared: true } };
+    return this.db.user.findMany({
+      where: {
+        OR: [{ id: userId }, { connections: shared }, { accounts: shared }, { transactions: shared }, { categoryTargets: shared }, { recurringSeries: shared }],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: memberSelect,
+    });
   }
 
   listMembers(): Promise<MemberRow[]> {

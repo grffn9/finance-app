@@ -45,6 +45,20 @@ model User {
   categorizationRules CategorizationRule[]
   debtLinkRules       DebtLinkRule[]
   recurringSeries     RecurringSeries[]
+  accessEmails        AccessEmail[]
+}
+
+/// Whose profile an email opens when Cloudflare Access signs people in (SIGN_IN_WITH_ACCESS). Never sent to other members.
+/// Its own table, not a unique column on User: `prisma db push`, which the server runs at startup, refuses to add
+/// a unique column to a table that has rows.
+model AccessEmail {
+  /// Lower case.
+  email     String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }
 
 /// A signed-in browser or device. Only the SHA-256 of the token is stored, so a copy of the database

@@ -3,7 +3,6 @@ import { z } from 'zod';
 import type { Env } from '../../config/env.js';
 import { plaidEnabled } from '../../config/env.js';
 import type { AppServices } from '../../container.js';
-import { publicUserSelect } from '../../services/authService.js';
 import { categorizationSchema, ruleCreateSchema, ruleUpdateSchema } from '../../services/categorizationService.js';
 import { HttpError } from '../../services/connectionService.js';
 import { debtLinkRuleCreateSchema, debtLinkRuleUpdateSchema, debtLinkSchema } from '../../services/debtPaymentService.js';
@@ -77,7 +76,10 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
 
   // Never the password hash: the select lists what is safe to send. Names only: what each member
   // owns stays private to them unless shared.
-  app.get('/api/users', async () => s.db.user.findMany({ orderBy: { createdAt: 'asc' }, select: { ...publicUserSelect, createdAt: true } }));
+  app.get('/api/users', async (req) => {
+    const viewer = viewerOf(req);
+    return env.SIGN_IN_WITH_ACCESS && viewer.kind === 'user' ? s.auth.listPeopleSharingWith(viewer.userId) : s.auth.listMembers();
+  });
 
   // ─── Linking (always for the signed-in member) ─────────────────────────────
 

@@ -12,7 +12,7 @@ import type { AppServices } from '../container.js';
 import { ACCESS_HEADER, createAccessCheck } from './access.js';
 import { LoginLimiter } from './loginLimiter.js';
 import { registerApiRoutes } from './routes/api.js';
-import { authenticateRequest, isPublicApiRoute, registerAuthRoutes } from './routes/auth.js';
+import { authenticateRequest, isPublicApiRoute, mayBeForged, registerAuthRoutes } from './routes/auth.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 
 declare module 'fastify' {
@@ -52,8 +52,11 @@ const redactPaths = [
 const defaultWebRoot = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const defaultPublicRoot = fileURLToPath(new URL('../../public', import.meta.url));
 
-/** Tells the dashboard that this server sent it, so its login form has no Server URL to ask for. The phone app's copy doesn't have it. */
-const servedMark = '<meta name="finance-app-server" content="same-origin">';
+/**
+ * Tells the dashboard that this server sent it, so there is no Server URL to ask for, and how people sign in
+ * (web/src/server.ts reads it). The phone app's copy doesn't have it.
+ */
+const servedMark = (env: Env) => `<meta name="finance-app-server" content="${env.SIGN_IN_WITH_ACCESS ? 'cloudflare-access' : 'password'}">`;
 
 const notBuiltPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -158,6 +161,7 @@ export async function buildApp(env: Env, services: AppServices, options: AppOpti
     if (req.method === 'OPTIONS' || !route.startsWith('/api/') || isPublicApiRoute(route)) return;
     const principal = await authenticateRequest(req, env, services);
     if (!principal) return reply.status(401).send({ error: 'Unauthorized' });
+    if (mayBeForged(req, env, principal)) return reply.status(403).send({ error: 'This request did not come from the app. Reload the page and try again.' });
     req.principal = principal;
   });
 
@@ -176,7 +180,7 @@ export async function buildApp(env: Env, services: AppServices, options: AppOpti
     reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-cache');
     try {
       const page = await readFile(join(webRoot, 'index.html'), 'utf8');
-      return reply.send(page.replace('</head>', `${servedMark}</head>`));
+      return reply.send(page.replace('</head>', `${servedMark(env)}</head>`));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       return reply.send(notBuiltPage);

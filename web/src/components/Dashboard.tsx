@@ -4,6 +4,7 @@ import { SimulationPage } from '../simulation/SimulationPage';
 import type { SimulationView } from '../simulation/types';
 import { refreshingPlansAfterChanges, usePayoffPlans } from '../payoffPlans';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
+import { signsInWithAccess } from '../server';
 import { KEYS, local } from '../storage';
 import { summarize } from '../summarize';
 import type { AppConfig, Connection, DebtsResponse, ProfileData, SessionUser, User } from '../types';
@@ -27,7 +28,7 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['members', 'Members'],
 ];
 /** Admins only: the server refuses everyone else too. */
-const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' || user.isAdmin);
+const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' || (user.isAdmin && !signsInWithAccess()));
 
 /**
  * The "Viewing" choice that shows the signed-in member's records plus what other members shared. The
@@ -358,7 +359,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
           )
         )}
 
-        {tab === 'members' && me.isAdmin && <MembersPage api={api} onError={handleError} onChanged={refreshUsers} />}
+        {tab === 'members' && me.isAdmin && !signsInWithAccess() && <MembersPage api={api} onError={handleError} onChanged={refreshUsers} />}
 
         {tab === 'spending' && (
           <SpendingPage

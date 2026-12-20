@@ -50,6 +50,7 @@ const schema = z
     CF_ACCESS_TEAM_DOMAIN: teamOrigin,
     CF_ACCESS_AUD: optionalString,
     ALLOWED_EMAILS: emails,
+    SIGN_IN_WITH_ACCESS: z.enum(['true', 'false', ''], 'must be true or false').default('false').transform((v) => v === 'true'),
 
     PLAID_CLIENT_ID: optionalString,
     PLAID_SECRET: optionalString,
@@ -69,6 +70,9 @@ const schema = z
         code: 'custom',
         message: `Cloudflare Access is missing ${missing.join(', ')}. To run without it, leave ${ACCESS_VARS.join(', ')} and APP_ENV empty`,
       });
+    }
+    if (env.SIGN_IN_WITH_ACCESS && missing.length > 0) {
+      ctx.addIssue({ code: 'custom', message: `SIGN_IN_WITH_ACCESS=true needs ${ACCESS_VARS.join(', ')}` });
     }
   });
 

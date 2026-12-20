@@ -113,6 +113,7 @@ Other commands:
 |---|---|
 | `npm run web:dev` | Dashboard with live reload at http://localhost:5173, next to `npm run dev` |
 | `npm run sync` | Syncs every connection once; suits cron or Task Scheduler |
+| `npm run user:email -- --person "Alex" --email alex@example.com` | Ties someone's profile to their Cloudflare Access email ([docs/hosting.md](docs/hosting.md#signing-in-with-cloudflare-only)) |
 | `npm run user:login -- --person "Alex" --username alex` | Gives a person who is already in the database a login, or resets a forgotten password |
 | `npm run db:studio` | Opens the database in Prisma Studio |
 

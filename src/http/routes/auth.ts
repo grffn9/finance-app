@@ -45,16 +45,29 @@ function cookieToken(req: FastifyRequest): string | null {
 /**
  * Works out who is calling. The API key is checked first (CLI, sync scripts, console.html), then a
  * session token from the Authorization header (mobile) or the HTTP-only cookie (web). Null when neither is valid.
+ * With SIGN_IN_WITH_ACCESS the email Cloudflare Access verified is the person, and sessions aren't used.
  */
 export async function authenticateRequest(req: FastifyRequest, env: Env, s: AppServices): Promise<Principal | null> {
   const bearer = bearerToken(req);
   if (bearer && safeEqual(bearer, env.APP_API_KEY)) return { kind: 'apiKey' };
+  if (env.SIGN_IN_WITH_ACCESS) {
+    return bearer || !req.accessEmail ? null : { kind: 'user', user: await s.auth.personForEmail(req.accessEmail) };
+  }
   for (const token of [bearer, cookieToken(req)]) {
     if (!token) continue;
     const user = await s.auth.resolveSession(token);
     if (user) return { kind: 'user', user };
   }
   return null;
+}
+
+/**
+ * Cloudflare's cookie can come along on a request another website makes the browser send, which the app's own
+ * SameSite cookie never does. So when Access is the sign-in, a change needs a header other sites can't add.
+ */
+export function mayBeForged(req: FastifyRequest, env: Env, principal: Principal): boolean {
+  return env.SIGN_IN_WITH_ACCESS && principal.kind === 'user' && !['GET', 'HEAD'].includes(req.method)
+    && req.headers['x-requested-with'] !== 'XMLHttpRequest';
 }
 
 export function requireAdmin(req: FastifyRequest): void {
@@ -71,6 +84,7 @@ const noStore = (reply: FastifyReply) => reply.header('Cache-Control', 'no-store
 
 export function registerAuthRoutes(app: FastifyInstance, env: Env, s: AppServices, limiter: LoginLimiter) {
   app.post('/api/auth/login', async (req, reply) => {
+    if (env.SIGN_IN_WITH_ACCESS) throw new HttpError(403, 'This site signs you in through Cloudflare. Reload the page.');
     const body = z.object({ username: z.string().min(1).max(200), password: z.string().min(1).max(256) }).parse(req.body);
     noStore(reply);
     const caller = req.accessEmail ?? '';
@@ -112,6 +126,7 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env, s: AppService
 
   app.post('/api/members', async (req, reply) => {
     requireAdmin(req);
+    if (env.SIGN_IN_WITH_ACCESS) throw new HttpError(403, 'Nobody is added here. Everyone Cloudflare Access lets in gets their own profile.');
     const body = newMemberSchema.parse(req.body);
     return reply.status(201).send(await s.auth.createMember(body));
   });
