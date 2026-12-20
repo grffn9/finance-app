@@ -1,4 +1,4 @@
-import { loadEnv, plaidEnabled } from './config/env.js';
+import { accessSettings, loadEnv, plaidEnabled } from './config/env.js';
 import { consoleLogger, createServices } from './container.js';
 import { buildApp } from './http/app.js';
 import { registerHealthRoutes } from './http/routes/health.js';
@@ -20,7 +20,7 @@ registerHealthRoutes(app, services.db);
 
 await app.listen({ host: env.HOST, port: env.PORT });
 app.log.info(
-  { plaid: plaidEnabled(env) ? env.PLAID_ENV : 'off' },
+  { plaid: plaidEnabled(env) ? env.PLAID_ENV : 'off', cloudflareAccess: accessSettings(env) ? 'on' : 'off' },
   `open http://${env.HOST}:${env.PORT}/ for the dashboard (developer console: /console.html)`,
 );
 

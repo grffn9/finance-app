@@ -1,13 +1,16 @@
 import fastifyStatic from '@fastify/static';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import type { JWTVerifyGetKey } from 'jose';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
-import type { Env } from '../config/env.js';
+import { accessSettings, type Env } from '../config/env.js';
 import { ProviderError } from '../providers/types.js';
 import { HttpError } from '../services/connectionService.js';
 import type { AppServices } from '../container.js';
+import { ACCESS_HEADER, createAccessCheck } from './access.js';
+import { LoginLimiter } from './loginLimiter.js';
 import { registerApiRoutes } from './routes/api.js';
 import { authenticateRequest, isPublicApiRoute, registerAuthRoutes } from './routes/auth.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
@@ -15,15 +18,36 @@ import { registerWebhookRoutes } from './routes/webhooks.js';
 declare module 'fastify' {
   interface FastifyRequest {
     rawBody?: string;
+    /** The email Cloudflare Access verified, when the app runs behind it. */
+    accessEmail?: string;
   }
 }
 
-export interface StaticOptions {
+export interface AppOptions {
   /** Built dashboard (`npm run web:build` output). Served at `/` when it contains index.html. */
   webRoot?: string;
   /** Developer console and other hand-written pages. */
   publicRoot?: string;
+  /** Replaces Cloudflare's published Access keys (tests sign with their own). */
+  accessKeys?: JWTVerifyGetKey;
+  /** The login limiter's clock (tests move it). */
+  now?: () => number;
+  /** Where log lines go instead of stdout (tests read them). */
+  logStream?: { write(line: string): void };
 }
+
+/** The only routes open without Cloudflare Access: container and uptime checks. */
+const HEALTH_ROUTES = new Set(['/healthz', '/health']);
+const isHealthCheck = (req: FastifyRequest) =>
+  (req.method === 'GET' || req.method === 'HEAD') && HEALTH_ROUTES.has(req.routeOptions.url ?? '');
+
+// Belt and braces: tokens should never be logged, but if one ends up in a log line, scrub it. The cookie
+// header holds both the app's session and Cloudflare's CF_Authorization.
+const SECRET_HEADERS = ['authorization', 'cookie', 'set-cookie', ACCESS_HEADER];
+const redactPaths = [
+  ...['headers', '*.headers'].flatMap((at) => SECRET_HEADERS.map((name) => `${at}["${name}"]`)),
+  '*.accessToken', '*.publicToken', '*.access_token', '*.public_token',
+];
 
 const defaultWebRoot = fileURLToPath(new URL('../../dist/web', import.meta.url));
 const defaultPublicRoot = fileURLToPath(new URL('../../public', import.meta.url));
@@ -39,21 +63,50 @@ const notBuiltPage = `<!doctype html>
 <p>The developer console is at <a href="/console.html">/console.html</a>.</p>
 </body></html>`;
 
-export async function buildApp(env: Env, services: AppServices, staticOptions: StaticOptions = {}): Promise<FastifyInstance> {
-  const webRoot = staticOptions.webRoot ?? defaultWebRoot;
-  const publicRoot = staticOptions.publicRoot ?? defaultPublicRoot;
+export async function buildApp(env: Env, services: AppServices, options: AppOptions = {}): Promise<FastifyInstance> {
+  const webRoot = options.webRoot ?? defaultWebRoot;
+  const publicRoot = options.publicRoot ?? defaultPublicRoot;
+
+  const access = accessSettings(env);
+  const checkAccess = access && createAccessCheck(access, options.accessKeys);
+  /** Answers 403 and returns true unless the request carries a valid Access token for an allowed email. */
+  async function refusedByAccess(req: FastifyRequest, reply: FastifyReply): Promise<boolean> {
+    if (!checkAccess) return false;
+    const result = await checkAccess(req.headers[ACCESS_HEADER]);
+    if ('email' in result) {
+      req.accessEmail = result.email;
+      return false;
+    }
+    req.log.warn({ reason: result.refused }, 'refused by the Cloudflare Access check');
+    const error = "You can't open this app. Ask the person who runs it to add your email.";
+    reply.status(403).header('Cache-Control', 'no-store');
+    if (req.routeOptions.url?.startsWith('/api/')) reply.send({ error });
+    else reply.type('text/plain; charset=utf-8').send(error);
+    return true;
+  }
 
   const app = Fastify({
     logger: {
       level: env.NODE_ENV === 'test' ? 'silent' : 'info',
-      // Belt and braces: tokens should never be logged, but if one ends up in a body, scrub it.
-      redact: {
-        paths: ['req.headers.authorization', '*.accessToken', '*.publicToken', '*.access_token', '*.public_token'],
-        censor: '[redacted]',
-      },
+      redact: { paths: redactPaths, censor: '[redacted]' },
+      ...(options.logStream ? { stream: options.logStream } : {}),
     },
     bodyLimit: 2 * 1024 * 1024,
+    // Fastify answers a URL it can't decode (/%zz) without running any hook, so the Access check is repeated here.
+    ...(checkAccess && {
+      frameworkErrors: async (err: { statusCode?: number }, req: FastifyRequest, reply: FastifyReply) => {
+        if (!(await refusedByAccess(req, reply))) reply.status(err.statusCode ?? 400).send({ error: 'Bad request' });
+      },
+    }),
   });
+
+  // Cloudflare Access comes before everything else, for every method and path. The matched route decides
+  // what is open, not the raw URL. The app's own sign-in below still applies after it.
+  if (checkAccess) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (!isHealthCheck(req) && (await refusedByAccess(req, reply))) return reply;
+    });
+  }
 
   // Keep the exact bytes: Plaid signs a hash of the raw body, and re-serializing parsed
   // JSON would break webhook verification.
@@ -81,15 +134,18 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
   });
 
   // A Capacitor bundle runs on its own origin. Its bearer-token requests need a CORS
-  // preflight; credentials are deliberately not allowed across origins.
-  app.addHook('onRequest', async (req, reply) => {
-    if (req.url.startsWith('/api/')) reply.header('Access-Control-Allow-Origin', '*');
-  });
-  app.options('/api/*', async (_req, reply) => reply
-    .header('Access-Control-Allow-Origin', '*')
-    .header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
-    .header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
-    .status(204).send());
+  // preflight; credentials are deliberately not allowed across origins. That app can't get
+  // through Cloudflare Access, so behind it no other origin is let in.
+  if (!checkAccess) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (req.url.startsWith('/api/')) reply.header('Access-Control-Allow-Origin', '*');
+    });
+    app.options('/api/*', async (_req, reply) => reply
+      .header('Access-Control-Allow-Origin', '*')
+      .header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+      .header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+      .status(204).send());
+  }
 
   // Every /api/* route needs the APP_API_KEY or a signed-in session, except login and logout. Webhooks,
   // /health and the static pages are outside /api and stay open.
@@ -125,7 +181,7 @@ export async function buildApp(env: Env, services: AppServices, staticOptions: S
     await services.records?.backfillOwnership();
   });
 
-  registerAuthRoutes(app, env, services);
+  registerAuthRoutes(app, env, services, new LoginLimiter(options.now));
   registerApiRoutes(app, env, services);
   registerWebhookRoutes(app, services);
 

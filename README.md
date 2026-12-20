@@ -105,6 +105,9 @@ Other commands:
 | `npm run user:login -- --person "Alex" --username alex` | Gives a person who is already in the database a login, or resets a forgotten password |
 | `npm run db:studio` | Opens the database in Prisma Studio |
 
+To reach it from anywhere, you can run it on your own server behind Cloudflare Access: see
+[docs/hosting.md](docs/hosting.md).
+
 There is also a developer console with raw tables and logs at http://127.0.0.1:3000/console.html. It
 takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md](mobile/README.md).
 
@@ -116,7 +119,7 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
         ▼
  ┌─────────────── HTTP (Fastify) ───────────────┐
  │ /api/link/plaid/*  /api/users/:id/debts  ...  │  session cookie or Bearer APP_API_KEY
- │ /webhooks/plaid (JWT-verified)                │
+ │ /webhooks/plaid (JWT-verified)                │  (hosted: Cloudflare Access first)
  └──────────────┬───────────────────────────────┘
                 ▼
    ConnectionService ──► SyncService ◄── scheduler / webhooks
@@ -148,6 +151,7 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
 | [docs/simulation-engine.md](docs/simulation-engine.md) | The strategies, the monthly loop and what the engine leaves out |
 | [docs/moving-an-older-database.md](docs/moving-an-older-database.md) | Moving a database to a new server, including one from before logins |
 | [docs/plaid-setup.md](docs/plaid-setup.md) | Plaid keys, production access, connection limits and webhooks |
+| [docs/hosting.md](docs/hosting.md) | Running your own copy on a server behind Cloudflare Access |
 | [docs/DESIGN.md](docs/DESIGN.md) | The design system |
 
 ## Known limits

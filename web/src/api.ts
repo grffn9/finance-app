@@ -31,9 +31,15 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
  * Same-origin browsers use their HTTP-only session cookie. Remote clients use a bearer token.
  */
 export function createApi(token: string | null = null, fetchImpl: FetchLike = (url, init) => fetch(url, init), baseUrl = '') {
+  const sameOrigin = new URL(baseUrl || '/', window.location.href).origin === window.location.origin;
+
   async function request<T>(method: string, path: string, body?: unknown, options?: Pick<RequestInit, 'keepalive'>): Promise<T> {
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+    // Asks Cloudflare Access (see docs/hosting.md) for a 401 once its sign-in expires, instead of a redirect that
+    // fetch can't follow. Not sent to another origin, whose CORS rules wouldn't allow the header.
+    if (sameOrigin) headers['X-Requested-With'] = 'XMLHttpRequest';
 
     let res: Response;
     try {
@@ -51,7 +57,11 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     }
     if (res.status === 401) {
       const message = (data as { error?: unknown } | null)?.error;
-      throw typeof message === 'string' ? new UnauthorizedError(message) : new UnauthorizedError();
+      if (typeof message === 'string') throw new UnauthorizedError(message);
+      // This server always says why. A 401 without that came from Cloudflare Access in front of it: logging in here
+      // wouldn't help, and only loading the page again shows Cloudflare's sign-in. Left to the person, so nothing typed is lost.
+      if (sameOrigin) throw new ApiError(401, 'Your sign-in to this site has expired. Reload the page to sign in again.');
+      throw new UnauthorizedError();
     }
     if (!res.ok) {
       const message = (data as { error?: unknown } | null)?.error;

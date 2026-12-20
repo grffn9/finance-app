@@ -39,12 +39,15 @@ tests are not in CI; run the ones your change touches.
   categorization, or recurring detection. Categorization and recurring detection are
   deterministic rules.
 - **No paid services or publishing:** no paid APIs, cloud hosting, Google Play / App Store
-  publishing, or paid developer accounts.
+  publishing, or paid developer accounts. One exception, approved by the owner on 2026-12-20: the
+  owner's own copy may run on their own server behind Cloudflare Access
+  ([`docs/hosting.md`](docs/hosting.md)).
 - **No real money movement:** never initiate bank transfers, bill payments, or ACH/card payments;
   only track balances, recommend payments, and link transactions.
 - **No tax filing or legal advice:** location tax estimates use built-in, editable static rate
   tables, not paid tax engines or filing integrations.
-- Never spend money, create accounts or API keys, deploy or publish anything.
+- Never spend money, create accounts or API keys, deploy or publish anything, apart from deploying
+  that one copy when the owner asks for it.
 
 ### Constraints (from the charter)
 - **Backend & DB:** TypeScript on Node.js (`22.22.2+`, `24.15.0+`, or `26+`), Fastify (`src/http/`),
@@ -77,6 +80,7 @@ tests are not in CI; run the ones your change touches.
 - New config goes in `.env` with a placeholder and comment in `.env.example`, and is validated in
   `src/config/env.ts`. Never commit `.env`, keys or databases (`*.db`).
 - Code must run on Windows, macOS and Linux: no hard-coded path separators or shell-only scripts.
+- This repo is public: never commit the hosted copy's hostname, emails, Access team domain or AUD tag.
 - Update `README.md` when you change commands or setup steps, and `docs/api.md` when you change routes.
 - After any dependency change, check `git diff package-lock.json`: npm 11.5.x can drop the
   `@rolldown/binding-*` / `lightningcss-*` optional entries, which breaks Vitest ("Cannot find
