@@ -33,9 +33,9 @@ jobs:
       - run: npm test
 
   mobile:
-    name: Mobile web bundle syncs
+    name: Android app builds
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -45,9 +45,19 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             mobile/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
       - run: npm ci
       - run: npm ci
         working-directory: mobile
-      - run: npm run web:build
-      - run: npx cap sync android
+      - name: Build the web bundle, sync it and build the debug APK
+        run: npm run android:apk
+        working-directory: mobile
+      # The JUnit and Espresso libraries are only used here, so the APK build alone wouldn't catch a
+      # bad update. The device tests are compiled, not run: that needs an emulator.
+      - name: Run the unit tests and compile the device tests
+        run: node scripts/gradle.mjs :app:testDebugUnitTest :app:assembleDebugAndroidTest
         working-directory: mobile

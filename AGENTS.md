@@ -23,8 +23,9 @@ Requires Node `^22.22.2 || ^24.15.0 || >=26` (jsdom needs these versions).
 | Acceptance | `node --test --test-concurrency=1 acceptance/` (slow; Playwright + real server; see `acceptance/README.md`) |
 
 Every change must pass `npm ci`, `npx prisma generate`, `npm test` and `npm run typecheck`
-(`.switchboard/app.json`). CI (`.github/workflows/ci.yml`) runs the same checks. The acceptance
-tests are not in CI; run the ones your change touches.
+(`.switchboard/app.json`). CI (`.github/workflows/ci.yml`) runs the same checks and
+builds the Android app, but not the iOS one. The acceptance tests are not in CI; run the ones your
+change touches.
 
 ## Rules for agents
 
