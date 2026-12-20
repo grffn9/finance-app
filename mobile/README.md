@@ -62,7 +62,7 @@ whether to create a custom hardware profile.
 
 ```sh
 sdkmanager --licenses
-sdkmanager "platform-tools" "emulator" "platforms;android-35" "build-tools;34.0.0" "system-images;android-35;google_apis;x86_64"
+sdkmanager "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
 avdmanager create avd --name finance-api35 --package "system-images;android-35;google_apis;x86_64" --device pixel_6
 ```
 
