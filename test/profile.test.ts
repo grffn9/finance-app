@@ -151,7 +151,7 @@ describe('Financial profile API', () => {
     expect((await app.inject({ method: 'PATCH', url: '/api/profile', headers: { cookie }, payload: { taxRateOverrideBps: 10001 } })).statusCode).toBe(400);
   });
 
-  it('manages non-Plaid savings, investment, and retirement accounts and enforces strict per-user privacy', async () => {
+  it('manages accounts added by hand and enforces strict per-user privacy', async () => {
     const alex = await services.auth.createMember({ username: 'alex', password: 'Alex-pass-123!', displayName: 'Alex' });
     const blair = await services.auth.createMember({ username: 'blair', password: 'Blair-pass-123!', displayName: 'Blair' });
     const alexCookie = await loginCookie('alex', 'Alex-pass-123!');
@@ -209,7 +209,7 @@ describe('Financial profile API', () => {
     const quinn = await services.auth.createMember({ username: 'quinn', password: 'Quinn-pass-123!', displayName: 'Quinn' });
     const cookie = await loginCookie('quinn', 'Quinn-pass-123!');
 
-    // Quinn also has linked Plaid bank accounts alongside non-Plaid Profile accounts.
+    // Quinn also has linked Plaid bank accounts alongside accounts added by hand.
     const conn = await db.connection.create({
       data: { userId: quinn.id, provider: 'plaid', externalId: 'item_quinn', institutionName: 'Ally', accessTokenCiphertext: 'x' },
     });
@@ -229,6 +229,12 @@ describe('Financial profile API', () => {
     const manualSavings = (
       await app.inject({ method: 'POST', url: '/api/profile/accounts', headers: { cookie }, payload: { name: 'Emergency Savings', kind: 'savings', balanceCents: 500_000 } })
     ).json();
+    const manualChecking = (
+      await app.inject({ method: 'POST', url: '/api/profile/accounts', headers: { cookie }, payload: { name: 'Credit union', kind: 'checking', balanceCents: 70_000 } })
+    ).json();
+    const withChecking = (await app.inject({ method: 'GET', url: '/api/simulation', headers: { cookie } })).json();
+    expect(withChecking.derived.assets.cashCents).toBe(1_570_000); // checking added by hand is cash, like savings
+    await app.inject({ method: 'DELETE', url: `/api/profile/accounts/${manualChecking.id}`, headers: { cookie } });
     await app.inject({ method: 'POST', url: '/api/profile/accounts', headers: { cookie }, payload: { name: 'Brokerage', kind: 'investment', balanceCents: 300_000 } });
     await app.inject({ method: 'POST', url: '/api/profile/accounts', headers: { cookie }, payload: { name: 'Quinn Roth IRA', kind: 'retirement', balanceCents: 1_525_000 } });
     await app.inject({ method: 'POST', url: '/api/profile/accounts', headers: { cookie }, payload: { name: 'Work 401k', kind: 'retirement', subtype: 'traditional', balanceCents: 2_000_000 } });

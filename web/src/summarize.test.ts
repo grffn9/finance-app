@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { summarize } from './summarize';
 import { account, connection, debt, debtsResponse } from './test/fixtures';
+import type { ManualAssetAccount } from './types';
 
 describe('summarize', () => {
   it('counts cash only from open checking and savings accounts', () => {
@@ -21,6 +22,27 @@ describe('summarize', () => {
       connection({ id: 'other', accounts: [account({ id: 'g', currentBalanceCents: 2500 })] }),
     ];
     expect(summarize(conns, debtsResponse([])).cashCents).toBe(152500);
+  });
+
+  it('totals savings, investments and retirement, with the accounts added by hand', () => {
+    const conns = [
+      connection({
+        accounts: [
+          account({ id: 'chk', currentBalanceCents: 100000 }),
+          account({ id: 'sav', subtype: 'savings', currentBalanceCents: 50000 }),
+          account({ id: 'cd', subtype: 'cd', currentBalanceCents: 20000 }),
+          account({ id: 'brk', type: 'investment', subtype: 'brokerage', currentBalanceCents: 300000 }),
+          account({ id: 'roth', type: 'investment', subtype: 'roth', currentBalanceCents: 400000 }),
+          account({ id: 'gone', type: 'investment', subtype: 'roth', currentBalanceCents: 999999, isClosed: true }),
+          account({ id: 'card', type: 'credit', subtype: 'credit card', currentBalanceCents: 70000 }),
+        ],
+      }),
+    ];
+    const byHand = (id: string, kind: ManualAssetAccount['kind'], balanceCents: number): ManualAssetAccount => ({
+      id, kind, balanceCents, userId: 'u_alex', name: id, subtype: null, createdAt: '', updatedAt: '',
+    });
+    const s = summarize(conns, debtsResponse([]), [byHand('cu', 'checking', 1000), byHand('jar', 'savings', 2000), byHand('work', 'retirement', 3000)]);
+    expect(s).toMatchObject({ cashCents: 153000, savingsCents: 72000, investmentsCents: 300000, retirementCents: 403000 });
   });
 
   it('passes through total owed and sums known minimum payments', () => {

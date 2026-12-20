@@ -1,8 +1,9 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { type FakeRequest, fakeServer, reply } from '../test/fakeServer';
+import { account, connection } from '../test/fixtures';
 import { blankForm, simulationView } from '../test/simulationFixtures';
 
 beforeEach(() => {
@@ -34,13 +35,20 @@ describe('Financial profile setup and Profile page', () => {
     await userEvent.click(screen.getByRole('button', { name: /^back$/i }));
     expect(screen.getByLabelText(/monthly gross income/i)).toHaveValue('6400');
 
-    // Advance through Bonus, Accounts, Tax location, Bank connections
+    // Advance through Bonus, Accounts, Tax location
     await userEvent.click(screen.getByRole('button', { name: /save and continue/i }));
     await userEvent.type(await screen.findByLabelText(/expected annual bonus/i), '2500');
     await userEvent.click(screen.getByRole('button', { name: /save and continue/i }));
 
-    // Step 3: Non-Plaid savings/investment/retirement accounts
-    expect(await screen.findByRole('heading', { name: /savings, investment, and retirement accounts/i })).toBeInTheDocument();
+    // Step 3: linked banks, and adding by hand what no bank reports
+    expect(await screen.findByRole('heading', { name: 'Your accounts' })).toBeInTheDocument();
+    expect(await screen.findByRole('group', { name: 'Charles Schwab' })).toHaveTextContent('Checking••1111');
+    expect(screen.getByRole('button', { name: 'Connect another bank' })).toBeEnabled();
+    expect(screen.getByRole('heading', { name: /can’t find your bank or account/i })).toBeInTheDocument();
+    // An open form hides the step's own buttons, so moving on can't drop what was typed.
+    await userEvent.click(screen.getByRole('button', { name: 'Add account by hand' }));
+    expect(screen.queryByRole('button', { name: /save and continue/i })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await userEvent.click(screen.getByRole('button', { name: /save and continue/i }));
 
     // Step 4: Tax location with built-in static table + override
@@ -49,11 +57,6 @@ describe('Financial profile setup and Profile page', () => {
     expect(screen.getByText(/built-in static rate for oregon: 9\.9%/i)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText(/custom rate override/i), '7.5');
     expect(screen.getByText(/your override \(7\.5%\) overrides/i)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: /save and continue/i }));
-
-    // Step 5: Bank connections + Finish setup
-    expect(await screen.findByRole('heading', { name: /bank connections/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /connect a bank/i })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: /finish setup/i }));
 
     // Now signed in to main dashboard
@@ -69,7 +72,7 @@ describe('Financial profile setup and Profile page', () => {
     });
   });
 
-  it('handles a pending and failed bank skip, then lets the member add all three account types in Profile', async () => {
+  it('handles a pending and failed finish, then lets the member add every kind of account they have in Profile', async () => {
     const server = fakeServer({
       'GET /api/config': { plaid: null },
       'GET /api/users/u_alex/connections': [],
@@ -88,35 +91,36 @@ describe('Financial profile setup and Profile page', () => {
 
     const first = render(<App />);
     await userEvent.type(await screen.findByLabelText(/monthly gross income/i), '5000');
-    for (const name of ['Income and pay frequency', 'Expected bonuses', 'Savings, investment, and retirement accounts', 'Tax location']) {
+    for (const name of ['Income and pay frequency', 'Expected bonuses', 'Your accounts']) {
       await screen.findByRole('heading', { name });
+      if (name === 'Your accounts') expect(screen.getByRole('button', { name: 'Connect a bank' })).toBeDisabled();
       await userEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
     }
 
-    expect(await screen.findByRole('heading', { name: 'Bank connections' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Connect a bank' })).toBeDisabled();
-    await userEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
+    expect(await screen.findByRole('heading', { name: 'Tax location' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Finish setup' }));
 
     expect(screen.getByRole('status')).toHaveTextContent('Saving your answers');
     expect(screen.queryByRole('heading', { name: /set up your financial profile/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Skip for now' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Finish setup' })).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Profile' })).not.toBeInTheDocument();
     expect(server.profiles.get('u_alex')?.profile.setupCompletedAt).toBeNull();
 
     failSave();
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not save your answers');
-    await userEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Finish setup' }));
     await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
     expect(server.profiles.get('u_alex')?.profile.setupCompletedAt).toEqual(expect.any(String));
 
     const accounts = [
+      { kind: 'checking', name: 'Credit union checking', balance: '300', balanceCents: 30_000 },
       { kind: 'savings', name: 'Emergency fund', balance: '1250', balanceCents: 125_000 },
       { kind: 'investment', name: 'Brokerage', balance: '9000', balanceCents: 900_000 },
       { kind: 'retirement', name: 'Roth IRA', balance: '15250', balanceCents: 1_525_000 },
     ];
     for (const { kind, name, balance } of accounts) {
-      await userEvent.click(screen.getByRole('button', { name: 'Add account' }));
-      const dialog = within(screen.getByRole('dialog', { name: 'Add non-Plaid account' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Add account by hand' }));
+      const dialog = within(screen.getByRole('dialog', { name: 'Add account by hand' }));
       await userEvent.type(dialog.getByLabelText('Account name'), name);
       await userEvent.selectOptions(dialog.getByLabelText('Account type'), kind);
       await userEvent.type(dialog.getByLabelText('Current balance ($)'), balance);
@@ -131,11 +135,11 @@ describe('Financial profile setup and Profile page', () => {
     render(<App />);
     await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
     for (const { name } of accounts) expect(await screen.findByText(name)).toBeInTheDocument();
-    const banks = within(screen.getByRole('region', { name: 'Bank connections' }));
+    const banks = within(screen.getByRole('region', { name: 'Your accounts' }));
     expect(banks.getByRole('button', { name: 'Connect a bank' })).toBeInTheDocument();
   });
 
-  it('edits profile data, adds and updates non-Plaid accounts, and feeds Spending and Simulation', async () => {
+  it('edits profile data, adds accounts by hand, and feeds Spending and Simulation', async () => {
     const form = blankForm();
     form.earners[0]!.grossSalaryCents = 8_520_000;
     const server = fakeServer({
@@ -187,9 +191,9 @@ describe('Financial profile setup and Profile page', () => {
     await userEvent.click(screen.getByRole('button', { name: /^save profile$/i }));
     expect(await screen.findByRole('status')).toHaveTextContent(/profile saved/i);
 
-    // Add a non-Plaid retirement account
+    // Add a retirement account by hand
     await userEvent.click(screen.getByRole('button', { name: /add account/i }));
-    const dialog = screen.getByRole('dialog', { name: /add non-plaid account/i });
+    const dialog = screen.getByRole('dialog', { name: /add account by hand/i });
     await userEvent.type(within(dialog).getByLabelText(/account name/i), 'Quinn Roth IRA');
     await userEvent.selectOptions(within(dialog).getByLabelText(/account type/i), 'retirement');
     await userEvent.type(within(dialog).getByLabelText(/current balance/i), '15250');
@@ -207,6 +211,99 @@ describe('Financial profile setup and Profile page', () => {
     // Simulation tab shows pre-filled profile income
     await userEvent.click(screen.getByRole('tab', { name: 'Simulation' }));
     expect(await screen.findByText(/from your profile: \$7,100\.00\/month gross/i)).toBeInTheDocument();
+  });
+
+  it('warns when an account added by hand looks like a linked one, before and after saving', async () => {
+    fakeServer({
+      'GET /api/users/u_alex/connections': [
+        connection({ accounts: [account(), account({ id: 'roth', name: 'Roth Contributory IRA', mask: '2222', type: 'investment', subtype: 'roth', currentBalanceCents: 1_525_000 })] }),
+      ],
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+    expect(await screen.findByText('Roth Contributory IRA')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add account by hand' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Add account by hand' }));
+    await userEvent.selectOptions(dialog.getByLabelText('Account type'), 'retirement');
+    await userEvent.type(dialog.getByLabelText('Account name'), 'Fidelity Roth IRA');
+    expect(dialog.queryByRole('status')).not.toBeInTheDocument();
+    await userEvent.clear(dialog.getByLabelText('Account name'));
+    await userEvent.type(dialog.getByLabelText('Account name'), 'Schwab Roth');
+    expect(dialog.getByRole('status')).toHaveTextContent('This looks like Roth Contributory IRA ••2222 at Charles Schwab, which is already linked.');
+
+    // Only a warning: it can still be saved, and the list keeps pointing it out until it is removed.
+    await userEvent.type(dialog.getByLabelText('Current balance ($)'), '15000');
+    await userEvent.click(dialog.getByRole('button', { name: 'Save account' }));
+    expect(await screen.findByText(/may be counted twice/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Schwab Roth' }));
+    await waitFor(() => expect(screen.queryByText(/may be counted twice/i)).not.toBeInTheDocument());
+  });
+
+  it('adds, edits and removes a debt by hand from the same list', async () => {
+    let debts = [account({ id: 'd1', name: 'Family loan', mask: null, type: 'loan', subtype: 'personal', currentBalanceCents: 200_000 })];
+    let added = false;
+    const server = fakeServer({
+      'GET /api/users/u_alex/connections': () => [connection(), ...(added && debts.length ? [connection({ id: 'man', provider: 'manual', institutionName: 'Added by hand', accounts: debts })] : [])],
+      'POST /api/users/u_alex/manual-debts': () => ((added = true), reply(201, {})),
+      'PATCH /api/accounts/d1/manual-debt': (req: FakeRequest) => ((debts = debts.map((d) => ({ ...d, currentBalanceCents: Number(req.body?.balanceCents) }))), {}),
+      'DELETE /api/accounts/d1': () => ((debts = []), reply(204)),
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<App />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Add account by hand' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Add account by hand' }));
+    await userEvent.type(dialog.getByLabelText('Account name'), 'Family loan');
+    await userEvent.selectOptions(dialog.getByLabelText('Account type'), 'Personal or store loan');
+    await userEvent.click(dialog.getByRole('button', { name: 'Save account' }));
+    expect(dialog.getByText('Enter the balance owed.')).toBeInTheDocument();
+    await userEvent.type(dialog.getByLabelText(/balance owed/i), '2000');
+    await userEvent.type(dialog.getByLabelText('APR (%)'), '4.5');
+    await userEvent.click(dialog.getByRole('button', { name: 'Save account' }));
+
+    const list = within(await screen.findByRole('list', { name: 'Added by hand' }));
+    expect(list.getByText('$2,000.00')).toBeInTheDocument();
+    const post = server.mutations().find((r) => r.path === '/api/users/u_alex/manual-debts');
+    expect(post?.body).toMatchObject({ name: 'Family loan', type: 'loan', subtype: 'personal', balanceCents: 200_000, aprBps: 450 });
+
+    await userEvent.click(list.getByRole('button', { name: 'Edit Family loan' }));
+    const edit = within(screen.getByRole('dialog', { name: 'Edit Family loan' }));
+    await userEvent.clear(edit.getByLabelText(/balance owed/i));
+    await userEvent.type(edit.getByLabelText(/balance owed/i), '1500');
+    await userEvent.click(edit.getByRole('button', { name: 'Save account' }));
+    expect(await screen.findByText('$1,500.00')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Family loan' }));
+    await waitFor(() => expect(screen.queryByText('Family loan')).not.toBeInTheDocument());
+  });
+
+  it('counts accounts added by hand in the Summary and lists them on Accounts', async () => {
+    const server = fakeServer({
+      'GET /api/users/u_alex/connections': [
+        connection({ accounts: [account({ currentBalanceCents: 100_000 }), account({ id: 'b', name: 'Brokerage', type: 'investment', subtype: 'brokerage', currentBalanceCents: 400_000 })] }),
+      ],
+    });
+    const asset = { userId: 'u_alex', subtype: null, createdAt: '2026-11-05T12:00:00.000Z', updatedAt: '2026-11-05T12:00:00.000Z' };
+    server.routes['GET /api/profile'] = {
+      profile: { userId: 'u_alex', incomeCents: null, payFrequency: null, bonusCents: null, bonusMonths: [], taxState: null, taxRateOverrideBps: null, builtinStateTaxBps: null, effectiveStateTaxBps: null, setupStep: 3, setupCompletedAt: '2026-01-01T00:00:00.000Z' },
+      accounts: [
+        { ...asset, id: 'a1', name: 'Emergency fund', kind: 'savings', balanceCents: 50_000 },
+        { ...asset, id: 'a2', name: 'Work 401(k)', kind: 'retirement', balanceCents: 700_000 },
+      ],
+    };
+    render(<App />);
+
+    const card = within(await screen.findByRole('region', { name: /summary/i })).getByRole('group', { name: 'Savings and investments' });
+    expect(card).toHaveTextContent('$11,500.00');
+    expect(card).toHaveTextContent('savings $500.00 · investments $4,000.00 · retirement $7,000.00');
+    expect(screen.getByRole('group', { name: 'Cash in bank' })).toHaveTextContent('$1,500.00');
+
+    const byHand = within(screen.getByRole('article', { name: 'Savings and investments added by hand' }));
+    expect(byHand.getByText('Work 401(k)')).toBeInTheDocument();
+    await userEvent.click(byHand.getByRole('button', { name: 'Edit on Profile' }));
+    expect(await screen.findByRole('button', { name: 'Edit Emergency fund' })).toBeInTheDocument();
   });
 
   it('keeps the user signed in with a retry screen when loading profile fails with a non-401 error', async () => {

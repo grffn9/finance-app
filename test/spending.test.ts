@@ -99,6 +99,11 @@ describe('Can I buy this?', () => {
       cadence: 'weekly', periodStart: '2026-12-13', periodEnd: '2026-12-19',
     });
     expect((await check(alex, target.id, '5000')).json()).toMatchObject({ verdict: 'over-target', canAfford: false, remainingTargetAfterCents: -2_000 });
+    // Checking and savings added by hand are cash; investments are not.
+    for (const [kind, balanceCents] of [['checking', 700], ['savings', 300], ['investment', 9_000]] as const) {
+      expect((await call(alex, 'POST', '/api/profile/accounts', { name: kind, kind, balanceCents })).statusCode).toBe(201);
+    }
+    expect((await check(alex, target.id, '2000')).json()).toMatchObject({ cashBalanceCents: 21_000 });
     expect(canIBuy(3_000, 5_000, 2_000)).toEqual({ verdict: 'over-buffer', canAfford: false, remainingTargetAfterCents: 2_000, cashBufferAfterCents: -1_000 });
   });
 

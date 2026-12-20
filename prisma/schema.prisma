@@ -436,13 +436,13 @@ model FinancialProfile {
   updatedAt          DateTime  @updatedAt
 }
 
-/// Non-Plaid savings, investment, and retirement accounts owned by and private to a user.
+/// Checking, savings, investment, and retirement accounts added by hand, owned by and private to a user.
 model ManualAssetAccount {
   id           String   @id @default(cuid())
   userId       String
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   name         String
-  /// savings | investment | retirement
+  /// checking | savings | investment | retirement
   kind         String
   /// Optional simulation bucket: savings | taxable | traditional | roth | hsa
   subtype      String?

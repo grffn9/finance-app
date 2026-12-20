@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatCents } from '../format';
-import { type Account, type Connection, type ConnectionStatus, MANUAL_PROVIDER } from '../types';
+import { type Account, type Connection, type ConnectionStatus, MANUAL_PROVIDER, type ManualAssetAccount } from '../types';
 import { SharedBy, ShareToggle } from './ShareToggle';
 
 const STATUS: Record<ConnectionStatus, { label: string; tone: 'ok' | 'warn' | 'bad' }> = {
@@ -20,6 +20,8 @@ const TYPE_LABEL: Record<Account['type'], string> = {
 
 export function AccountsByBank({
   connections,
+  assets = [],
+  onEditAssets,
   meId,
   onSync,
   onReconnect,
@@ -28,6 +30,9 @@ export function AccountsByBank({
   onShareAccount,
 }: {
   connections: Connection[];
+  /** Checking, savings, investment and retirement accounts the signed-in member added by hand. */
+  assets?: ManualAssetAccount[];
+  onEditAssets?: () => void;
   /** The signed-in member: only their own banks get actions and sharing switches. */
   meId: string;
   onSync: (c: Connection) => Promise<unknown>;
@@ -65,7 +70,7 @@ export function AccountsByBank({
   return (
     <section aria-labelledby="accounts-heading" className="section">
       <h2 id="accounts-heading">Accounts</h2>
-      {connections.length === 0 && <p className="card empty muted">No banks connected yet. Use “Connect a bank” to add one.</p>}
+      {connections.length === 0 && assets.length === 0 && <p className="card empty muted">No banks connected yet. Use “Connect a bank” to add one.</p>}
       {connections.map((c) => {
         const status = STATUS[c.status] ?? { label: c.status, tone: 'warn' as const };
         // Debts added by hand: no bank behind them, so nothing to sync or sign in to.
@@ -170,6 +175,43 @@ export function AccountsByBank({
           </article>
         );
       })}
+      {assets.length > 0 && (
+        <article aria-labelledby="bank-assets" className="card bank">
+          <div className="bank-head">
+            <div>
+              <h3 id="bank-assets">Savings and investments added by hand</h3>
+              <div className="bank-meta muted small">
+                <span>Private to you. No bank behind these, so you keep their balances up to date.</span>
+              </div>
+            </div>
+            <button type="button" onClick={onEditAssets}>
+              Edit on Profile
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Account</th>
+                  <th scope="col">Type</th>
+                  <th scope="col" className="num">
+                    Balance
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {assets.map((a) => (
+                  <tr key={a.id}>
+                    <td>{a.name}</td>
+                    <td>{a.kind.charAt(0).toUpperCase() + a.kind.slice(1)}</td>
+                    <td className="num">{formatCents(a.balanceCents)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </article>
+      )}
     </section>
   );
 }

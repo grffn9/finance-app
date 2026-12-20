@@ -455,6 +455,18 @@ pre {
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: var(--gap);
 }
+/* Five cards: three, then two, instead of leaving one alone on its row. */
+@media (min-width: 900px) {
+  .summary {
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .summary > .stat {
+    grid-column: span 2;
+  }
+  .summary > .stat:nth-child(n + 4) {
+    grid-column: span 3;
+  }
+}
 .stat {
   display: flex;
   flex-direction: column;
@@ -1634,6 +1646,24 @@ tr.closed td {
 }
 .profile-account-balance {
   font-weight: 600;
+}
+.profile-accounts p {
+  margin: 0;
+}
+.profile-accounts .profile-account-warning {
+  flex-basis: 100%;
+}
+.profile-accounts .profile-bank-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.profile-accounts-manual {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
 }
 .profile-modal {
   width: 100%;

@@ -315,7 +315,7 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     return s.records.balanceHistory(accountId);
   });
 
-  // ─── Financial profile & non-Plaid asset accounts (strictly private to owner) ─
+  // ─── Financial profile & accounts added by hand (strictly private to owner) ──
 
   app.get('/api/profile', async (req) => {
     const { userId } = userBody.parse(req.query);

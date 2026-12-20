@@ -4,6 +4,13 @@ import type { Summary } from '../summarize';
 
 export function SummaryCards({ summary }: { summary: Summary }) {
   const { nextDue } = summary;
+  const held = (
+    [
+      ['savings', summary.savingsCents],
+      ['investments', summary.investmentsCents],
+      ['retirement', summary.retirementCents],
+    ] as const
+  ).filter(([, cents]) => cents !== 0);
   return (
     <section aria-label="Summary" className="summary">
       <Stat label="Total owed" value={formatCents(summary.totalOwedCents)}>
@@ -14,6 +21,9 @@ export function SummaryCards({ summary }: { summary: Summary }) {
       </Stat>
       <Stat label="Cash in bank" value={formatCents(summary.cashCents)}>
         checking and savings
+      </Stat>
+      <Stat label="Savings and investments" value={formatCents(summary.savingsCents + summary.investmentsCents + summary.retirementCents)}>
+        {held.length > 0 ? held.map(([label, cents]) => `${label} ${formatCents(cents)}`).join(' · ') : 'none added yet'}
       </Stat>
       <Stat label="Next payment" value={nextDue ? <DueValue text={formatDueDate(nextDue.date)} /> : '—'}>
         {nextDue
