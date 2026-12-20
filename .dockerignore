@@ -1,20 +1,22 @@
-node_modules
-dist
-.git
-.gitignore
-.env
-.env.*
-!.env.example
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-prisma/*.db
-secrets
-*.pem
-acceptance
-mobile
-coverage
-.switchboard
-docs
-test
+# Nothing goes to Docker except what the image is built from, so a local .env, database or key file
+# can't end up in it. A new top-level file or folder has to be added here before COPY can see it.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!prisma/schema.prisma
+!public
+!src
+!web
+
+# Never, even inside those folders.
+**/.env*
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/*.pem
+**/*.key
+**/*.log
+**/secrets
+**/node_modules
+**/dist

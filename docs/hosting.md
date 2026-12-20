@@ -28,8 +28,8 @@ Only `GET` and `HEAD` on `/healthz` and `/health` skip Access, for health checks
 With only some of the Access values set, the server stops at startup and names the missing ones. With none of them and no `APP_ENV`, the app
 runs without Access, as it does at home. The startup log line says `"cloudflareAccess":"on"` or `"off"`.
 
-`compose.yml` passes only the variables it lists to the container. If yours doesn't list the Access values and `APP_ENV`, setting them
-in `.env` does nothing.
+`compose.yml` passes the Access values and `APP_ENV` to the container. A copy of it from before 2026-12-20 doesn't, so setting them
+in `.env` does nothing there: take the new file first. After starting, the log has to say `"cloudflareAccess":"on"`.
 
 ## What works differently
 

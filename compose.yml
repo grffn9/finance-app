@@ -17,6 +17,11 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       # Minutes between background syncs of every connection; 0 (default) disables the scheduler.
       SYNC_INTERVAL_MINUTES: ${SYNC_INTERVAL_MINUTES:-0}
+      # Cloudflare Access, only for a copy hosted on your own server. All empty (default) is off.
+      APP_ENV: ${APP_ENV:-}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
       PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
       PLAID_SECRET: ${PLAID_SECRET:-}
       PLAID_ENV: ${PLAID_ENV:-sandbox}
@@ -25,6 +30,11 @@ services:
       PLAID_REDIRECT_URI: ${PLAID_REDIRECT_URI:-}
     volumes:
       - finance_data:/data
+    # The image runs as its "node" user and writes only to /data and /tmp.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     healthcheck:
       test:
         [
