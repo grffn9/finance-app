@@ -199,8 +199,8 @@ node --test --test-concurrency=1 acceptance/   # slow: a real server and browser
 and a fake Plaid. The dashboard lives in `web/src/`: `api.ts` is the typed API client, `summarize.ts`
 and `format.ts` are pure helpers, `plaid.ts` wraps Link, and tests sit next to the code.
 
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests and typecheck
-on every pull request and every push to `main`. It needs no secrets.
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests and typecheck,
+and builds the Android debug APK, on every pull request and every push to `main`. It needs no secrets.
 
 ## License
 

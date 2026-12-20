@@ -24,7 +24,7 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "CI never builds the Android or iOS app, so green checks don't cover these. A person merges them after a build.",
+      "description": "CI builds the Android app but never opens it, and never builds the iOS app. So a person merges these once the checks pass, and builds the iOS app for updates that touch it.",
       "matchFileNames": [
         "mobile/**"
       ],
