@@ -55,14 +55,14 @@ USER node
 
 EXPOSE 3000
 
-# 1. Stop if the data belongs to another user, as it does in volumes from when this image ran as root.
-#    The app would otherwise crash with a SQLite error that doesn't say what to do.
+# 1. Stop if the app can't write its data: /data has no volume on a read-only root, or the volume is
+#    from when this image ran as root. It would otherwise crash with an unclear SQLite error.
 # 2. Apply the schema. Prisma refuses, and the container stops, if that would lose data.
 # 3. Replace the shell with node, so node gets Docker's stop signal.
 CMD ["sh", "-c", "\
   for f in /data /data/finance.db*; do \
     if [ -e $f ] && [ ! -w $f ]; then \
-      echo \"$f is not writable by user $(id -u). See 'Upgrading from an image that ran as root' in README.md.\" >&2; \
+      echo \"$f is not writable by user $(id -u). Mount a volume on /data. If it has one from an image that ran as root, see 'Upgrading' in README.md.\" >&2; \
       exit 1; \
     fi; \
   done; \
