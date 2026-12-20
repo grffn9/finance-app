@@ -43,13 +43,14 @@ COPY public ./public
 RUN mkdir /data && chown node:node /data
 
 # HOME: the root filesystem may be read-only, so anything that wants a cache gets /tmp.
-# CHECKPOINT_DISABLE: Prisma doesn't look for updates when the container starts.
+# CHECKPOINT_DISABLE and NPM_CONFIG_UPDATE_NOTIFIER: Prisma and npm don't look for updates.
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
     DATABASE_URL=file:/data/finance.db \
     HOME=/tmp \
-    CHECKPOINT_DISABLE=1
+    CHECKPOINT_DISABLE=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
 
 USER node
 
