@@ -25,6 +25,11 @@ services:
       PLAID_REDIRECT_URI: ${PLAID_REDIRECT_URI:-}
     volumes:
       - finance_data:/data
+    # The image runs as its "node" user and writes only to /data and /tmp.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     healthcheck:
       test:
         [

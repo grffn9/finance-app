@@ -74,6 +74,17 @@ node --test acceptance/01-docker.test.mjs
 ```
 It builds and starts a separate copy of the stack on a free port, checks its health, the web UI and that data survives a restart, then removes its containers, volume and image.
 
+### Upgrading from an image that ran as root
+
+The container now runs as the unprivileged `node` user with a read-only filesystem. A `finance_data` volume from before that belongs to root, so the new container stops with `/data is not writable` and changes nothing. Give the volume to `node` once:
+
+```bash
+docker compose down
+docker compose build
+docker compose run --rm --user root --cap-add CHOWN app chown -R node:node /data
+docker compose up -d
+```
+
 ## Running it locally
 
 Install and create `.env` as in the demo steps above. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at

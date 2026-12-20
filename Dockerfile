@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim AS base
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends openssl ca-certificates \
@@ -6,22 +6,65 @@ RUN apt-get update \
 
 WORKDIR /app
 
+
+FROM base AS build
+
 COPY package.json package-lock.json ./
-COPY prisma ./prisma
+COPY prisma/schema.prisma ./prisma/
 RUN npm ci && npx prisma generate
 
 COPY tsconfig.json ./
 COPY src ./src
 COPY web ./web
 COPY public ./public
+RUN npm run web:build
 
-RUN npm run web:build && mkdir -p /data
+# Drop the dev dependencies, except tsx, which runs the server, and esbuild, its only dependency.
+# The Prisma CLI stays by itself, as an optional peer of @prisma/client.
+RUN mkdir /keep \
+  && mv node_modules/tsx node_modules/esbuild node_modules/@esbuild /keep/ \
+  && npm prune --omit=dev --no-audit --no-fund \
+  && rm -rf node_modules/@esbuild \
+  && mv /keep/* node_modules/ \
+  && ln -s ../tsx/dist/cli.mjs node_modules/.bin/tsx
 
+
+FROM base
+
+# Everything here stays owned by root, so the app can't change its own code.
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist/web ./dist/web
+COPY package.json tsconfig.json ./
+COPY prisma/schema.prisma ./prisma/
+COPY src ./src
+COPY public ./public
+
+# Docker gives a new named volume the owner of the folder it is mounted over.
+RUN mkdir /data && chown node:node /data
+
+# HOME: the root filesystem may be read-only, so anything that wants a cache gets /tmp.
+# CHECKPOINT_DISABLE: Prisma doesn't look for updates when the container starts.
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
-    DATABASE_URL=file:/data/finance.db
+    DATABASE_URL=file:/data/finance.db \
+    HOME=/tmp \
+    CHECKPOINT_DISABLE=1
+
+USER node
 
 EXPOSE 3000
 
-CMD ["sh", "-c", "./node_modules/.bin/prisma db push --skip-generate && exec node --import tsx src/server.ts"]
+# 1. Stop if the data belongs to another user, as it does in volumes from when this image ran as root.
+#    The app would otherwise crash with a SQLite error that doesn't say what to do.
+# 2. Apply the schema. Prisma refuses, and the container stops, if that would lose data.
+# 3. Replace the shell with node, so node gets Docker's stop signal.
+CMD ["sh", "-c", "\
+  for f in /data /data/finance.db*; do \
+    if [ -e $f ] && [ ! -w $f ]; then \
+      echo \"$f is not writable by user $(id -u). See 'Upgrading from an image that ran as root' in README.md.\" >&2; \
+      exit 1; \
+    fi; \
+  done; \
+  ./node_modules/.bin/prisma db push --skip-generate \
+  && exec node --import tsx src/server.ts"]
