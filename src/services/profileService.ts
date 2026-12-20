@@ -11,7 +11,7 @@ export type AssetBucket = ManualAssetBucket;
 /** Matches the 32-bit Int ceiling used across Account and ManualDebtTerms. */
 const MAX_STORED_CENTS = 2_147_483_647;
 
-export const ASSET_KINDS = ['savings', 'investment', 'retirement'] as const;
+export const ASSET_KINDS = ['checking', 'savings', 'investment', 'retirement'] as const;
 export type AssetKind = (typeof ASSET_KINDS)[number];
 
 export const ASSET_SUBTYPES = ['savings', 'taxable', 'traditional', 'roth', 'hsa'] as const;
@@ -154,7 +154,7 @@ function toAccountView(row: {
 }
 
 /**
- * Per-user financial profile and non-Plaid savings, investment, and retirement accounts.
+ * Per-user financial profile and the checking, savings, investment, and retirement accounts added by hand.
  * Strictly owned by and private to `userId`.
  */
 export class ProfileService {

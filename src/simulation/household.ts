@@ -175,7 +175,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const buckets: Record<RetirementBucket, number> = { traditional: 0, roth: 0, taxable: 0, hsa: 0 };
   for (const a of investmentAccounts) buckets[a.bucket] += a.balanceCents;
 
-  // Non-Plaid savings/investment/retirement accounts belong strictly to their owner and stay live
+  // Accounts added by hand on Profile belong strictly to their owner and stay live
   // in derived assets rather than being frozen into SimulationForm fields.
   let manualCashCents = 0;
   if (viewer.kind === 'user') {

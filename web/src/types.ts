@@ -163,7 +163,7 @@ export interface ManualDebtChanges {
 }
 
 export type PayFrequency = 'WEEKLY' | 'BIWEEKLY' | 'SEMI_MONTHLY' | 'MONTHLY';
-export type AssetKind = 'savings' | 'investment' | 'retirement';
+export type AssetKind = 'checking' | 'savings' | 'investment' | 'retirement';
 export type AssetSubtype = 'savings' | 'taxable' | 'traditional' | 'roth' | 'hsa';
 
 export interface FinancialProfile {

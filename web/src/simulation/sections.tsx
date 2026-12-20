@@ -593,8 +593,8 @@ function AssetsSectionImpl({ view, form, update }: SectionProps) {
       <SectionHead id="sim-assets" title="Savings and retirement">
         {linked
           ? 'Balances come from your linked accounts.'
-          : "Investment accounts aren't linked (Plaid charges for investment data), so enter retirement balances by hand."}
-        {hasManual && ' Totals include your non-Plaid Profile accounts and stay live while fields are left blank.'}
+          : 'No investment or retirement accounts are linked. Connect the bank that holds them, add them on Profile, or enter the balances here.'}
+        {hasManual && ' Totals include the accounts you added by hand on Profile and stay live while fields are left blank.'}
       </SectionHead>
       <Group legend="Balances">
         <Subgroup title="Cash">

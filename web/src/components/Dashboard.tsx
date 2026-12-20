@@ -230,7 +230,12 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
   const shareConnection = (connectionId: string, isShared: boolean) => saveThenRefresh(() => api.setConnectionSharing(connectionId, isShared));
   const shareAccount = (accountId: string, isShared: boolean) => saveThenRefresh(() => api.setAccountSharing(accountId, isShared));
 
-  const summary = useMemo(() => (data ? summarize(data.connections, data.debts) : null), [data]);
+  /** Accounts the signed-in member added by hand: theirs alone, so never part of another member's view. */
+  const assets = useMemo(
+    () => (userId === me.id || userId === HOUSEHOLD ? (profileData?.accounts ?? []) : []),
+    [profileData, userId, me.id],
+  );
+  const summary = useMemo(() => (data ? summarize(data.connections, data.debts, assets) : null), [data, assets]);
   const viewing = users?.find((u) => u.id === userId);
 
   function pickTab(next: Tab) {
@@ -352,6 +357,10 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               linkRevision={linkRevision}
               onProfileChanged={updateProfileData}
               onStartLink={() => startLink()}
+              onDebtsChanged={async () => {
+                setLinkRevision((n) => n + 1);
+                await reload(activeUser.current ?? me.id);
+              }}
               onError={handleError}
             />
           ) : (
@@ -416,6 +425,8 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             />
             <AccountsByBank
               connections={data.connections}
+              assets={assets}
+              onEditAssets={() => pickTab('profile')}
               meId={me.id}
               onShareConnection={(c, isShared) => shareConnection(c.id, isShared)}
               onShareAccount={(a, isShared) => shareAccount(a.id, isShared)}

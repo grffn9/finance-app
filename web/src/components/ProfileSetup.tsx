@@ -1,12 +1,11 @@
 import { type FormEvent, useCallback, useEffect, useId, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
-import { formatCents } from '../format';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import type { AppConfig, Connection, ManualAssetAccount, PayFrequency, ProfileData, SessionUser } from '../types';
+import { AccountsManager } from './AccountsManager';
 import {
   bpsToInput,
   centsToInput,
-  ManualAccountsManager,
   monthsToInput,
   PAY_FREQUENCY_OPTIONS,
   parseBonusMonthsInput,
@@ -18,10 +17,12 @@ import {
 const STEPS = [
   { id: 'income', title: 'Income & pay frequency' },
   { id: 'bonus', title: 'Bonuses' },
-  { id: 'accounts', title: 'Savings, investment & retirement' },
+  { id: 'accounts', title: 'Your accounts' },
   { id: 'tax', title: 'Tax location' },
-  { id: 'banks', title: 'Bank connections' },
 ] as const;
+/** Where banks are linked; a bank that sends the browser away and back resumes here. */
+const ACCOUNTS_STEP = 2;
+const LAST_STEP = STEPS.length - 1;
 
 export function ProfileSetup({
   api,
@@ -40,7 +41,7 @@ export function ProfileSetup({
   onLogout: () => void;
   onUnauthorized: () => void;
 }) {
-  const [step, setStep] = useState(() => Math.max(0, Math.min(STEPS.length - 1, initialData.profile.setupStep)));
+  const [step, setStep] = useState(() => Math.max(0, Math.min(LAST_STEP, initialData.profile.setupStep)));
   const [incomeText, setIncomeText] = useState(() => centsToInput(initialData.profile.incomeCents));
   const [payFrequency, setPayFrequency] = useState<string>(() => initialData.profile.payFrequency ?? '');
   const [bonusText, setBonusText] = useState(() => centsToInput(initialData.profile.bonusCents));
@@ -50,6 +51,8 @@ export function ProfileSetup({
   const [overrideText, setOverrideText] = useState(() => bpsToInput(initialData.profile.taxRateOverrideBps));
   const [connections, setConnections] = useState<Connection[]>([]);
   const [busy, setBusy] = useState(false);
+  /** Moving on would drop what is typed in an open account form, so the step's own buttons wait. */
+  const [accountFormOpen, setAccountFormOpen] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -99,7 +102,7 @@ export function ProfileSetup({
   );
 
   useEffect(() => {
-    if (step !== 4) return;
+    if (step !== ACCOUNTS_STEP) return;
     void loadConnections();
     if (isOAuthReturn()) {
       const saved = linkSession.load();
@@ -188,31 +191,19 @@ export function ProfileSetup({
     }
   }
 
-  async function nextFromTax(e: FormEvent) {
+  async function finishSetup(e: FormEvent) {
     e.preventDefault();
     const parsedOverride = parsePercentBpsInput(overrideText);
     if (parsedOverride.error) return setError(parsedOverride.error);
     setError(null);
-    setBusy(true);
-    try {
-      await api.updateProfile({
-        taxState: taxState || null,
-        taxRateOverrideBps: parsedOverride.value,
-        setupStep: 4,
-      });
-      setStep(4);
-    } catch (err) {
-      handleError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function finishSetup() {
-    setError(null);
     setFinishing(true);
     try {
-      const updated = await api.updateProfile({ setupStep: 4, completeSetup: true });
+      const updated = await api.updateProfile({
+        taxState: taxState || null,
+        taxRateOverrideBps: parsedOverride.value,
+        setupStep: LAST_STEP,
+        completeSetup: true,
+      });
       onComplete(updated);
     } catch (err) {
       handleError(err);
@@ -222,7 +213,6 @@ export function ProfileSetup({
 
   const overrideParsed = parsePercentBpsInput(overrideText);
   const progressPct = Math.round(((step + 1) / STEPS.length) * 100);
-  const plaidBanks = connections.filter((c) => c.provider !== 'manual');
 
   return (
     <div className="app">
@@ -356,34 +346,33 @@ export function ProfileSetup({
 
           {step === 2 && (
             <div className="setup-step">
-              <ManualAccountsManager
-                accounts={accounts}
-                onAdd={async (input) => {
-                  const created = await api.addProfileAccount(input);
-                  setAccounts((prev) => [...prev, created]);
-                }}
-                onUpdate={async (accountId, changes) => {
-                  const updated = await api.updateProfileAccount(accountId, changes);
-                  setAccounts((prev) => prev.map((a) => (a.id === accountId ? updated : a)));
-                }}
-                onDelete={async (accountId) => {
-                  await api.deleteProfileAccount(accountId);
-                  setAccounts((prev) => prev.filter((a) => a.id !== accountId));
-                }}
+              <AccountsManager
+                api={api}
+                user={user}
+                config={config}
+                connections={connections}
+                assets={accounts}
+                onConnect={() => void startBankLink()}
+                onAssetsChange={setAccounts}
+                onDebtsChange={loadConnections}
+                onError={handleError}
+                onFormOpenChange={setAccountFormOpen}
               />
-              <div className="setup-actions">
-                <button type="button" onClick={goBack} disabled={busy}>
-                  Back
-                </button>
-                <button type="button" className="primary" onClick={() => void nextFromAccounts()} disabled={busy}>
-                  {busy ? 'Saving…' : 'Save and continue'}
-                </button>
-              </div>
+              {!accountFormOpen && (
+                <div className="setup-actions">
+                  <button type="button" onClick={goBack} disabled={busy}>
+                    Back
+                  </button>
+                  <button type="button" className="primary" onClick={() => void nextFromAccounts()} disabled={busy}>
+                    {busy ? 'Saving…' : 'Save and continue'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
-          {step === 3 && (
-            <form className="setup-step" onSubmit={nextFromTax} noValidate>
+          {step === LAST_STEP && !finishing && (
+            <form className="setup-step" onSubmit={finishSetup} noValidate>
               <h3>Tax location</h3>
               <p className="muted small">Pick your state to estimate state income tax from the built-in static tables, or enter your own rate override.</p>
               <TaxLocationFields
@@ -398,56 +387,10 @@ export function ProfileSetup({
                   Back
                 </button>
                 <button type="submit" className="primary" disabled={busy}>
-                  {busy ? 'Saving…' : 'Save and continue'}
+                  Finish setup
                 </button>
               </div>
             </form>
-          )}
-
-          {step === 4 && !finishing && (
-            <div className="setup-step">
-              <h3>Bank connections</h3>
-              <p className="muted small">
-                Connect your bank accounts through Plaid to pull balances, debts, and transactions automatically, or skip this step and connect a bank later from Profile.
-              </p>
-
-              <div className="row">
-                <button
-                  type="button"
-                  disabled={!config?.plaid || busy}
-                  title={config && !config.plaid ? 'Plaid is not configured on this server.' : undefined}
-                  onClick={() => void startBankLink()}
-                >
-                  Connect a bank
-                </button>
-                {config && !config.plaid && <span className="muted small">Plaid is not configured on this server; you can link banks later.</span>}
-              </div>
-
-              {plaidBanks.length > 0 && (
-                <ul className="profile-account-list">
-                  {plaidBanks.map((c) => (
-                    <li key={c.id} className="profile-account-row">
-                      <div>
-                        <span className="profile-account-name">{c.institutionName}</span>
-                        <span className="muted small"> · {c.accounts.length} {c.accounts.length === 1 ? 'account' : 'accounts'}</span>
-                      </div>
-                      <span className="num muted small">
-                        {formatCents(c.accounts.reduce((sum, a) => sum + (a.currentBalanceCents ?? 0), 0))}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <div className="setup-actions">
-                <button type="button" onClick={goBack} disabled={busy}>
-                  Back
-                </button>
-                <button type="button" className="primary" onClick={() => void finishSetup()} disabled={busy}>
-                  {config?.plaid ? 'Finish setup' : 'Skip for now'}
-                </button>
-              </div>
-            </div>
           )}
         </section>
       </main>

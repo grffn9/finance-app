@@ -3,7 +3,7 @@ import { MAX_STORED_CENTS, type ManualDebtInput } from '../types';
 import { FormInput, PAYMENT_MATCH_HINT, PAYMENT_MATCH_LABEL, parseTerms, type TermField, TOO_LARGE } from './EditTermsForm';
 
 /** Kinds of debt, stored as the account subtype. Only a credit card is a revolving (credit) account. */
-const KINDS = [
+export const DEBT_KINDS = [
   ['personal', 'Personal or store loan'],
   ['credit card', 'Credit card'],
   ['auto', 'Car loan'],
@@ -14,8 +14,8 @@ const KINDS = [
   ['other', 'Other (tax plan, private loan, …)'],
 ] as const;
 
-type Field = 'name' | 'balance' | 'limit' | TermField;
-type Errors = Partial<Record<Field, string>>;
+export type DebtField = 'name' | 'balance' | 'limit' | TermField;
+type Errors = Partial<Record<DebtField, string>>;
 
 /** Dollars typed as "15,000" or "$1,234.50" → cents. Null when blank, NaN when not a valid amount. */
 function parseDollars(text: string): number | null {
@@ -26,7 +26,7 @@ function parseDollars(text: string): number | null {
 }
 
 /** Validates the add-a-debt form. Exported for tests of the rules alone. */
-export function parseManualDebt(values: Record<Field, string>, kind: string): { debt: ManualDebtInput | null; errors: Errors } {
+export function parseManualDebt(values: Record<DebtField, string>, kind: string): { debt: ManualDebtInput | null; errors: Errors } {
   const { terms, errors: termErrors } = parseTerms(values);
   const errors: Errors = { ...termErrors };
   const isCard = kind === 'credit card';
@@ -51,12 +51,12 @@ export function parseManualDebt(values: Record<Field, string>, kind: string): { 
   };
 }
 
-const blank: Record<Field, string> = { name: '', balance: '', limit: '', apr: '', minimum: '', dueDay: '', paymentMatch: '' };
+const blank: Record<DebtField, string> = { name: '', balance: '', limit: '', apr: '', minimum: '', dueDay: '', paymentMatch: '' };
 
 /** Adds a debt no bank reports: an IRS plan or a private lender. */
 export function AddDebtForm({ onSave, onCancel }: { onSave: (debt: ManualDebtInput) => Promise<boolean>; onCancel: () => void }) {
   const [values, setValues] = useState(blank);
-  const [kind, setKind] = useState<string>(KINDS[0][0]);
+  const [kind, setKind] = useState<string>(DEBT_KINDS[0][0]);
   const [errors, setErrors] = useState<Errors>({});
   const [saving, setSaving] = useState(false);
   const id = useId();
@@ -71,7 +71,7 @@ export function AddDebtForm({ onSave, onCancel }: { onSave: (debt: ManualDebtInp
     if (!ok) setSaving(false);
   }
 
-  const input = (field: Field, label: string, mode: 'decimal' | 'numeric' | 'text' = 'decimal', placeholder?: string, hint?: string) => (
+  const input = (field: DebtField, label: string, mode: 'decimal' | 'numeric' | 'text' = 'decimal', placeholder?: string, hint?: string) => (
     <FormInput
       id={`${id}-${field}`}
       label={label}
@@ -92,7 +92,7 @@ export function AddDebtForm({ onSave, onCancel }: { onSave: (debt: ManualDebtInp
         <label className="field">
           <span>Kind</span>
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            {KINDS.map(([value, label]) => (
+            {DEBT_KINDS.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>

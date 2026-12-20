@@ -1,4 +1,5 @@
-import type { Connection, DebtsResponse } from './types';
+import { assetCategory, isRetirement, linkedCategory } from './accountKinds';
+import type { Connection, DebtsResponse, ManualAssetAccount } from './types';
 
 /** Plaid depository subtypes that match the "checking and savings" label. */
 const CASH_SUBTYPES: ReadonlySet<string> = new Set(['checking', 'savings']);
@@ -17,17 +18,32 @@ export interface Summary {
   minimumDueCents: number;
   /** Debts whose minimum payment is unknown, so `minimumDueCents` is a lower bound. */
   minimumMissingCount: number;
-  /** Money in open checking and savings accounts only (not CDs, money market or investments). */
+  /** Money in open checking and savings accounts only (not CDs, money market or investments), added by hand included. */
   cashCents: number;
+  /** Savings, including money market and CDs. The savings accounts are in `cashCents` too. */
+  savingsCents: number;
+  /** Brokerage and other taxable investments. */
+  investmentsCents: number;
+  /** 401(k)s, IRAs, HSAs and pensions. */
+  retirementCents: number;
   /** The debt with the earliest due date, past or upcoming. */
   nextDue: NextDue | null;
 }
 
-export function summarize(connections: Connection[], { totalOwedCents, debts }: DebtsResponse): Summary {
-  const cashCents = connections
-    .flatMap((c) => c.accounts)
-    .filter((a) => a.type === 'depository' && CASH_SUBTYPES.has(a.subtype ?? '') && !a.isClosed)
-    .reduce((sum, a) => sum + (a.currentBalanceCents ?? 0), 0);
+/** `assets` are the accounts added by hand that belong on this view. */
+export function summarize(connections: Connection[], { totalOwedCents, debts }: DebtsResponse, assets: ManualAssetAccount[] = []): Summary {
+  const held = [
+    ...connections
+      .flatMap((c) => c.accounts)
+      .filter((a) => !a.isClosed)
+      .map((a) => ({
+        cash: a.type === 'depository' && CASH_SUBTYPES.has(a.subtype ?? ''),
+        category: linkedCategory(a),
+        cents: a.currentBalanceCents ?? 0,
+      })),
+    ...assets.map((a) => ({ cash: CASH_SUBTYPES.has(a.kind), category: assetCategory(a), cents: a.balanceCents })),
+  ];
+  const total = (include: (a: (typeof held)[number]) => boolean) => held.reduce((sum, a) => (include(a) ? sum + a.cents : sum), 0);
 
   let minimumDueCents = 0;
   let minimumMissingCount = 0;
@@ -46,5 +62,15 @@ export function summarize(connections: Connection[], { totalOwedCents, debts }: 
     }
   }
 
-  return { totalOwedCents, debtCount: debts.length, minimumDueCents, minimumMissingCount, cashCents, nextDue };
+  return {
+    totalOwedCents,
+    debtCount: debts.length,
+    minimumDueCents,
+    minimumMissingCount,
+    cashCents: total((a) => a.cash),
+    savingsCents: total((a) => a.category === 'savings'),
+    investmentsCents: total((a) => a.category === 'taxable'),
+    retirementCents: total((a) => isRetirement(a.category)),
+    nextDue,
+  };
 }

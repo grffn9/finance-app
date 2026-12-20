@@ -68,6 +68,7 @@ export function FormInput({
   placeholder,
   hint,
   mode = 'text',
+  autoFocus,
   onChange,
 }: {
   id: string;
@@ -77,6 +78,7 @@ export function FormInput({
   placeholder?: string;
   hint?: string;
   mode?: 'decimal' | 'numeric' | 'text';
+  autoFocus?: boolean;
   onChange: (value: string) => void;
 }) {
   const described = [error ? `${id}-err` : null, hint ? `${id}-hint` : null].filter(Boolean).join(' ') || undefined;
@@ -87,6 +89,7 @@ export function FormInput({
         inputMode={mode}
         value={value}
         placeholder={placeholder}
+        autoFocus={autoFocus}
         aria-invalid={error ? true : undefined}
         aria-describedby={described}
         onChange={(e) => onChange(e.target.value)}

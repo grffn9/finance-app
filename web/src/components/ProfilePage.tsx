@@ -1,11 +1,10 @@
 import { type FormEvent, useEffect, useId, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
-import { formatCents } from '../format';
 import type { AppConfig, Connection, PayFrequency, ProfileData, SessionUser } from '../types';
+import { AccountsManager } from './AccountsManager';
 import {
   bpsToInput,
   centsToInput,
-  ManualAccountsManager,
   monthsToInput,
   PAY_FREQUENCY_OPTIONS,
   parseBonusMonthsInput,
@@ -22,6 +21,7 @@ export function ProfilePage({
   linkRevision = 0,
   onProfileChanged,
   onStartLink,
+  onDebtsChanged,
   onError,
 }: {
   api: Api;
@@ -31,6 +31,8 @@ export function ProfilePage({
   linkRevision?: number;
   onProfileChanged: (next: ProfileData) => void;
   onStartLink: () => Promise<boolean> | void;
+  /** A debt was added, changed or removed here; bumps `linkRevision`, which reloads the list. */
+  onDebtsChanged: () => Promise<unknown>;
   onError: (err: unknown) => void;
 }) {
   const { profile, accounts } = profileData;
@@ -74,7 +76,6 @@ export function ProfilePage({
   }, [profile]);
 
   const overrideParsed = parsePercentBpsInput(overrideText);
-  const plaidBanks = connections.filter((c) => c.provider !== 'manual');
 
   async function saveProfile(e: FormEvent) {
     e.preventDefault();
@@ -218,67 +219,21 @@ export function ProfilePage({
         </form>
       </section>
 
-      <section aria-label="Non-Plaid accounts" className="card">
-        <ManualAccountsManager
-          accounts={accounts}
+      <div className="card">
+        <AccountsManager
+          api={api}
+          user={user}
+          config={config}
+          connections={connections}
+          assets={accounts}
           useModal
           onFormOpenChange={setAccountModalOpen}
-          onAdd={async (input) => {
-            const created = await api.addProfileAccount(input);
-            onProfileChanged({ ...profileData, accounts: [...accounts, created] });
-          }}
-          onUpdate={async (accountId, changes) => {
-            const updated = await api.updateProfileAccount(accountId, changes);
-            onProfileChanged({
-              ...profileData,
-              accounts: accounts.map((a) => (a.id === accountId ? updated : a)),
-            });
-          }}
-          onDelete={async (accountId) => {
-            await api.deleteProfileAccount(accountId);
-            onProfileChanged({
-              ...profileData,
-              accounts: accounts.filter((a) => a.id !== accountId),
-            });
-          }}
+          onConnect={() => void onStartLink()}
+          onAssetsChange={(change) => onProfileChanged({ ...profileData, accounts: change(accounts) })}
+          onDebtsChange={onDebtsChanged}
+          onError={onError}
         />
-      </section>
-
-      <section aria-label="Bank connections" aria-hidden={accountModalOpen || undefined} className="card">
-        <div className="section-title-row">
-          <div>
-            <h3>Bank connections</h3>
-            <p className="muted small">Link your bank accounts via Plaid to automatically sync balances and transactions.</p>
-          </div>
-          <button
-            type="button"
-            disabled={!config?.plaid}
-            title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
-            onClick={() => void onStartLink()}
-          >
-            Connect a bank
-          </button>
-        </div>
-        {plaidBanks.length === 0 ? (
-          <p className="muted small" style={{ margin: 0 }}>
-            No Plaid banks connected yet.
-          </p>
-        ) : (
-          <ul className="profile-account-list">
-            {plaidBanks.map((c) => (
-              <li key={c.id} className="profile-account-row">
-                <div>
-                  <span className="profile-account-name">{c.institutionName}</span>
-                  <span className="muted small"> · {c.accounts.length} {c.accounts.length === 1 ? 'account' : 'accounts'}</span>
-                </div>
-                <span className="num muted small">
-                  {formatCents(c.accounts.reduce((sum, a) => sum + (a.currentBalanceCents ?? 0), 0))}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      </div>
     </div>
   );
 }

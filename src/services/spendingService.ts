@@ -162,16 +162,16 @@ export class SpendingService {
     const category = summary.targets.find((target) => target.id === categoryId);
     if (!category) throw new HttpError(404, 'Category target not found');
 
-    const [accounts, manualSavings, profile] = await Promise.all([
+    const [accounts, manualCash, profile] = await Promise.all([
       this.db.account.findMany({
         where: { AND: [visibleAccounts(userViewer(ownerId), 'household'), { type: 'depository', isClosed: false }] },
         select: { currentBalanceCents: true },
       }),
-      this.db.manualAssetAccount.findMany({ where: { userId: ownerId, kind: 'savings' }, select: { balanceCents: true } }),
+      this.db.manualAssetAccount.findMany({ where: { userId: ownerId, kind: { in: ['checking', 'savings'] } }, select: { balanceCents: true } }),
       this.db.financialProfile.findUnique({ where: { userId: ownerId }, select: { minimumCashBufferCents: true } }),
     ]);
     const cashBalanceCents = accounts.reduce((sum, account) => sum + (account.currentBalanceCents ?? 0), 0)
-      + manualSavings.reduce((sum, account) => sum + account.balanceCents, 0);
+      + manualCash.reduce((sum, account) => sum + account.balanceCents, 0);
     const minimumCashBufferCents = profile?.minimumCashBufferCents ?? 0;
     const availableCashCents = cashBalanceCents - minimumCashBufferCents;
     return {
