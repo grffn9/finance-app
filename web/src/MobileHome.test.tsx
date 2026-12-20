@@ -21,6 +21,30 @@ async function signIn() {
   await screen.findByRole('heading', { name: 'Home' });
 }
 
+describe('login on the website its server sent', () => {
+  beforeEach(() => {
+    const mark = document.createElement('meta');
+    mark.name = 'finance-app-server';
+    document.head.append(mark);
+    return () => mark.remove();
+  });
+
+  it.each([['desktop', 1280], ['phone', 390]])('does not ask for a server address on a %s, and ignores one saved earlier', async (_size, width) => {
+    vi.stubGlobal('innerWidth', width);
+    localStorage.setItem('financeApp.serverUrl', 'http://old.example');
+    localStorage.setItem('financeApp.activeConnection', JSON.stringify({ serverUrl: 'http://old.example', token: 'old-session' }));
+    const server = fakeServer({}, { signedInAs: null });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText('Username'), 'sam');
+    expect(screen.queryByLabelText('Server URL')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Password'), 'sam-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    await screen.findByRole('button', { name: 'Log out' });
+    expect(server.requests.every((r) => r.authorization === null && r.url.startsWith('/api/'))).toBe(true);
+    expect(JSON.parse(localStorage.getItem('financeApp.activeConnection')!)).toEqual({ serverUrl: '', token: null });
+  });
+});
+
 describe('remote mobile home', () => {
   it('keeps a new server address but drops an old token when sign-in fails', async () => {
     localStorage.setItem('financeApp.serverUrl', 'http://old.example');

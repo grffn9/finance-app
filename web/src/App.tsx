@@ -132,7 +132,7 @@ export function App() {
   }, [api, auth, profileLoadKey, onUnauthorized, showMobileHome]);
 
   if (auth.status === 'loading') return <p className="muted gate">Loading…</p>;
-  if (auth.status === 'out') return <LoginForm message={auth.message} serverUrl={local.get(KEYS.serverUrl) ?? connection.serverUrl} onSubmit={logIn} />;
+  if (auth.status === 'out') return <LoginForm message={auth.message} serverUrl={servedByItsServer() ? null : (local.get(KEYS.serverUrl) ?? connection.serverUrl)} onSubmit={logIn} />;
   if (showMobileHome) return <MobileHome api={api} user={auth.user} onLogout={logOut} onUnauthorized={onUnauthorized} />;
   if (profileGate.status === 'loading') return <p className="muted gate">Loading…</p>;
   if (profileGate.status === 'error') {
@@ -207,7 +207,14 @@ function isRemoteServer(serverUrl: string): boolean {
   }
 }
 
+/** True on the website, where the server marks the page it sends (src/http/app.ts). The phone app's copy has no mark and must ask. */
+function servedByItsServer(): boolean {
+  return document.querySelector('meta[name="finance-app-server"]') !== null;
+}
+
 function savedConnection(): ConnectionSettings {
+  // An address saved from when the website still asked for one would leave no way to change it.
+  if (servedByItsServer()) return { serverUrl: '', token: null };
   for (const key of [KEYS.activeConnection, KEYS.legacyRemoteSession]) {
     const raw = local.get(key);
     if (!raw) continue;
