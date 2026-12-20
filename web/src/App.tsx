@@ -4,6 +4,7 @@ import { Dashboard } from './components/Dashboard';
 import { LoginForm } from './components/LoginForm';
 import { MobileHome } from './components/MobileHome';
 import { ProfileSetup } from './components/ProfileSetup';
+import { ACCESS_LOGOUT_PATH, browser, servedByItsServer, signsInWithAccess } from './server';
 import { KEYS, local } from './storage';
 import type { AppConfig, ProfileData, SessionUser } from './types';
 
@@ -91,6 +92,11 @@ export function App() {
   );
 
   const logOut = useCallback(async () => {
+    if (signsInWithAccess()) {
+      local.remove(KEYS.userId);
+      browser.open(ACCESS_LOGOUT_PATH);
+      return;
+    }
     // Recorded first, so a reload during the request already stays signed out.
     local.set(KEYS.signedOut, '1');
     try {
@@ -132,6 +138,21 @@ export function App() {
   }, [api, auth, profileLoadKey, onUnauthorized, showMobileHome]);
 
   if (auth.status === 'loading') return <p className="muted gate">Loading…</p>;
+  if (auth.status === 'out' && signsInWithAccess()) {
+    return (
+      <main className="gate">
+        <div className="card gate-card">
+          <h1>Household finances</h1>
+          <p className="notice notice-warn" role="alert">
+            {auth.message ?? "Couldn't sign you in. Reload the page to try again."}
+          </p>
+          <button type="button" className="primary" onClick={() => browser.reload()}>
+            Reload
+          </button>
+        </div>
+      </main>
+    );
+  }
   if (auth.status === 'out') return <LoginForm message={auth.message} serverUrl={servedByItsServer() ? null : (local.get(KEYS.serverUrl) ?? connection.serverUrl)} onSubmit={logIn} />;
   if (showMobileHome) return <MobileHome api={api} user={auth.user} onLogout={logOut} onUnauthorized={onUnauthorized} />;
   if (profileGate.status === 'loading') return <p className="muted gate">Loading…</p>;
@@ -207,11 +228,6 @@ function isRemoteServer(serverUrl: string): boolean {
   }
 }
 
-/** True on the website, where the server marks the page it sends (src/http/app.ts). The phone app's copy has no mark and must ask. */
-function servedByItsServer(): boolean {
-  return document.querySelector('meta[name="finance-app-server"]') !== null;
-}
-
 function savedConnection(): ConnectionSettings {
   // An address saved from when the website still asked for one would leave no way to change it.
   if (servedByItsServer()) return { serverUrl: '', token: null };
@@ -253,7 +269,8 @@ function clearActiveConnectionIfCurrent(connection: ConnectionSettings): void {
 }
 
 function signedOutHere(): boolean {
-  return local.get(KEYS.signedOut) !== null;
+  // A mark left from when this site had its own login form would keep them out for good.
+  return !signsInWithAccess() && local.get(KEYS.signedOut) !== null;
 }
 
 function isPhoneOrNative(): boolean {
