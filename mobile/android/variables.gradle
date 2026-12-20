@@ -1,5 +1,5 @@
 ext {
-    minSdkVersion = 23
+    minSdkVersion = 24
     compileSdkVersion = 36
     // Raising this turns on Android 16 behavior, so try the app on an emulator first.
     targetSdkVersion = 35

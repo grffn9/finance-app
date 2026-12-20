@@ -16,6 +16,8 @@ cd mobile && npx cap sync
 
 Re-run `npm run web:build` and `npx cap sync` after any change under `web/`.
 
+The Android app needs Android 7.0 or newer.
+
 On first launch, enter the self-hosted server's full URL and your member credentials. The app
 remembers the URL and bearer session, and **Log out** clears the session. A blank URL works
 when the web bundle is served from the same origin as the API. The Android debug APK supports
