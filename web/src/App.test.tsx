@@ -52,6 +52,18 @@ describe('login', () => {
     expect(server.session.user).toBeNull();
   });
 
+  it('asks for a reload, and keeps the page, when a Cloudflare Access session in front of the server expires', async () => {
+    fakeServer();
+    render(<App />);
+    await screen.findByRole('heading', { name: /debts/i });
+    vi.stubGlobal('fetch', async () => new Response('<html>Sign in</html>', { status: 401 }));
+
+    await userEvent.click(screen.getByRole('tab', { name: /spending/i }));
+
+    expect((await screen.findAllByText(/reload the page to sign in again/i)).length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+  });
+
   it('stays signed in across a reload: the new page asks the server who is signed in', async () => {
     const server = fakeServer({}, { signedInAs: null });
     const first = render(<App />);

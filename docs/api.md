@@ -2,13 +2,15 @@
 
 Every `/api/*` route except login and logout needs either `Authorization: Bearer $APP_API_KEY` (CLI, scripts, console) or a signed-in session: the HTTP-only `finance_session` cookie the browser gets from login, or the same token sent as a bearer token (for the mobile app). Without one the answer is `401`. `/health`, `/healthz`, the static pages and `/webhooks/plaid` need no login. Passwords are hashed with scrypt; only a SHA-256 of each session token is stored.
 
-API requests from a different origin (including the Capacitor shell) allow CORS for bearer-token clients. Cross-origin cookie credentials are not enabled; the same-origin dashboard continues to use its HTTP-only cookie.
+Behind Cloudflare Access ([hosting.md](hosting.md)) every request except `GET` and `HEAD` on `/health` and `/healthz` also needs a valid Access token for an allowed email, before any of the above. Without one the answer is `403`.
+
+API requests from a different origin (including the Capacitor shell) allow CORS for bearer-token clients (not behind Cloudflare Access, where no other origin is allowed). Cross-origin cookie credentials are not enabled; the same-origin dashboard continues to use its HTTP-only cookie.
 
 **Privacy.** A signed-in member sees their own connections, accounts, debts and transactions plus what other members shared with the household; anything else is left out of lists and totals, and asking for it by id is a `404`. Only the owner can change, delete, sync or share a record: another member gets `403` for a shared record (`404` for an unshared one). Members always act as themselves, so `userId` in bodies and queries may be left out; naming someone else in a change is a `403`. With `APP_API_KEY`, `userId` names the user the call acts for (required when creating records; a record that isn't theirs is a `404`), and lists cover every user. Older databases get their owners filled in on startup and by `npm run sync`.
 
 | Method & path | Purpose |
 |---|---|
-| `POST /api/auth/login` `{username, password}` | Sets the session cookie and returns `{user, token, expiresAt}`. `401` for a wrong username or password. Open without a login. |
+| `POST /api/auth/login` `{username, password}` | Sets the session cookie and returns `{user, token, expiresAt}`. `401` for a wrong username or password. `429` with `Retry-After` (seconds) after 10 tries for a username or 100 in all within 15 minutes, whether or not the username exists; a correct password clears that username's count. Open without a login. |
 | `GET /api/auth/me` · `POST /api/auth/logout` | The signed-in user (`401` when nobody is); end this session and clear the cookie (`204`, open). |
 | `GET /api/members` · `POST /api/members` `{username, password, displayName?, isAdmin?}` | Admins only (`403` for other members; `APP_API_KEY` counts as admin). List household members; add one (`201`, `409` if the username is taken). |
 | `GET /api/users` | Every household member's `id`, `displayName`, `username`, `isAdmin`, `createdAt` (not what they own). Never a password hash. |
@@ -49,4 +51,4 @@ API requests from a different origin (including the Capacitor shell) allow CORS 
 | `POST /api/simulation/runs` | Save the form and submit it. `422` with `missing[]` until required answers are filled in; otherwise `202` with a `runId` and status `running`. The engine runs in the server process, in the background. |
 | `GET /api/simulation/runs/:id` · `GET /api/simulation/runs/latest` | One of your runs' (`APP_API_KEY`: any run's) `status` (`running`, `done` or `failed`), its `results` (scorecard, percentile bands over time, sensitivity runs) once done, or its `error`. `404` if there's no such run, or nothing has been simulated yet. |
 | `GET /api/simulation/runs/:id/paths/:strategyId?run=N` | One strategy's path month by month (each debt, pay, cash, savings, credit, events), replayed from the run's saved inputs: the expected path, or Monte Carlo run `N` (1 = the first). Money is in each month's dollars; divide by `deflators[i]` for today's. `404` for an unknown run or strategy, `400` for a run number out of range. |
-| `POST /webhooks/plaid` | Verifies the `Plaid-Verification` JWT. Unsigned requests get a 401. |
+| `POST /webhooks/plaid` | Verifies the `Plaid-Verification` JWT. Unsigned requests get a 401. Plaid can't reach it behind Cloudflare Access. |
