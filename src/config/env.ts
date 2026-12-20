@@ -11,6 +11,27 @@ const optionalString = z
   .optional()
   .transform((v) => (v && v.trim() !== '' ? v.trim() : undefined));
 
+const emails = z
+  .string()
+  .optional()
+  .transform((v) => (v ?? '').toLowerCase().split(/[\s,;]+/).filter(Boolean));
+
+/** A team domain as people write it (a team name, a host or an https:// address) as the origin that issues its tokens. */
+const teamOrigin = optionalString.transform((v, ctx) => {
+  if (v === undefined) return undefined;
+  const host = v.includes('.') ? v : `${v}.cloudflareaccess.com`;
+  try {
+    const url = new URL(host.includes('://') ? host : `https://${host}`);
+    if (url.protocol === 'https:' && url.href === `${url.origin}/`) return url.origin;
+  } catch {
+    // Not an address: reported below.
+  }
+  ctx.addIssue({ code: 'custom', message: 'must look like https://<team>.cloudflareaccess.com' });
+  return z.NEVER;
+});
+
+const ACCESS_VARS = ['CF_ACCESS_TEAM_DOMAIN', 'CF_ACCESS_AUD', 'ALLOWED_EMAILS'] as const;
+
 const schema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -25,6 +46,11 @@ const schema = z
     PUBLIC_BASE_URL: optionalString,
     SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(0).default(0),
 
+    APP_ENV: optionalString,
+    CF_ACCESS_TEAM_DOMAIN: teamOrigin,
+    CF_ACCESS_AUD: optionalString,
+    ALLOWED_EMAILS: emails,
+
     PLAID_CLIENT_ID: optionalString,
     PLAID_SECRET: optionalString,
     PLAID_ENV: z.enum(['sandbox', 'production']).default('sandbox'),
@@ -35,6 +61,14 @@ const schema = z
   .superRefine((env, ctx) => {
     if (Boolean(env.PLAID_CLIENT_ID) !== Boolean(env.PLAID_SECRET)) {
       ctx.addIssue({ code: 'custom', message: 'Set both PLAID_CLIENT_ID and PLAID_SECRET, or neither' });
+    }
+    // All three or none. With APP_ENV=production none is refused too, so a hosted copy that lost its settings never opens up.
+    const missing = ACCESS_VARS.filter((name) => !env[name]?.length);
+    if (missing.length > 0 && (missing.length < ACCESS_VARS.length || env.APP_ENV?.toLowerCase() === 'production')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Cloudflare Access is missing ${missing.join(', ')}. To run without it, leave ${ACCESS_VARS.join(', ')} and APP_ENV empty`,
+      });
     }
   });
 
@@ -52,3 +86,17 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 }
 
 export const plaidEnabled = (env: Env) => Boolean(env.PLAID_CLIENT_ID && env.PLAID_SECRET);
+
+export interface AccessSettings {
+  /** https://<team>.cloudflareaccess.com: the tokens' issuer, which also publishes its keys. */
+  issuer: string;
+  audience: string;
+  /** Lower case. */
+  allowedEmails: ReadonlySet<string>;
+}
+
+/** The Cloudflare Access settings, or null when the app runs without it. loadEnv has already refused a partial set. */
+export function accessSettings(env: Env): AccessSettings | null {
+  if (!env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD) return null;
+  return { issuer: env.CF_ACCESS_TEAM_DOMAIN, audience: env.CF_ACCESS_AUD, allowedEmails: new Set(env.ALLOWED_EMAILS) };
+}

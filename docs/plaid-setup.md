@@ -32,10 +32,10 @@ Restart the server after changing it, and register the same URI in the Plaid das
 ## 4. Webhooks (optional; scheduled sync works without them)
 1. Expose the server over HTTPS with a tunnel, e.g. `cloudflared tunnel --url http://localhost:3000`.
 2. Put that URL in `PUBLIC_BASE_URL`. Plaid's webhook URL is then set automatically on new links.
-3. Or skip webhooks: set `SYNC_INTERVAL_MINUTES=360`, or schedule `npm run sync`.
+3. Or skip webhooks: set `SYNC_INTERVAL_MINUTES=360`, or schedule `npm run sync`. Behind Cloudflare Access this is the only way, because Plaid can't get through.
 
 **Scheduled sync.** With `SYNC_INTERVAL_MINUTES` above 0 (also passed through `compose.yml`), the server syncs every user's connections on that interval, using the same per-connection sync as `npm run sync` (`src/jobs/syncScheduler.ts`). A tick that comes while the last run is still going is skipped, a webhook sync of the same connection waits its turn in `KeyedSerializer`, one failing connection doesn't stop the others, and the scheduler stops (letting a run in progress finish) on `SIGINT`/`SIGTERM`. Intervals longer than Node's longest timer (about 24.8 days) are honored too. `0` turns it off.
 
 ## 5. Keep these safe
 - **Back up `TOKEN_ENCRYPTION_KEY`** in a password manager. If you lose it, every bank has to be re-linked.
-- The server listens on `127.0.0.1`. Members see only their own records and what others chose to share. Put it behind HTTPS before hosting it anywhere (set `PUBLIC_BASE_URL` to the https address so the session cookie is marked `Secure`), and keep `APP_API_KEY` as secret as an admin password.
+- The server listens on `127.0.0.1`. Members see only their own records and what others chose to share. To host it on your own server, follow [hosting.md](hosting.md): HTTPS behind Cloudflare Access (set `PUBLIC_BASE_URL` to the https address so the session cookie is marked `Secure`), and keep `APP_API_KEY` as secret as an admin password.

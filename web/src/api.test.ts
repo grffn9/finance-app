@@ -46,6 +46,25 @@ describe('api client', () => {
     expect(err).toMatchObject({ status: 401, message: 'Incorrect username or password' });
   });
 
+  it('asks Cloudflare Access for a 401 instead of a redirect, on its own origin only', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, []));
+    const sent = () => new Headers(fetch.mock.calls.at(-1)![1].headers).get('X-Requested-With');
+    await createApi(null, fetch).getUsers();
+    expect(sent()).toBe('XMLHttpRequest');
+    await createApi(null, fetch, window.location.origin).getUsers();
+    expect(sent()).toBe('XMLHttpRequest');
+    await createApi('t', fetch, 'https://home.example').getUsers();
+    expect(sent()).toBeNull();
+  });
+
+  it('tells an expired Cloudflare Access session from an ended login: only a reload helps', async () => {
+    const page = vi.fn(async (_url: string, _init: RequestInit) => new Response('<html>Sign in</html>', { status: 401, headers: { 'Content-Type': 'text/html' } }));
+    const err = await createApi(null, page).getUsers().catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(UnauthorizedError);
+    expect(err).toMatchObject({ status: 401, message: 'Your sign-in to this site has expired. Reload the page to sign in again.' });
+    expect(await createApi('t', page, 'https://home.example').getUsers().catch((e: unknown) => e)).toBeInstanceOf(UnauthorizedError);
+  });
+
   it('sends the API key as a bearer token and parses JSON', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, [{ id: 'u1', displayName: 'Alex' }]));
     const api = createApi('secret-key', fetch);

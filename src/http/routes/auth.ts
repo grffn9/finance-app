@@ -3,7 +3,8 @@ import { z } from 'zod';
 import type { Env } from '../../config/env.js';
 import { safeEqual } from '../../lib/crypto.js';
 import type { AppServices } from '../../container.js';
-import { newMemberSchema, type PublicUser } from '../../services/authService.js';
+import type { LoginLimiter } from '../loginLimiter.js';
+import { newMemberSchema, normalizeUsername, type PublicUser } from '../../services/authService.js';
 import { HttpError } from '../../services/connectionService.js';
 
 /** Who is calling: a person signed in with a session, or a script holding APP_API_KEY. */
@@ -68,12 +69,21 @@ function sessionCookie(env: Env, value: string, maxAgeSeconds: number): string {
 
 const noStore = (reply: FastifyReply) => reply.header('Cache-Control', 'no-store');
 
-export function registerAuthRoutes(app: FastifyInstance, env: Env, s: AppServices) {
+export function registerAuthRoutes(app: FastifyInstance, env: Env, s: AppServices, limiter: LoginLimiter) {
   app.post('/api/auth/login', async (req, reply) => {
     const body = z.object({ username: z.string().min(1).max(200), password: z.string().min(1).max(256) }).parse(req.body);
-    const user = await s.auth.authenticate(body.username, body.password);
     noStore(reply);
+    const caller = req.accessEmail ?? '';
+    const username = normalizeUsername(body.username);
+    const waitSeconds = limiter.tryLogin(caller, username);
+    if (waitSeconds > 0) {
+      const minutes = Math.ceil(waitSeconds / 60);
+      return reply.status(429).header('Retry-After', waitSeconds)
+        .send({ error: `Too many tries to sign in. Wait ${minutes === 1 ? '1 minute' : `${minutes} minutes`} and try again.` });
+    }
+    const user = await s.auth.authenticate(username, body.password);
     if (!user) return reply.status(401).send({ error: 'Incorrect username or password' });
+    limiter.succeeded(caller, username);
     const grant = await s.auth.createSession(user.id);
     reply.header('Set-Cookie', sessionCookie(env, grant.token, Math.max(1, Math.floor((grant.expiresAt.getTime() - Date.now()) / 1000))));
     // The token is also in the body for clients that can't use cookies (the mobile app sends it as a bearer token).

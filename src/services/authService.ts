@@ -17,6 +17,8 @@ export const usernameSchema = z
   .min(2, 'Username must be at least 2 characters')
   .max(64)
   .regex(/^[a-z0-9._-]+$/, 'Username can use letters, numbers, dots, dashes and underscores');
+/** How a typed username is looked up. The login limiter counts by the same form. */
+export const normalizeUsername = (username: string) => username.trim().toLowerCase();
 export const passwordSchema = z.string().min(8, 'Password must be at least 8 characters').max(256);
 const displayNameSchema = z.string().trim().min(1).max(80);
 
@@ -78,7 +80,7 @@ export class AuthService {
 
   /** The user for a username and password, or null. Takes about as long whether or not the username exists. */
   async authenticate(username: string, password: string): Promise<PublicUser | null> {
-    const user = await this.db.user.findUnique({ where: { username: username.trim().toLowerCase() } });
+    const user = await this.db.user.findUnique({ where: { username: normalizeUsername(username) } });
     if (!user?.passwordHash) {
       await burnPasswordCheck(password);
       return null;

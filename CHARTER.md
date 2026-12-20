@@ -7,7 +7,7 @@ Extend the app into a self-hosted, Dockerized, multi-user household finance syst
 ## Non-goals
 
 - **No AI assistant:** No AI assistant, chatbot, LLM, or external AI API calls for advice, categorization, or recurring detection.
-- **No paid services or publishing:** No paid APIs, cloud hosting, Google Play / App Store publishing, or paid developer accounts.
+- **No paid services or publishing:** No paid APIs, cloud hosting, Google Play / App Store publishing, or paid developer accounts. One exception, approved by the owner on 2026-12-20: the owner's own copy may run on their own server behind Cloudflare Access ([docs/hosting.md](docs/hosting.md)).
 - **No real money movement:** Never initiate bank transfers, bill payments, or ACH/card payments; only track balances, recommend payments, and link transactions.
 - **No tax filing or legal advice:** Location tax estimates use built-in editable static rate tables, not paid tax engines or filing integrations.
 
