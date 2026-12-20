@@ -59,6 +59,7 @@ let app: FastifyInstance;
 let port: number;
 beforeAll(async () => {
   app = await build();
+  app.post('/healthz', async () => 'not a health check'); // the same path with another method must not be open
   await app.listen({ host: '127.0.0.1', port: 0 });
   port = (app.server.address() as AddressInfo).port;
 });
