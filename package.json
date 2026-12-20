@@ -17,6 +17,7 @@
     "start": "tsx src/server.ts",
     "sync": "tsx src/jobs/syncAll.ts",
     "user:create": "tsx src/jobs/createUser.ts",
+    "user:login": "node --import tsx src/jobs/userLogin.ts",
     "demo:seed": "tsx src/jobs/seedDemo.ts",
     "dev:demo": "tsx watch src/demo/server.ts",
     "keys:generate": "tsx src/jobs/generateKeys.ts",

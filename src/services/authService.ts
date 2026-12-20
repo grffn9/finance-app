@@ -72,6 +72,62 @@ export class AuthService {
     }
   }
 
+  /**
+   * The person with this id or display name (any letter case). With no name, the only person there is.
+   * Errors list who to choose from: this is for commands run on the server, never for the API.
+   */
+  async findPerson(nameOrId?: string): Promise<PublicUser> {
+    const people = await this.db.user.findMany({ orderBy: { createdAt: 'asc' }, select: publicUserSelect });
+    if (people.length === 0) throw new HttpError(404, 'There is nobody in this database yet. Add a person with `npm run user:create`.');
+    const list = (some: PublicUser[]) =>
+      some.map((p) => `  ${p.id}  "${p.displayName}"${p.username ? `, signs in as ${p.username}` : ', no login'}`).join('\n');
+
+    if (nameOrId === undefined) {
+      if (people.length === 1) return people[0]!;
+      throw new HttpError(400, `There are ${people.length} people. Say which one with --person:\n${list(people)}`);
+    }
+    const byId = people.find((p) => p.id === nameOrId);
+    if (byId) return byId;
+    const key = (name: string) => name.trim().toLowerCase();
+    const named = people.filter((p) => key(p.displayName) === key(nameOrId));
+    if (named.length === 0) throw new HttpError(404, `Nobody here has the name or id "${nameOrId}". The people are:\n${list(people)}`);
+    if (named.length > 1) throw new HttpError(409, `${named.length} people are called "${nameOrId}". Use an id instead:\n${list(named)}`);
+    return named[0]!;
+  }
+
+  /** 409 when someone other than `userId` has this username. */
+  async assertUsernameFree(username: string, userId: string): Promise<void> {
+    const holder = await this.db.user.findUnique({ where: { username }, select: publicUserSelect });
+    if (holder && holder.id !== userId) {
+      throw new HttpError(409, `The username ${username} is already taken by "${holder.displayName}" (id ${holder.id}). Pick another, or give that person a different username first.`);
+    }
+  }
+
+  /**
+   * Sets an existing person's password and, when given, their username and admin rights (`isAdmin`
+   * left out keeps what they have). Ends their sessions, so an old sign-in stops working too.
+   */
+  async setLogin(
+    userId: string,
+    input: { password: string; username?: string; isAdmin?: boolean },
+  ): Promise<{ user: PublicUser; sessionsEnded: number }> {
+    const passwordHash = await hashPassword(input.password);
+    try {
+      const [user, ended] = await this.db.$transaction([
+        this.db.user.update({
+          where: { id: userId },
+          data: { passwordHash, username: input.username, isAdmin: input.isAdmin },
+          select: publicUserSelect,
+        }),
+        this.db.session.deleteMany({ where: { userId } }),
+      ]);
+      return { user, sessionsEnded: ended.count };
+    } catch (err) {
+      if ((err as { code?: string }).code === 'P2002') throw new HttpError(409, 'That username is already taken');
+      throw err;
+    }
+  }
+
   listMembers(): Promise<MemberRow[]> {
     return this.db.user.findMany({ orderBy: { createdAt: 'asc' }, select: memberSelect });
   }
