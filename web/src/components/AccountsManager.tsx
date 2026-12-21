@@ -22,6 +22,7 @@ import {
 } from '../types';
 import { DEBT_KINDS, type DebtField, parseManualDebt } from './AddDebtForm';
 import { FormInput } from './EditTermsForm';
+import { Dialog } from './formDialog';
 import { centsToInput, parseDollarsInput } from './profileForm';
 
 const ASSET_KINDS: ReadonlyArray<readonly [AssetKind, string]> = [
@@ -224,9 +225,9 @@ export function AccountsManager({
 
         {form && !useModal && form}
         {form && useModal && (
-          <div className="sim-edit-overlay" role="dialog" aria-modal="true" aria-label={formTitle(editing)}>
-            <div className="profile-modal card">{form}</div>
-          </div>
+          <Dialog label={formTitle(editing)} onClose={() => open(null)}>
+            {form}
+          </Dialog>
         )}
 
         {rows.length > 0 && (
@@ -399,7 +400,7 @@ function ManualAccountForm({
 
   return (
     <form aria-label={formTitle(editing)} className="terms-form" onSubmit={submit} noValidate>
-      <h4>{formTitle(editing)}</h4>
+      <h4 className="dialog-title">{formTitle(editing)}</h4>
       {failure && (
         <p className="notice notice-bad" role="alert">
           {failure}
@@ -460,7 +461,7 @@ function ManualAccountForm({
           This looks like {describeLinked(twin)}, which is already linked. Adding it by hand too would count it twice.
         </p>
       )}
-      <div className="row">
+      <div className="row dialog-actions">
         <button type="submit" className="primary" disabled={saving}>
           {saving ? 'Saving…' : 'Save account'}
         </button>

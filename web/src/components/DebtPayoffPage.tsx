@@ -5,6 +5,7 @@ import { formatApr, formatCents } from '../format';
 import type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, ProfileData, Scope, SessionUser } from '../types';
 import { DebtPaymentStatus } from './DebtPaymentStatus';
 import { centsToInput, parseDollarsInput } from './profileForm';
+import { PageHeader } from './chrome';
 import { SharedBy, ShareToggle } from './ShareToggle';
 
 interface DebtPayoffPageProps {
@@ -82,28 +83,28 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
 
   return (
     <div className="payoff-page">
-      <section className="card">
-        <div className="section-title-row">
-          <div>
-            <h2 id="payoff-heading">Debt Payoff</h2>
-            <p className="muted small">
-              {scope === 'personal'
-                ? 'Your debts. They are private to you until you share them with the household.'
-                : 'Household: your debts plus what other members have shared. Totals count only these.'}
-            </p>
-          </div>
-          <div className="tabs" role="tablist" aria-label="Debt Payoff view">
-            {(['personal', 'household'] as const).map((s) => (
-              <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
-                {s === 'personal' ? 'Personal' : 'Household'}
-              </button>
-            ))}
-          </div>
+      <PageHeader
+        title="Debt Payoff"
+        id="payoff-heading"
+        description={
+          scope === 'personal'
+            ? 'Your debts. They are private to you until you share them with the household.'
+            : 'Household: your debts plus what other members have shared. Totals count only these.'
+        }
+      >
+        <div className="tabs" role="tablist" aria-label="Debt Payoff view">
+          {(['personal', 'household'] as const).map((s) => (
+            <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
+              {s === 'personal' ? 'Personal' : 'Household'}
+            </button>
+          ))}
         </div>
+      </PageHeader>
+      <section>
         {current === null ? (
-          <p className="muted small" style={{ margin: 0 }}>{loadError ?? 'Loading your payment plan…'}</p>
+          <p className="card empty muted small">{loadError ?? 'Loading your payment plan…'}</p>
         ) : (
-          <dl className="debt-stats payoff-headline">
+          <dl className="payoff-headline">
             <div>
               <dt className="muted small">Total owed</dt>
               <dd>{formatCents(current.totalOwedCents)}</dd>
@@ -234,7 +235,7 @@ function ExtraSection({ plan, busy, onSave }: { plan: PayoffPlanView; busy: bool
 
 function StrategySection({ plan, busy, onActivate }: { plan: PayoffPlanView; busy: boolean; onActivate: (id: string) => void }) {
   return (
-    <section className="card" aria-labelledby="payoff-strategies-heading">
+    <section className="group" aria-labelledby="payoff-strategies-heading">
       <h3 id="payoff-strategies-heading">Compare strategies</h3>
       <p className="muted small">
         Each one pays every minimum first, using {formatCents(plan.monthlyBudgetCents)} a month in total. When a debt is paid off, its money moves on to the next.

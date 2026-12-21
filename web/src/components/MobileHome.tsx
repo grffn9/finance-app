@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
 import { CanIBuy } from './CanIBuy';
+import { formatPlanMonth } from './DebtPayoffPage';
 import { formatCents } from '../format';
 import type { PayoffPlanView, Scope, SessionUser, SpendingSummaryResponse } from '../types';
 
@@ -50,19 +51,22 @@ export function MobileHome({ api, user, onLogout, onUnauthorized }: {
   return (
     <div className="mobile-home">
       <header className="mobile-home-header">
-        <div>
-          <p className="muted small">Signed in as {user.displayName}</p>
-          <h1>Home</h1>
+        <div className="mobile-user">
+          <span className="avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span>
+          <div>
+            <h1>Home</h1>
+            <p className="muted small">Signed in as {user.displayName}</p>
+          </div>
         </div>
         <button type="button" onClick={onLogout}>Log out</button>
       </header>
       <main className="mobile-home-content">
-        <div className="mobile-scope" role="group" aria-label="Progress view">
-          <button type="button" className={scope === 'personal' ? 'primary' : ''} aria-pressed={scope === 'personal'} onClick={() => setScope('personal')}>Personal</button>
-          <button type="button" className={scope === 'household' ? 'primary' : ''} aria-pressed={scope === 'household'} onClick={() => setScope('household')}>Household</button>
+        <div className="mobile-scope segmented" role="group" aria-label="Progress view">
+          <button type="button" className={scope === 'personal' ? 'is-selected' : ''} aria-pressed={scope === 'personal'} onClick={() => setScope('personal')}>Personal</button>
+          <button type="button" className={scope === 'household' ? 'is-selected' : ''} aria-pressed={scope === 'household'} onClick={() => setScope('household')}>Household</button>
         </div>
         {error && <p className="notice notice-bad" role="alert">{error}</p>}
-        {!spending && !payoff && !error && <p className="muted">Loading progress…</p>}
+        {!spending && !payoff && !error && <div className="loading-screen" role="status"><span className="spinner" aria-hidden="true" /><p className="muted">Loading progress…</p></div>}
         {spending && <>
           <CanIBuy api={api} scope={scope} targets={spending.targets.filter((t) => t.userId === user.id)} onLogged={() => setRefresh((n) => n + 1)} onUnauthorized={onUnauthorized} />
           <section aria-labelledby="mobile-budget-heading">
@@ -74,9 +78,9 @@ export function MobileHome({ api, user, onLogout, onUnauthorized }: {
               <ul className="mobile-progress-list">
                 {spending.targets.map((target) => (
                   <li className="card mobile-progress-card" key={target.id}>
-                    <div className="mobile-progress-title"><h3>{target.name}</h3><span className="pill">{target.cadence}</span></div>
+                    <div className="mobile-progress-title"><h3>{target.name}</h3><span className="pill">{target.cadence === 'weekly' ? 'Weekly' : 'Monthly'}</span></div>
                     {scope === 'household' && <p className="muted small">{target.ownerDisplayName}</p>}
-                    <progress value={Math.min(target.spentCents, target.amountCents)} max={Math.max(1, target.amountCents)} aria-label={`${target.name} spent`}/>
+                    <progress className={target.overCents > 0 ? 'is-over' : undefined} value={Math.min(target.spentCents, target.amountCents)} max={Math.max(1, target.amountCents)} aria-label={`${target.name} spent`}/>
                     <div className="mobile-progress-values"><span>Spent {formatCents(target.spentCents)}</span><strong>Remaining {formatCents(target.remainingCents)}</strong></div>
                     <p className="muted small">Target {formatCents(target.amountCents)}</p>
                   </li>
@@ -97,7 +101,7 @@ export function MobileHome({ api, user, onLogout, onUnauthorized }: {
                     {scope === 'household' && <p className="muted small">{debt.ownerDisplayName}</p>}
                     <progress value={Math.min(debt.paidThisCycleCents, Math.max(1, debt.recommendedPaymentCents))} max={Math.max(1, debt.recommendedPaymentCents)} aria-label={`${debt.name} paid this cycle`}/>
                     <div className="mobile-progress-values"><span>Paid this cycle {formatCents(debt.paidThisCycleCents)}</span><strong>Plan {formatCents(debt.recommendedPaymentCents)}</strong></div>
-                    <p className="muted small">{debt.payoffMonth ? `Estimated payoff ${debt.payoffMonth}` : 'Payoff date unavailable'}</p>
+                    <p className="muted small">{debt.payoffMonth ? `Estimated payoff ${formatPlanMonth(debt.payoffMonth)}` : 'Payoff date unavailable'}</p>
                   </li>
                 ))}
               </ul>

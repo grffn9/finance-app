@@ -10,8 +10,10 @@ import { summarize } from '../summarize';
 import type { AppConfig, Connection, DebtsResponse, ProfileData, SessionUser, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
 import { BillsPage } from './BillsPage';
+import { Brand, PageHeader, PageSkeleton } from './chrome';
 import { DebtPayoffPage } from './DebtPayoffPage';
 import { DebtsList } from './DebtsList';
+import { Icon, type IconName } from './icons';
 import { MembersPage } from './MembersPage';
 import { ProfilePage } from './ProfilePage';
 import { SpendingPage } from './SpendingPage';
@@ -27,6 +29,9 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['profile', 'Profile'],
   ['members', 'Members'],
 ];
+const TAB_ICONS: Record<Tab, IconName> = {
+  accounts: 'accounts', spending: 'spending', bills: 'bills', payoff: 'payoff', simulation: 'simulation', profile: 'profile', members: 'members',
+};
 /** Admins only: the server refuses everyone else too. */
 const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' || (user.isAdmin && !signsInWithAccess()));
 
@@ -242,7 +247,17 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     local.set(KEYS.tab, next);
     setError(null);
     setTab(next);
+    document.documentElement.scrollTop = 0; // a new page starts at its top
   }
+
+  const tabLabel = TABS.find(([id]) => id === tab)![1];
+  useEffect(() => {
+    const before = document.title;
+    document.title = `${tabLabel} · Household Finances`;
+    return () => {
+      document.title = before;
+    };
+  }, [tabLabel]);
 
   function pickUser(id: string) {
     local.set(KEYS.userId, id);
@@ -280,55 +295,44 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
 
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <h1>Household finances</h1>
-            {config?.plaid && config.plaid.environment !== 'production' && (
-              <span className="pill">{config.plaid.environment}</span>
-            )}
-          </div>
-          <div role="tablist" aria-label="Sections" className="tabs">
-            {tabsFor(me).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                className="tab"
-                // Debt Payoff opens once its plans are loaded, so it never shows a stale or empty plan.
-                disabled={id === 'payoff' && !payoff.ready}
-                onClick={() => pickTab(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="topbar-actions">
-            {tab === 'accounts' && users && users.length > 0 && (
-              <label className="field-inline">
-                <span>Viewing</span>
-                <select value={userId ?? ''} onChange={(e) => pickUser(e.target.value)}>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.displayName}
-                    </option>
-                  ))}
-                  <option value={HOUSEHOLD}>Household</option>
-                </select>
-              </label>
-            )}
+      <header className="sidebar">
+        <Brand>
+          {config?.plaid && config.plaid.environment !== 'production' && (
+            <span className="env-tag">{config.plaid.environment}</span>
+          )}
+        </Brand>
+        <div role="tablist" aria-label="Sections" className="nav">
+          {tabsFor(me).map(([id, label]) => (
             <button
+              key={id}
               type="button"
-              className="primary"
-              disabled={!config?.plaid}
-              title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
-              onClick={() => void startLink()}
+              role="tab"
+              aria-selected={tab === id}
+              className="nav-item"
+              // Debt Payoff opens once its plans are loaded, so it never shows a stale or empty plan.
+              disabled={id === 'payoff' && !payoff.ready}
+              onClick={() => pickTab(id)}
             >
-              Connect a bank
+              <Icon name={TAB_ICONS[id]} />
+              {label}
             </button>
-            <span className="muted signed-in">Signed in as {me.displayName}</span>
-            <button type="button" onClick={onLogout}>
+          ))}
+        </div>
+        <div className="sidebar-foot">
+          <button
+            type="button"
+            className="sidebar-connect"
+            disabled={!config?.plaid}
+            title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
+            onClick={() => void startLink()}
+          >
+            <Icon name="plus" size={16} />
+            Connect a bank
+          </button>
+          <div className="sidebar-user">
+            <span className="avatar" aria-hidden="true">{me.displayName.slice(0, 1).toUpperCase()}</span>
+            <span className="signed-in">Signed in as {me.displayName}</span>
+            <button type="button" className="sidebar-logout" onClick={onLogout}>
               Log out
             </button>
           </div>
@@ -364,7 +368,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               onError={handleError}
             />
           ) : (
-            <p className="muted">Loading…</p>
+            <PageSkeleton />
           )
         )}
 
@@ -395,6 +399,33 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
           />
         )}
 
+        {tab === 'accounts' && (
+          <PageHeader
+            title="Accounts"
+            description={
+              userId === HOUSEHOLD
+                ? 'Household: your own accounts and debts plus what other members have shared. Totals count only these.'
+                : userId !== null && userId !== me.id && viewing
+                  ? `Only what ${viewing.displayName} has shared with the household.`
+                  : 'Your accounts and debts. They are private to you until you share them with the household.'
+            }
+          >
+            {users && users.length > 0 && (
+              <label className="field-inline">
+                <span>Viewing</span>
+                <select value={userId ?? ''} onChange={(e) => pickUser(e.target.value)}>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.displayName}
+                    </option>
+                  ))}
+                  <option value={HOUSEHOLD}>Household</option>
+                </select>
+              </label>
+            )}
+          </PageHeader>
+        )}
+
         {tab === 'accounts' && users && users.length === 0 && (
           <div className="card empty">
             <p>No users yet. Create one from the project folder:</p>
@@ -402,17 +433,10 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
           </div>
         )}
 
-        {tab === 'accounts' && userId && !data && !error && <p className="muted">Loading…</p>}
+        {tab === 'accounts' && userId && !data && !error && <PageSkeleton />}
 
         {tab === 'accounts' && data && summary && (
           <>
-            <p className="muted small view-hint">
-              {userId === HOUSEHOLD
-                ? 'Household: your own accounts and debts plus what other members have shared. Totals count only these.'
-                : userId !== me.id && viewing
-                  ? `Only what ${viewing.displayName} has shared with the household.`
-                  : 'Your accounts and debts. They are private to you until you share them with the household.'}
-            </p>
             <SummaryCards summary={summary} />
             <DebtsList
               debts={data.debts.debts}
