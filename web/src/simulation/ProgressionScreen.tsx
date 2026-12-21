@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useMemo, useState } from 'react';
+import { Icon } from '../components/icons';
 import { formatCents } from '../format';
 import { formatPercent } from './fields';
 import {
@@ -240,7 +241,8 @@ export function ProgressionScreen({
 
         {currentStep.detectedNote && (
           <div className="sim-detected-banner" role="status">
-            <span>💡 {currentStep.detectedNote}</span>
+            <Icon name="info" size={16} />
+            <span>{currentStep.detectedNote}</span>
           </div>
         )}
       </header>
@@ -252,14 +254,14 @@ export function ProgressionScreen({
       <footer className="sim-progression-footer card">
         <div className="sim-progression-nav-buttons">
           <button type="button" onClick={handleBack} disabled={isFirstStep}>
-            ← Back
+            Back
           </button>
           <button type="button" onClick={onSaveDraft} disabled={busy}>
             Save draft
           </button>
           {!isLastStep ? (
             <button type="button" className="primary" onClick={handleNext}>
-              Next →
+              Next
             </button>
           ) : (
             <button type="button" className="primary" onClick={onSimulate} disabled={busy}>

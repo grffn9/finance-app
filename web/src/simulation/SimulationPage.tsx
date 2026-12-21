@@ -1,5 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Api, ApiError, UnauthorizedError } from '../api';
+import { PageHeader, PageSkeleton } from '../components/chrome';
+import { Modal } from '../components/formDialog';
 import { FormCtx, type FormState } from './controls';
 import { ProgressionScreen } from './ProgressionScreen';
 import { AssetsSection, CreditSection, DebtsSection, IncomeSection, SettingsSection, SpendingSection, StrategiesSection, TaxesSection, type Update } from './sections';
@@ -173,12 +175,13 @@ export function SimulationPage({
       setMissing(fresh.missing);
     });
 
-  if (!view || !form) return <p className="muted">Loading…</p>;
+  if (!view || !form) return <PageSkeleton />;
   const props = { view, form, update };
 
   return (
     <FormCtx.Provider value={ctx}>
       <div className="sim-page">
+        <PageHeader title="Simulation" description="Compare strategies for debt, savings and investing across many random futures." />
         {!editMenuOpen ? (
           <ProgressionScreen
             view={view}
@@ -191,7 +194,7 @@ export function SimulationPage({
             onOpenEditMenu={() => setEditMenuOpen(true)}
           />
         ) : (
-          <div className="sim-edit-overlay" role="dialog" aria-modal="true" aria-label="Edit simulation inputs">
+          <Modal label="Edit simulation inputs" onClose={() => setEditMenuOpen(false)}>
             <div className="sim-edit-overlay-content">
               <header className="sim-edit-overlay-header">
                 <div>
@@ -263,7 +266,7 @@ export function SimulationPage({
                 </div>
               </form>
             </div>
-          </div>
+          </Modal>
         )}
 
         {missing.length > 0 && !editMenuOpen && (

@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useId, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import type { AppConfig, Connection, ManualAssetAccount, PayFrequency, ProfileData, SessionUser } from '../types';
+import { Brand } from './chrome';
 import { AccountsManager } from './AccountsManager';
 import {
   bpsToInput,
@@ -218,9 +219,7 @@ export function ProfileSetup({
     <div className="app">
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand">
-            <h1>Household finances</h1>
-          </div>
+          <Brand />
           <div className="topbar-actions">
             <span className="muted signed-in">Signed in as {user.displayName}</span>
             <button type="button" onClick={onLogout}>

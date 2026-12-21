@@ -30,7 +30,7 @@ export function ShareToggle({
   }
 
   return (
-    <label className="share-toggle small" title={inherited ? 'Shared along with its bank. Stop sharing the bank to make it private.' : undefined}>
+    <label className="share-toggle small" title={inherited ? 'Shared along with its bank. Stop sharing the bank to make it private.' : 'Share with the household'}>
       <input
         type="checkbox"
         aria-label={`Share ${name} with the household`}

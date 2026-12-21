@@ -1,4 +1,12 @@
 import { type FormEvent, useState } from 'react';
+import { Brand } from './chrome';
+import { Icon, type IconName } from './icons';
+
+const POINTS: ReadonlyArray<readonly [IconName, string, string]> = [
+  ['accounts', 'Every balance in one place', 'Banks, cards, loans and accounts you add by hand.'],
+  ['payoff', 'A payoff plan that keeps up', 'What to pay on each debt this month, rebuilt from today’s balances.'],
+  ['lock', 'Private until you share', 'It runs on your household’s own server, and you choose what others see.'],
+];
 
 /** The sign-in screen: each person has their own username and password. `serverUrl` is null on the website, which already knows its server. */
 export function LoginForm({ message, serverUrl, onSubmit }: { message: string | null; serverUrl: string | null; onSubmit: (serverUrl: string, username: string, password: string) => Promise<void> }) {
@@ -19,9 +27,28 @@ export function LoginForm({ message, serverUrl, onSubmit }: { message: string | 
   }
 
   return (
-    <main className="gate">
-      <form className="card gate-card" onSubmit={submit} aria-label="Log in">
-        <h1>Household finances</h1>
+    <main className="login">
+      <section className="login-story" aria-label="About this app">
+        <div>
+          <p className="login-headline">Know what you owe, and what to do about it.</p>
+          <ul>
+            {POINTS.map(([icon, title, text]) => (
+              <li key={icon}>
+                <Icon name={icon} size={20} />
+                <span>
+                  <strong>{title}</strong>
+                  {text}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <svg className="login-steps" viewBox="0 0 600 220" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 20h90v28h80v34h90v26h70v42h95v24h85v30h90v16H0z" />
+        </svg>
+      </section>
+      <form className="login-form" onSubmit={submit} aria-label="Log in">
+        <Brand />
         <p className="muted">Log in with your own username and password.</p>
         {message && (
           <p className="notice notice-warn" role="alert">

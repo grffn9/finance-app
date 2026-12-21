@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, createApi, UnauthorizedError } from './api';
+import { Brand, LoadingScreen } from './components/chrome';
 import { Dashboard } from './components/Dashboard';
 import { LoginForm } from './components/LoginForm';
 import { MobileHome } from './components/MobileHome';
@@ -137,12 +138,12 @@ export function App() {
     };
   }, [api, auth, profileLoadKey, onUnauthorized, showMobileHome]);
 
-  if (auth.status === 'loading') return <p className="muted gate">Loading…</p>;
+  if (auth.status === 'loading') return <LoadingScreen />;
   if (auth.status === 'out' && signsInWithAccess()) {
     return (
       <main className="gate">
         <div className="card gate-card">
-          <h1>Household finances</h1>
+          <Brand />
           <p className="notice notice-warn" role="alert">
             {auth.message ?? "Couldn't sign you in. Reload the page to try again."}
           </p>
@@ -155,12 +156,12 @@ export function App() {
   }
   if (auth.status === 'out') return <LoginForm message={auth.message} serverUrl={servedByItsServer() ? null : (local.get(KEYS.serverUrl) ?? connection.serverUrl)} onSubmit={logIn} />;
   if (showMobileHome) return <MobileHome api={api} user={auth.user} onLogout={logOut} onUnauthorized={onUnauthorized} />;
-  if (profileGate.status === 'loading') return <p className="muted gate">Loading…</p>;
+  if (profileGate.status === 'loading') return <LoadingScreen />;
   if (profileGate.status === 'error') {
     return (
       <main className="gate">
         <div className="card gate-card">
-          <h1>Household finances</h1>
+          <Brand />
           <p className="notice notice-bad" role="alert">
             {profileGate.message}
           </p>
