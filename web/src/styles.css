@@ -688,7 +688,8 @@ p.card.empty {
 }
 
 @media (min-width: 1100px) {
-  .app {
+  /* First-run setup has a top bar and no sidebar, so it stays one column. */
+  .app:has(> .sidebar) {
     display: grid;
     grid-template-columns: 244px minmax(0, 1fr);
   }
@@ -2426,6 +2427,25 @@ tr.closed td {
   }
   .tx-table .tx-description {
     max-width: 180px;
+  }
+}
+/* Tablets and small laptops: category and account names wrap, so a row's actions fit without
+   scrolling sideways. */
+@media (max-width: 1279px) {
+  .tx-table :is(th, td) {
+    padding-inline: 5px;
+  }
+  .tx-table .tx-description {
+    max-width: clamp(100px, 13vw, 140px);
+  }
+  .tx-table td:is(:nth-child(3), :nth-child(4)),
+  .tx-table td:nth-child(3) .pill {
+    white-space: normal;
+  }
+  .tx-table td:nth-child(3) .pill {
+    height: auto;
+    min-height: 22px;
+    padding-block: 2px;
   }
 }
 .tx-credit {
