@@ -58,7 +58,7 @@ export function usePayoffPlans(api: Api) {
 
 /** API calls that can change a payment plan: balances, debts, sharing, income, targets, the plan itself. */
 const PLAN_CHANGES = [
-  'setConnectionSharing', 'setAccountSharing', 'saveDebtTerms', 'addManualDebt', 'updateManualDebt', 'deleteManualDebt', 'syncConnection',
+  'setConnectionSharing', 'setAccountSharing', 'saveDebtTerms', 'setDebtResponsibility', 'addManualDebt', 'updateManualDebt', 'deleteManualDebt', 'syncConnection',
   'removeConnection', 'exchangePublicToken', 'completeReauth', 'updateProfile', 'saveProfile', 'createCategoryTarget', 'updateCategoryTarget',
   'archiveCategoryTarget', 'unarchiveCategoryTarget', 'setCategoryTargetSharing', 'activatePayoffStrategy', 'setExtraOverride',
 ] as const satisfies ReadonlyArray<keyof Api>;

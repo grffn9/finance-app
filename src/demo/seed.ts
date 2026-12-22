@@ -4,6 +4,7 @@ import { MANUAL_PROVIDER } from '../domain/types.js';
 import { hashPassword } from '../lib/password.js';
 import { simulationFormId } from '../services/simulationService.js';
 import { buildDemoForm, buildDemoRows, DEMO_ID_PREFIX } from './build.js';
+import { buildDemoPlan } from './plan.js';
 
 export { DEMO_ID_PREFIX };
 
@@ -68,6 +69,7 @@ export async function seedDemo(db: Db, opts: SeedOptions = {}): Promise<SeedSumm
   const today = opts.today ?? new Date();
   const rows = buildDemoRows(today);
   const form = opts.blankForm ? null : buildDemoForm(rows, today);
+  const plan = buildDemoPlan(rows, today);
   const passwordHash = await hashPassword(DEMO_PASSWORD);
   rows.users = rows.users.map((u, i) => ({ ...u, username: u.id!.slice(DEMO_ID_PREFIX.length), passwordHash, isAdmin: i === 0 }));
   await db.$transaction(
@@ -77,6 +79,10 @@ export async function seedDemo(db: Db, opts: SeedOptions = {}): Promise<SeedSumm
       await tx.user.deleteMany({ where: { id: { startsWith: DEMO_ID_PREFIX } } });
       await tx.simulationRun.deleteMany();
       await tx.simulationForm.deleteMany();
+      // The household plan's own rows aren't tied to a user either.
+      await tx.householdPlan.deleteMany();
+      await tx.planFund.deleteMany();
+      await tx.planBonus.deleteMany();
 
       await tx.user.createMany({ data: rows.users });
       await tx.connection.createMany({ data: rows.connections });
@@ -85,6 +91,14 @@ export async function seedDemo(db: Db, opts: SeedOptions = {}): Promise<SeedSumm
       await tx.manualDebtTerms.createMany({ data: rows.manualTerms });
       await tx.balanceSnapshot.createMany({ data: rows.snapshots });
       await tx.transaction.createMany({ data: rows.transactions });
+      await tx.householdPlan.create({ data: plan.plan });
+      await tx.planMember.createMany({ data: plan.members });
+      await tx.planIncome.createMany({ data: plan.incomes });
+      await tx.planFund.createMany({ data: plan.funds });
+      await tx.planFundEntry.createMany({ data: plan.entries });
+      await tx.planBonus.createMany({ data: plan.bonuses });
+      await tx.recurringSeries.createMany({ data: plan.bills });
+      await tx.categoryTarget.createMany({ data: plan.targets });
       // The same answers for APP_API_KEY ("household") and each demo member's own form: the demo shares
       // everything, so each member sees the whole household.
       if (form) {

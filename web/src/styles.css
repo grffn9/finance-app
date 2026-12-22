@@ -2515,6 +2515,9 @@ tr.closed td {
   justify-content: space-between;
   gap: 12px;
 }
+.mobile-home-header button {
+  min-height: 44px;
+}
 .mobile-home-header h1 {
   font-size: 22px;
 }
@@ -2534,6 +2537,7 @@ tr.closed td {
 }
 .mobile-home-content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 28px;
   padding-top: 4px;
   padding-bottom: 40px;
@@ -2674,4 +2678,388 @@ tr.closed td {
   width: auto;
   height: 32px;
   font-size: 13px;
+}
+
+/* ─── Our plan ───────────────────────────────────────────────────────────── */
+
+/* One column at every width, read top to bottom. Built for a 360px phone first. */
+.plan-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+  max-width: 860px;
+}
+.plan-page :is(p, h2, h3) {
+  margin: 0;
+}
+.plan-page button,
+.plan-page :is(input:not([type='checkbox']), select) {
+  min-height: 44px;
+}
+.plan-page button {
+  height: auto;
+  max-width: 100%;
+  padding-block: 8px;
+  white-space: normal;
+}
+.plan-page .notice {
+  margin: 0;
+}
+.plan-page > .notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.plan-page button.plan-link {
+  flex: none;
+  justify-content: flex-start;
+}
+.plan-asking {
+  background: var(--accent-soft);
+}
+.plan-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.plan-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.plan-section-head > div {
+  min-width: 0;
+}
+.plan-section-head > button {
+  flex: none;
+}
+.plan-section-head p {
+  margin-top: 4px;
+}
+.plan-under-list {
+  justify-self: start;
+}
+.plan-action-error {
+  flex-basis: 100%;
+}
+.text-warn {
+  color: var(--warn);
+}
+
+.plan-start,
+.plan-hero,
+.plan-steps,
+.plan-group,
+.plan-bonus {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.plan-start {
+  gap: 16px;
+  max-width: 620px;
+}
+.plan-hero h2 {
+  font-size: 16px;
+}
+.plan-page .plan-hero-figure {
+  font: 600 clamp(40px, 13vw, 60px)/1.05 var(--font-display);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.plan-steps > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+}
+.plan-steps > div + div {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.plan-steps p {
+  flex: 1 1 260px;
+}
+.plan-group > button {
+  justify-self: start;
+}
+.plan-request {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+}
+.plan-details summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-weight: 500;
+  cursor: pointer;
+}
+.plan-details summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: -3px 0 0 10px;
+  border: solid currentColor;
+  border-width: 0 1.75px 1.75px 0;
+  rotate: 45deg;
+}
+.plan-details[open] summary::after {
+  margin-top: 4px;
+  rotate: 225deg;
+}
+
+/* Label on the left, figure on the right. */
+.plan-figures {
+  margin: 0;
+}
+.plan-figures > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+}
+.plan-figures > div + div {
+  border-top: 1px solid var(--line);
+}
+.plan-figures dt {
+  min-width: 0;
+  color: var(--muted);
+}
+.plan-figures dt span {
+  display: block;
+}
+.plan-figures dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.plan-figures .is-total dt {
+  color: var(--fg);
+  font-weight: 600;
+}
+.plan-figures.card {
+  padding-block: 8px;
+}
+
+.plan-list,
+.plan-share-list,
+.plan-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.plan-list > li + li,
+.plan-share-list > li + li {
+  border-top: 1px solid var(--line);
+}
+.plan-notes {
+  display: grid;
+  gap: 8px;
+}
+.plan-notes li {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.plan-row,
+.plan-tick {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 60px;
+  padding: 10px 20px;
+}
+.plan-share-list .plan-row {
+  padding-inline: 0;
+}
+.plan-income {
+  padding-bottom: 12px;
+}
+.plan-row-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-row-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+.plan-row-end {
+  display: grid;
+  flex: none;
+  justify-items: end;
+  gap: 4px;
+}
+.plan-amount {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.plan-tick {
+  cursor: pointer;
+}
+.plan-page :is(.plan-tick, .plan-choice) input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+.plan-tick.is-done .plan-row-name,
+.plan-tick.is-done .plan-amount {
+  color: var(--muted);
+  font-weight: 500;
+}
+.plan-tick:has(input:disabled) {
+  cursor: default;
+}
+.plan-tick:has(input:focus-visible),
+.plan-choice:has(input:focus-visible) {
+  border-radius: var(--radius-sm);
+  box-shadow: var(--focus);
+}
+.plan-progress {
+  display: grid;
+  gap: 8px;
+}
+.plan-page progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 99px;
+  background: var(--line);
+}
+.plan-page progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.plan-page progress::-webkit-progress-value {
+  border-radius: 99px;
+  background: var(--accent);
+}
+.plan-page progress::-moz-progress-bar {
+  border-radius: 99px;
+  background: var(--accent);
+}
+.plan-fund {
+  display: grid;
+  gap: 8px;
+  padding: 16px 20px;
+}
+.plan-fund .row,
+.plan-income .row {
+  margin-top: 4px;
+}
+.plan-fund-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.plan-fund-head h3 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-fund-head .pill {
+  flex: none;
+}
+.plan-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 28px 40px;
+}
+.plan-columns h3 {
+  margin-bottom: 6px;
+}
+
+.plan-what-if {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+.plan-page fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.plan-page legend {
+  padding: 0 0 8px;
+  font-weight: 600;
+}
+.plan-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+.plan-choice-detail {
+  padding: 0 0 12px 34px;
+}
+.plan-part {
+  display: grid;
+  gap: 8px;
+}
+.plan-page .plan-part {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.plan-part legend {
+  float: left;
+}
+.plan-part legend + * {
+  clear: both;
+}
+.plan-outcome {
+  display: grid;
+  gap: 10px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.plan-outcome td,
+.plan-outcome th {
+  padding: 10px 0 10px 12px;
+}
+.plan-outcome th[scope='row'] {
+  padding-left: 0;
+  white-space: normal;
+}
+.plan-share-list .share-toggle {
+  min-width: 44px;
+  min-height: 44px;
+  margin-right: 0;
+}
+
+@media (max-width: 767px) {
+  .plan-page .card:not(.plan-list) {
+    padding: 16px;
+  }
+  .plan-page .plan-figures.card {
+    padding-block: 6px;
+  }
+  .plan-row,
+  .plan-tick,
+  .plan-fund {
+    padding-inline: 16px;
+  }
+  .plan-page .sim-edit-overlay {
+    padding: 12px;
+  }
 }

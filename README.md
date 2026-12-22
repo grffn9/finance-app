@@ -13,6 +13,8 @@ and works out what to pay on each debt this month.
 
 What it does:
 
+- **Our plan**: one plan a household shares. It shows what is safe to spend until payday, what to pay from this
+  paycheck, money set aside for taxes and trips, and any card that is filling back up.
 - **Debt payoff plans**: compares avalanche, snowball and minimums-only with each one's debt-free
   date and total interest, then recommends a payment per debt from current balances. When a debt
   reaches $0, its minimum moves to the next one.
@@ -159,6 +161,7 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
 | Doc | What's in it |
 |---|---|
 | [docs/dashboard.md](docs/dashboard.md) | What each page does |
+| [docs/household-plan.md](docs/household-plan.md) | How Our plan works out its figures, and who sees it |
 | [docs/api.md](docs/api.md) | Every route, with its auth and privacy rules |
 | [docs/simulation-engine.md](docs/simulation-engine.md) | The strategies, the monthly loop and what the engine leaves out |
 | [docs/moving-an-older-database.md](docs/moving-an-older-database.md) | Moving a database to a new server, including one from before logins |

@@ -67,7 +67,7 @@ describe('DebtPayoffPage', () => {
     await openPayoff();
     expect(figure(/^extra each month$/i)).toBe(formatCents(derived));
     expect(figure(/^from your profile$/i)).toBe(formatCents(derived));
-    expect(figure(/income after estimated tax/i)).toBe(formatCents(takeHome));
+    expect(figure(/income after tax/i)).toBe(formatCents(takeHome));
     expect(figure(/category targets/i)).toBe(`−${formatCents(20_000)}`);
     expect(figure(/your minimum payments/i)).toBe(`−${formatCents(7_500)}`);
 

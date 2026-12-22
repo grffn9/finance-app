@@ -354,11 +354,11 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           ) : (
             <p className="muted" style={{ margin: 0 }} role="status">Loading your spending totals…</p>
           )
-        ) : capacity.monthlyGrossIncomeCents !== null && capacity.estimatedMonthlyTakeHomeCents !== null && capacity.remainingDebtPaydownCapacityCents !== null ? (
+        ) : capacity.estimatedMonthlyTakeHomeCents !== null && capacity.remainingDebtPaydownCapacityCents !== null ? (
           <div className="spending-capacity">
             <Stats
               rows={[
-                ['Monthly gross income', capacity.monthlyGrossIncomeCents],
+                ...(capacity.monthlyGrossIncomeCents !== null ? [['Monthly gross income', capacity.monthlyGrossIncomeCents] as [string, number]] : []),
                 ['Estimated monthly take-home', capacity.estimatedMonthlyTakeHomeCents],
                 ['Minimum payments', capacity.minimumDebtPaymentsCents],
                 ['Active targets (monthly)', capacity.activeTargetsMonthlyCents],
@@ -371,12 +371,12 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
               </p>
             )}
             <p className="muted small" style={{ marginTop: 12, marginBottom: 0 }}>
-              Monthly budget capacity: estimated after-tax monthly take-home from your profile gross income and tax location, minus minimum payments and active category targets.
+              Monthly budget capacity: monthly take-home, minus minimum payments and active category targets. Take-home comes from your paychecks in Our plan, or without any, is estimated from your profile gross income and tax location.
             </p>
           </div>
         ) : (
           <p className="muted" style={{ margin: 0 }}>
-            Set your monthly gross income in Profile to see your monthly budget capacity and remaining debt-paydown capacity.
+            Add your paychecks in Our plan, or set your monthly gross income in Profile, to see your monthly budget capacity and remaining debt-paydown capacity.
           </p>
         )}
       </section>

@@ -53,7 +53,12 @@ export interface DebtView {
   paidThisCycleCents: number;
   /** At least the minimum (or anything, with no minimum known) was paid this cycle, or nothing is owed after paying. */
   paidThisCycle: boolean;
+  /** Set when somebody else pays this debt and the owner only cosigned it: listed, but left out of totals, minimums and payoff plans. */
+  responsibility: { paidBy: string } | null;
 }
+
+/** A debt the household pays itself, not one somebody else pays. */
+export const paidByHousehold = (d: Pick<DebtView, 'responsibility'>) => d.responsibility === null;
 
 export interface ManualTermsInput {
   aprBps?: number | null;
@@ -123,6 +128,7 @@ export class DebtService {
         connection: { include: { user: { select: { displayName: true } } } },
         debtProfile: true,
         manualDebtTerms: true,
+        debtResponsibility: { select: { paidBy: true } },
         linkedPayments: { where: { date: { gte: since } }, select: { amountCents: true, accountId: true, date: true } },
       },
       orderBy: [{ currentBalanceCents: 'desc' }],
@@ -178,6 +184,7 @@ export class DebtService {
         cycleEnd: cycle.end,
         paidThisCycleCents: cycle.paidThisCycleCents,
         paidThisCycle: cycle.paidThisCycle,
+        responsibility: a.debtResponsibility,
       };
     });
   }
@@ -191,6 +198,14 @@ export class DebtService {
       create: { accountId, ...input },
       update: input,
     });
+  }
+
+  /** Records who pays a debt `userId` only cosigned, or clears it (null). Null unless it is `userId`'s open debt. */
+  async setResponsibility(userId: string, accountId: string, paidBy: string | null, now: Date = new Date()): Promise<DebtView | null> {
+    if (!(await this.getDebt(userId, accountId, now))) return null;
+    if (paidBy === null) await this.db.debtResponsibility.deleteMany({ where: { accountId } });
+    else await this.db.debtResponsibility.upsert({ where: { accountId }, create: { accountId, paidBy }, update: { paidBy } });
+    return this.getDebt(userId, accountId, now);
   }
 
   /**

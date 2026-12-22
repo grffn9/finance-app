@@ -180,11 +180,11 @@ function ExtraSection({ plan, busy, onSave }: { plan: PayoffPlanView; busy: bool
         )}
       </dl>
       {income === null ? (
-        <p className="muted small">Set your monthly income in Profile and this is worked out for you: income minus category targets minus minimum payments.</p>
+        <p className="muted small">Add your paychecks in Our plan, or set your monthly income in Profile, and this is worked out for you: income minus category targets minus minimum payments.</p>
       ) : (
         <dl className="debt-stats payoff-breakdown">
           <div>
-            <dt className="muted small">Monthly income after estimated tax</dt>
+            <dt className="muted small">Monthly income after tax</dt>
             <dd>{formatCents(income)}</dd>
           </div>
           <div>
@@ -226,7 +226,7 @@ function ExtraSection({ plan, busy, onSave }: { plan: PayoffPlanView; busy: bool
           )}
         </div>
         <p id={hintId} className="muted small">
-          {formError ?? 'Leave it blank to use the amount worked out from your profile. It updates as your income, targets and minimums change.'}
+          {formError ?? 'Leave it blank to use the amount worked out for you. It updates as your income, targets and minimums change.'}
         </p>
       </form>
     </section>
