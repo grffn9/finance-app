@@ -5,7 +5,7 @@ import type { SimulationView } from '../simulation/types';
 import { refreshingPlansAfterChanges, usePayoffPlans } from '../payoffPlans';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import { signsInWithAccess } from '../server';
-import { KEYS, local } from '../storage';
+import { KEYS, local, session } from '../storage';
 import { summarize } from '../summarize';
 import type { AppConfig, Connection, DebtsResponse, ProfileData, SessionUser, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
@@ -15,12 +15,15 @@ import { DebtPayoffPage } from './DebtPayoffPage';
 import { DebtsList } from './DebtsList';
 import { Icon, type IconName } from './icons';
 import { MembersPage } from './MembersPage';
+import { PlanPage } from './plan/PlanPage';
+import { usePlan } from './plan/usePlan';
 import { ProfilePage } from './ProfilePage';
 import { SpendingPage } from './SpendingPage';
 import { SummaryCards } from './SummaryCards';
 
-type Tab = 'accounts' | 'spending' | 'bills' | 'payoff' | 'simulation' | 'profile' | 'members';
+type Tab = 'plan' | 'accounts' | 'spending' | 'bills' | 'payoff' | 'simulation' | 'profile' | 'members';
 const TABS: ReadonlyArray<readonly [Tab, string]> = [
+  ['plan', 'Our plan'],
   ['accounts', 'Accounts'],
   ['spending', 'Spending'],
   ['bills', 'Bills'],
@@ -30,7 +33,7 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['members', 'Members'],
 ];
 const TAB_ICONS: Record<Tab, IconName> = {
-  accounts: 'accounts', spending: 'spending', bills: 'bills', payoff: 'payoff', simulation: 'simulation', profile: 'profile', members: 'members',
+  plan: 'plan', accounts: 'accounts', spending: 'spending', bills: 'bills', payoff: 'payoff', simulation: 'simulation', profile: 'profile', members: 'members',
 };
 /** Admins only: the server refuses everyone else too. */
 const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' || (user.isAdmin && !signsInWithAccess()));
@@ -41,10 +44,7 @@ const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' ||
  */
 const HOUSEHOLD = 'household';
 
-function savedTab(user: SessionUser): Tab {
-  const saved = local.get(KEYS.tab);
-  return tabsFor(user).some(([id]) => id === saved) ? (saved as Tab) : 'accounts';
-}
+const validTab = (user: SessionUser, saved: string | null): Tab | null => (tabsFor(user).some(([id]) => id === saved) ? (saved as Tab) : null);
 
 interface Data {
   connections: Connection[];
@@ -72,7 +72,12 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
   const [simView, setSimView] = useState<SimulationView | null>(null);
   const [linkRevision, setLinkRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>(() => savedTab(me));
+  /** Picked in this browser tab, so a reload stays on the same page. */
+  const [picked, setPicked] = useState<Tab | null>(() => validTab(me, session.get(KEYS.tab)));
+  const plan = usePlan(baseApi, onUnauthorized);
+  const refreshPlan = plan.refresh;
+  /** Null while it isn't known yet whether to open on the plan: active members do, everyone else on the page they last used. */
+  const tab: Tab | null = picked ?? (plan.openedActive === null ? null : plan.openedActive ? 'plan' : (validTab(me, local.get(KEYS.tab)) ?? 'accounts'));
   const payoff = usePayoffPlans(baseApi);
   const refreshPlans = payoff.refresh;
   /** Every page gets an API whose plan-changing calls also refresh the Debt Payoff plans. */
@@ -150,13 +155,14 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
             else await api.exchangePublicToken(s.userId, publicToken);
             setLinkRevision((n) => n + 1);
+            void refreshPlan();
             await reload(activeUser.current ?? s.userId);
           }),
         onExit: (message) => {
           if (message) setError(message);
         },
       }),
-    [api, reload, run],
+    [api, reload, refreshPlan, run],
   );
 
   /** Banks are always linked for the signed-in member, whoever's data is on screen. */
@@ -245,15 +251,17 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
 
   function pickTab(next: Tab) {
     local.set(KEYS.tab, next);
+    session.set(KEYS.tab, next);
     setError(null);
-    setTab(next);
+    setPicked(next);
+    if (next === 'plan') void refreshPlan(); // other pages change what it is made of
     document.documentElement.scrollTop = 0; // a new page starts at its top
   }
 
-  const tabLabel = TABS.find(([id]) => id === tab)![1];
+  const tabLabel = TABS.find(([id]) => id === tab)?.[1];
   useEffect(() => {
     const before = document.title;
-    document.title = `${tabLabel} · Household Finances`;
+    if (tabLabel) document.title = `${tabLabel} · Household Finances`;
     return () => {
       document.title = before;
     };
@@ -347,6 +355,24 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               Dismiss
             </button>
           </div>
+        )}
+
+        {tab === null && <PageSkeleton />}
+
+        {tab === 'plan' && (
+          <>
+            <PageHeader title="Our plan" description="What is safe to spend, and what to do with this paycheck. Everyone in the plan sees the same page." />
+            <PlanPage
+              api={api}
+              meId={me.id}
+              plan={plan}
+              onUnauthorized={onUnauthorized}
+              onAccountsChanged={() => {
+                setLinkRevision((n) => n + 1);
+                if (userId) void run(() => reload(userId));
+              }}
+            />
+          </>
         )}
 
         {tab === 'simulation' && <SimulationPage api={api} initialView={simView} onError={handleError} />}

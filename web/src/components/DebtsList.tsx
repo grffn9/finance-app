@@ -1,6 +1,6 @@
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
 import { formatApr, formatCents, formatDueDate } from '../format';
-import { type Debt, type DebtTermsInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
+import { type Debt, type DebtEditInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
 import { AddDebtForm } from './AddDebtForm';
 import { EditTermsForm, FormInput, TOO_LARGE } from './EditTermsForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
@@ -23,7 +23,7 @@ export function DebtsList({
   /** The signed-in member: only their own debts can be edited, deleted or shared. */
   meId: string;
   onShare: (debt: Debt, isShared: boolean) => Promise<unknown>;
-  onSaveTerms: (debt: Debt, terms: DebtTermsInput) => Promise<boolean>;
+  onSaveTerms: (debt: Debt, terms: DebtEditInput) => Promise<boolean>;
   onAddDebt: (debt: ManualDebtInput) => Promise<boolean>;
   onUpdateBalance: (debt: Debt, balanceCents: number) => Promise<boolean>;
   onDelete: (debt: Debt) => Promise<boolean>;
@@ -81,6 +81,7 @@ export function DebtsList({
                   <div className="flags">
                     {d.isOverdue && <span className="pill pill-bad">Overdue</span>}
                     <DebtPaymentStatus debt={d} />
+                    {d.responsibility && <span className="pill">Cosigned, paid by {d.responsibility.paidBy}</span>}
                     {!mine && <SharedBy name={d.ownerDisplayName} />}
                     {mine && (
                       <ShareToggle name={d.name} shared={d.isShared} inherited={d.connectionShared} onChange={(next) => onShare(d, next)} />

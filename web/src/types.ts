@@ -117,10 +117,14 @@ export interface Debt {
   paidThisCycleCents: number;
   /** At least the minimum was paid this cycle (or anything, with no minimum), or nothing is owed. */
   paidThisCycle: boolean;
+  /** Set when somebody else pays this debt and the owner only cosigned it: listed, but left out of totals. */
+  responsibility: { paidBy: string } | null;
 }
 
 export interface DebtsResponse {
+  /** Without cosigned debts somebody else pays; those are in `cosignedCents`. */
   totalOwedCents: number;
+  cosignedCents: number;
   debts: Debt[];
 }
 
@@ -135,6 +139,11 @@ export interface DebtTermsInput {
 
 /** The largest amount in cents the server stores on an account or its terms (a 32-bit Int: about $21.4M). */
 export const MAX_STORED_CENTS = 2_147_483_647;
+
+/** What the debt edit form saves: the terms, and who else pays the debt (left out when unchanged; `null` = nobody else). */
+export interface DebtEditInput extends DebtTermsInput {
+  paidBy?: string | null;
+}
 
 /** Provider "manual": the one login per user that holds debts added by hand. */
 export const MANUAL_PROVIDER = 'manual';
@@ -257,3 +266,27 @@ export type {
 } from '../../src/services/spendingService';
 export type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, PayoffStrategyId } from '../../src/domain/payoff';
 export type { PayoffSettings } from '../../src/services/payoffService';
+
+import type { BonusAllocation, PlanBonusView, PlanFundView, PlanIncomeView, HouseholdPlanView } from '../../src/domain/householdPlanTypes';
+
+export type {
+  BonusAllocation, CardWatch, HouseholdPlanResponse, HouseholdPlanView, MonthlyPicture, PaydayItem, PaydayItemKind, PlanBonusView, PlanFundKind,
+  PlanFundView, PlanIncomeView, PlanMemberView, PlanPayFrequency, PlanStrategyId, PlanWarning, SafeToSpend, WhatIfInput, WhatIfOutcome, WhatIfResult,
+} from '../../src/domain/householdPlanTypes';
+
+// Request bodies for the household plan routes (docs/household-plan.md).
+export type PlanSettingsChanges = Partial<Pick<HouseholdPlanView, 'cushionCents' | 'extraDebtMonthlyCents' | 'strategyId' | 'startDate'>>;
+export type PlanIncomeInput = Pick<PlanIncomeView, 'label' | 'netCents' | 'payFrequency' | 'anchorPayday' | 'endsOn'>;
+export type PlanIncomeChanges = Partial<PlanIncomeInput>;
+export type PlanFundInput = Pick<PlanFundView, 'name' | 'kind' | 'targetCents' | 'dueDate' | 'monthlyCents'>;
+export type PlanFundChanges = Partial<PlanFundInput & { isArchived: boolean }>;
+export interface PlanFundEntryInput {
+  /** Below 0 = taken out. */
+  amountCents: number;
+  date: string;
+  note?: string | null;
+}
+export interface PlanBonusInput extends Pick<PlanBonusView, 'label' | 'expectedNetCents' | 'expectedOn'> {
+  allocations: BonusAllocation[];
+}
+export type PlanBonusChanges = Partial<PlanBonusInput>;

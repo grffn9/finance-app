@@ -11,6 +11,7 @@ import {
   isoDayToUtcDate,
   localIsoDay,
   monthlyEquivalentCents,
+  paycheckMonthlyCents,
   periodBounds,
   type SpendingTotals,
   spendingTotals,
@@ -25,7 +26,7 @@ import { debtPaymentMatches } from './categorizationService.js';
 import { unlinkPayment } from './debtPaymentService.js';
 import { refreshSeries } from './recurringService.js';
 import { HttpError } from './connectionService.js';
-import type { DebtService } from './debtService.js';
+import { type DebtService, paidByHousehold } from './debtService.js';
 import type { TransactionView } from './recordsService.js';
 
 const MAX_STORED_CENTS = 2_147_483_647;
@@ -379,9 +380,9 @@ export class SpendingService {
   }
 
   /**
-   * `userId`'s monthly money left for debt, as the Spending page shows it: profile income (after its
-   * estimated taxes) minus their active category targets' monthly equivalents minus their debts'
-   * minimum payments, floored at 0. Read fresh on every call.
+   * `userId`'s monthly money left for debt, as the Spending page shows it: their household-plan
+   * paychecks (or, without any, profile income after its estimated taxes) minus their active category targets' monthly equivalents minus their debts'
+   * minimum payments (not those of cosigned debts somebody else pays), floored at 0. Read fresh on every call.
    */
   async debtCapacity(userId: string, today: Date = new Date()): Promise<SpendingCapacitySummary> {
     const active = await this.db.categoryTarget.findMany({ where: { userId, isArchived: false }, select: { cadence: true, amountCents: true } });
@@ -398,15 +399,25 @@ export class SpendingService {
     if (!userId) {
       return { userId: null, monthlyGrossIncomeCents: null, estimatedMonthlyTakeHomeCents: null, minimumDebtPaymentsCents: 0, activeTargetsMonthlyCents: 0, ...debtPaydownCapacity(null, 0, 0) };
     }
-    const [profile, userDebts] = await Promise.all([
+    const [profile, userDebts, paychecks] = await Promise.all([
       this.db.financialProfile.findUnique({ where: { userId } }),
       this.debts.listDebts(userId, asOfDate, viewer),
+      this.db.planIncome.findMany({
+        where: { userId, user: { planMembership: { is: { status: 'active' } } } },
+        select: { netCents: true, payFrequency: true, endsOn: true },
+      }),
     ]);
     const monthlyGrossIncomeCents = profile?.incomeCents ?? null;
     const taxBps = profile ? effectiveStateTaxBps(profile.taxState, profile.taxRateOverrideBps) : null;
-    const estimatedMonthlyTakeHomeCents =
+    const estimatedFromGross = () =>
       monthlyGrossIncomeCents === null ? null : estimateMonthlyAfterTaxCents(monthlyGrossIncomeCents, taxBps, asOfDate).monthlyNetCents;
-    const minimumDebtPaymentsCents = userDebts.reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0);
+    // Paychecks entered in the household plan are what really lands in the bank, so they beat the tax estimate.
+    const asOf = asOfDate.toISOString().slice(0, 10);
+    const estimatedMonthlyTakeHomeCents =
+      paychecks.length === 0
+        ? estimatedFromGross()
+        : paychecks.reduce((sum, p) => (p.endsOn !== null && p.endsOn < asOf ? sum : sum + paycheckMonthlyCents(p.payFrequency, p.netCents)), 0);
+    const minimumDebtPaymentsCents = userDebts.filter(paidByHousehold).reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0);
     const activeTargetsMonthlyCents = activeTargets.reduce((sum, t) => sum + t.monthlyEquivalentCents, 0);
     return {
       userId,

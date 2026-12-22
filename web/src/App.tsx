@@ -6,7 +6,7 @@ import { LoginForm } from './components/LoginForm';
 import { MobileHome } from './components/MobileHome';
 import { ProfileSetup } from './components/ProfileSetup';
 import { ACCESS_LOGOUT_PATH, browser, servedByItsServer, signsInWithAccess } from './server';
-import { KEYS, local } from './storage';
+import { KEYS, local, session } from './storage';
 import type { AppConfig, ProfileData, SessionUser } from './types';
 
 type Auth = { status: 'loading' } | { status: 'out'; message: string | null } | { status: 'in'; user: SessionUser };
@@ -93,6 +93,7 @@ export function App() {
   );
 
   const logOut = useCallback(async () => {
+    session.remove(KEYS.tab); // the next person starts on their own first page
     if (signsInWithAccess()) {
       local.remove(KEYS.userId);
       browser.open(ACCESS_LOGOUT_PATH);

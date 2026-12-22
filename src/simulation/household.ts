@@ -1,7 +1,7 @@
 import type { Db } from '../db.js';
 import { API_KEY_VIEWER, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { DEBT_ACCOUNT_TYPES, type AccountType, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
-import type { DebtService, TermSource } from '../services/debtService.js';
+import { type DebtService, paidByHousehold, type TermSource } from '../services/debtService.js';
 import {
   cardPaidInFull,
   classifyRetirement,
@@ -127,6 +127,9 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const views = (await debts.listVisibleDebts(viewer, 'household', today)).sort(
     (a, b) => (userOrder.get(a.userId) ?? users.length) - (userOrder.get(b.userId) ?? users.length),
   );
+  // Debts somebody else pays aren't the household's to plan for. They stay in `credit`: a cosigned
+  // card's balance or a missed payment still shows on the cosigner's report.
+  const paidByOthers = new Set(views.filter((v) => !paidByHousehold(v)).map((v) => v.accountId));
   const derivedDebts: DerivedDebt[] = views.map((v) => {
     const a = byId.get(v.accountId);
     const p = a?.debtProfile ?? null;
@@ -198,7 +201,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     users,
     incomeStreams,
     spending: summarizeSpending(txns, today, paymentMatches),
-    debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type)),
+    debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type) && !paidByOthers.has(d.accountId)),
     assets: {
       cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0) + manualCashCents,
       cashAccounts,

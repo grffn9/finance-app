@@ -177,7 +177,7 @@ describe('household members', () => {
     expect(screen.queryByRole('tab', { name: 'Members' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /add a member/i })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/^password/i)).not.toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Accounts', selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Accounts', selected: true })).toBeInTheDocument();
     expect(server.requests.some((r) => r.path === '/api/members')).toBe(false);
   });
 });

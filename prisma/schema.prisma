@@ -46,6 +46,9 @@ model User {
   debtLinkRules       DebtLinkRule[]
   recurringSeries     RecurringSeries[]
   accessEmails        AccessEmail[]
+  planMembership      PlanMember?
+  planIncomes         PlanIncome[]
+  paydayChecks        PaydayCheck[]
 }
 
 /// Whose profile an email opens when Cloudflare Access signs people in (SIGN_IN_WITH_ACCESS). Never sent to other members.
@@ -105,22 +108,22 @@ model Connection {
 }
 
 model Account {
-  id                    String            @id @default(cuid())
+  id                    String              @id @default(cuid())
   connectionId          String
-  connection            Connection        @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  connection            Connection          @relation(fields: [connectionId], references: [id], onDelete: Cascade)
   /// Owner; always the connection's user. Null only on rows from before ownership columns existed.
   userId                String?
-  user                  User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                  User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
   externalId            String
   name                  String
   officialName          String?
   mask                  String?
   type                  String // depository | credit | loan | investment | other
   subtype               String?
-  currency              String            @default("USD")
-  isClosed              Boolean           @default(false)
+  currency              String              @default("USD")
+  isClosed              Boolean             @default(false)
   /// Shared with the household: other members see this account, its debt terms and its transactions.
-  isShared              Boolean           @default(false)
+  isShared              Boolean             @default(false)
   // Latest balance, denormalized for cheap reads. History lives in BalanceSnapshot.
   currentBalanceCents   Int?
   availableBalanceCents Int?
@@ -131,14 +134,15 @@ model Account {
   /// Deposit accounts: APY in basis points, when the institution reports it.
   apyBps                Int?
   balanceAsOf           DateTime?
-  createdAt             DateTime          @default(now())
-  updatedAt             DateTime          @updatedAt
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
   balances              BalanceSnapshot[]
   transactions          Transaction[]
   debtProfile           DebtProfile?
   manualDebtTerms       ManualDebtTerms?
+  debtResponsibility    DebtResponsibility?
   /// Debts: payments (from any account, or logged by hand) linked to this debt.
-  linkedPayments        Transaction[]     @relation("DebtPayments")
+  linkedPayments        Transaction[]       @relation("DebtPayments")
   /// Debts: the owner's rules that link future synced payments to this debt.
   debtLinkRules         DebtLinkRule[]
 
@@ -411,29 +415,29 @@ model SimulationRun {
 /// Per-user financial profile from the one-time setup wizard and editable in Profile anytime.
 /// Owned by and private to its user.
 model FinancialProfile {
-  id                 String    @id @default(cuid())
-  userId             String    @unique
-  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                     String    @id @default(cuid())
+  userId                 String    @unique
+  user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// Monthly income in cents.
-  incomeCents        Int?
+  incomeCents            Int?
   /// Cash the owner reserves before a purchase can be considered affordable.
-  minimumCashBufferCents Int @default(0)
+  minimumCashBufferCents Int       @default(0)
   /// WEEKLY | BIWEEKLY | SEMI_MONTHLY | MONTHLY
-  payFrequency       String?
+  payFrequency           String?
   /// Expected annual bonus in cents.
-  bonusCents         Int?
+  bonusCents             Int?
   /// JSON-encoded array of calendar months (1-12) when bonuses are paid.
-  bonusMonthsJson    String?
+  bonusMonthsJson        String?
   /// Two-letter US state code for built-in static tax rate lookup.
-  taxState           String?
+  taxState               String?
   /// User override of the state tax rate in basis points. Null uses the built-in static table.
-  taxRateOverrideBps Int?
+  taxRateOverrideBps     Int?
   /// Setup wizard step index (0-based) so an unfinished setup resumes where the user left off.
-  setupStep          Int       @default(0)
+  setupStep              Int       @default(0)
   /// Set when the user finishes the one-time setup wizard; null while incomplete.
-  setupCompletedAt   DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  setupCompletedAt       DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 }
 
 /// Checking, savings, investment, and retirement accounts added by hand, owned by and private to a user.
@@ -495,4 +499,116 @@ model PayoffPlan {
   extraOverrideCents Int?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
+}
+
+/// The household's one shared plan (docs/household-plan.md). A single row, id "household", made by the first member who starts it.
+model HouseholdPlan {
+  id                    String   @id @default("household")
+  /// YYYY-MM-DD. Card balances are compared with what they were on this day.
+  startDate             String
+  /// Checking money the plan never counts as safe to spend.
+  cushionCents          Int      @default(0)
+  /// Extra toward debt each month, on top of minimums.
+  extraDebtMonthlyCents Int      @default(0)
+  /// avalanche | snowball
+  strategyId            String   @default("avalanche")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+/// Who is in the household plan. Only active members can read or change it; a pending one waits for an active member's approval.
+model PlanMember {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// active | pending
+  status    String
+  createdAt DateTime @default(now())
+}
+
+/// A paycheck as it lands in the bank, after tax and deductions. Every active member sees it; only its owner changes it.
+model PlanIncome {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label        String
+  netCents     Int
+  /// WEEKLY | BIWEEKLY | SEMI_MONTHLY | MONTHLY
+  payFrequency String
+  /// Any real payday (YYYY-MM-DD); the others are counted from it.
+  anchorPayday String
+  /// Last day this income is expected (a contract's end), YYYY-MM-DD; null when open-ended.
+  endsOn       String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([userId])
+}
+
+/// Money set aside for a known cost (taxes, travel, appliances). Shared by the plan's members.
+model PlanFund {
+  id           String          @id @default(cuid())
+  name         String
+  /// tax | travel | car | home | emergency | other. A tax fund is filled before anything optional.
+  kind         String
+  targetCents  Int
+  /// When the money is needed (YYYY-MM-DD); null for a standing fund.
+  dueDate      String?
+  monthlyCents Int
+  isArchived   Boolean         @default(false)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  entries      PlanFundEntry[]
+}
+
+/// Append-only: money put into (> 0) or taken out of (< 0) a fund. A fund's balance is the sum.
+model PlanFundEntry {
+  id            String   @id @default(cuid())
+  fundId        String
+  fund          PlanFund @relation(fields: [fundId], references: [id], onDelete: Cascade)
+  amountCents   Int
+  date          String
+  note          String?
+  /// The payday checkmark that made this entry; unticking it removes the entry.
+  paydayCheckId String?  @unique
+  createdAt     DateTime @default(now())
+
+  @@index([fundId])
+}
+
+/// One ticked item on a payday list.
+model PaydayCheck {
+  id          String   @id @default(cuid())
+  /// First day of the pay period (YYYY-MM-DD).
+  periodStart String
+  /// "bill:<id>:<due>" | "debt:<accountId>" | "fund:<id>" | "cards" | "extra"
+  itemKey     String
+  amountCents Int
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@unique([periodStart, itemKey])
+}
+
+/// How a bonus will be divided, decided before it arrives.
+model PlanBonus {
+  id               String   @id @default(cuid())
+  label            String
+  /// Expected amount after tax.
+  expectedNetCents Int
+  /// Expected day, YYYY-MM-DD.
+  expectedOn       String
+  /// JSON-encoded BonusAllocation[] (src/domain/householdPlanTypes.ts).
+  allocationsJson  String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+/// Present when somebody else pays a debt this member only cosigned. It stays out of totals, minimums and payoff plans, and is listed as a risk.
+model DebtResponsibility {
+  accountId String   @id
+  account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Who pays it, as typed ("Sam").
+  paidBy    String
+  updatedAt DateTime @updatedAt
 }

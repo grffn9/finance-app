@@ -12,7 +12,10 @@ export interface NextDue {
 }
 
 export interface Summary {
+  /** Owed on debts the household pays; cosigned debts somebody else pays are only in `cosignedCents`. */
   totalOwedCents: number;
+  cosignedCents: number;
+  /** Debts the household pays. */
   debtCount: number;
   /** Sum of the minimum payments we know about. */
   minimumDueCents: number;
@@ -31,7 +34,7 @@ export interface Summary {
 }
 
 /** `assets` are the accounts added by hand that belong on this view. */
-export function summarize(connections: Connection[], { totalOwedCents, debts }: DebtsResponse, assets: ManualAssetAccount[] = []): Summary {
+export function summarize(connections: Connection[], { totalOwedCents, cosignedCents, debts }: DebtsResponse, assets: ManualAssetAccount[] = []): Summary {
   const held = [
     ...connections
       .flatMap((c) => c.accounts)
@@ -48,7 +51,8 @@ export function summarize(connections: Connection[], { totalOwedCents, debts }: 
   let minimumDueCents = 0;
   let minimumMissingCount = 0;
   let nextDue: NextDue | null = null;
-  for (const d of debts) {
+  const ours = debts.filter((d) => d.responsibility === null);
+  for (const d of ours) {
     if (d.minimumPaymentCents === null) minimumMissingCount++;
     else minimumDueCents += d.minimumPaymentCents;
     // YYYY-MM-DD strings sort chronologically.
@@ -64,7 +68,8 @@ export function summarize(connections: Connection[], { totalOwedCents, debts }: 
 
   return {
     totalOwedCents,
-    debtCount: debts.length,
+    cosignedCents,
+    debtCount: ours.length,
     minimumDueCents,
     minimumMissingCount,
     cashCents: total((a) => a.cash),

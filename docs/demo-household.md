@@ -23,6 +23,12 @@ The household is defined in [`src/demo/profile.ts`](../src/demo/profile.ts).
 | **Sam**, 46 | Software contractor, $60/hr through a staffing agency. Paid weekly. Holiday weeks are short. No benefits or retirement plan. The contract ends in May 2028 and may be extended. |
 | **Taxes** | Colorado, married filing jointly, with 2 children as dependents. |
 
+## Their plan
+
+Alex and Sam have shared a [household plan](household-plan.md) for 45 days: both paychecks, five bills, five spending
+targets, three funds (April taxes, the house, a summer trip) and a partly divided spring bonus. Their cards still creep
+up, so Our plan has something to point out. It is defined in [`src/demo/plan.ts`](../src/demo/plan.ts).
+
 ## Accounts (13 bank logins, 20 accounts)
 
 - **Cash, $22,500:** three checking accounts (joint, Alex, Sam) and a savings account at 3.50% APY.
