@@ -302,16 +302,6 @@ export function SimulationPage({
           </Modal>
         )}
 
-        {missing.length > 0 && !editMenuOpen && (
-          <section aria-label="Still needed" className="missing card sim-page-missing">
-            <h3>Still needed before you can simulate</h3>
-            <ul>
-              {missing.map((m) => (
-                <li key={m.path}>{m.label}</li>
-              ))}
-            </ul>
-          </section>
-        )}
         {invalid && Object.keys(errors).length > 0 && !editMenuOpen && (
           <div role="alert" className="notice notice-bad sim-page-notice">
             Fix the highlighted fields first.

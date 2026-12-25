@@ -208,82 +208,96 @@ export function ProgressionScreen({
   const stepProps: StepProps = { view, form, update, missing };
 
   return (
-    <div className="sim-progression">
-      <header className="sim-progression-header">
-        <div className="sim-progression-meta">
-          <div className="sim-progression-badge">
-            <span className="sim-step-count">
-              Step {currentStepIndex + 1} of {totalSteps}
-            </span>
-            <span className="sim-step-title">{currentStep.title}</span>
-          </div>
-          <button type="button" className="sim-btn-edit-all" onClick={() => mayLeaveStep() && onOpenEditMenu()}>
-            Edit all inputs
-          </button>
-        </div>
-
-        <div
-          role="progressbar"
-          aria-valuenow={progressPercent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label="Simulation questionnaire progress"
-          className="sim-progress-track"
-        >
-          <div className="sim-progress-fill" style={{ width: `${progressPercent}%` }} />
-        </div>
-
-        <nav aria-label="Question steps" className="sim-step-nav">
-          {steps.map((s, idx) => {
-            const isCurrent = idx === currentStepIndex;
-            const isCompleted = idx < currentStepIndex;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                className={`sim-step-dot ${isCurrent ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
-                onClick={() => goToStep(idx)}
-                aria-label={`Go to ${s.title}`}
-                aria-current={isCurrent ? 'step' : undefined}
-              >
-                <span className="sim-dot-number">{idx + 1}</span>
-                <span className="sim-dot-label">{s.shortTitle}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        {currentStep.detectedNote && (
-          <div className="sim-detected-banner" role="status">
-            <Icon name="info" size={16} />
-            <span>{currentStep.detectedNote}</span>
-          </div>
-        )}
-      </header>
-
-      <main className="sim-progression-body">
-        <FormFields>{currentStep.render(stepProps)}</FormFields>
-      </main>
-
-      <footer className="sim-progression-footer card">
-        <div className="sim-progression-nav-buttons">
-          <button type="button" onClick={() => goToStep(currentStepIndex - 1)} disabled={isFirstStep}>
-            Back
-          </button>
-          <button type="button" onClick={onSaveDraft} disabled={busy || locked}>
-            Save draft
-          </button>
-          {!isLastStep ? (
-            <button type="button" className="primary" onClick={() => goToStep(currentStepIndex + 1)}>
-              Next
+    <>
+      <div className="sim-progression">
+        <header className="sim-progression-header">
+          <div className="sim-progression-meta">
+            <div className="sim-progression-badge">
+              <span className="sim-step-count">
+                Step {currentStepIndex + 1} of {totalSteps}
+              </span>
+              <span className="sim-step-title">{currentStep.title}</span>
+            </div>
+            <button type="button" className="sim-btn-edit-all" onClick={() => mayLeaveStep() && onOpenEditMenu()}>
+              Edit all inputs
             </button>
-          ) : (
-            <button type="button" className="primary" onClick={onSimulate} disabled={busy || locked}>
-              {busy ? 'Working…' : 'Simulate'}
-            </button>
+          </div>
+
+          <div
+            role="progressbar"
+            aria-valuenow={progressPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Simulation questionnaire progress"
+            className="sim-progress-track"
+          >
+            <div className="sim-progress-fill" style={{ width: `${progressPercent}%` }} />
+          </div>
+
+          <nav aria-label="Question steps" className="sim-step-nav">
+            {steps.map((s, idx) => {
+              const isCurrent = idx === currentStepIndex;
+              const isCompleted = idx < currentStepIndex;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`sim-step-dot ${isCurrent ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
+                  onClick={() => goToStep(idx)}
+                  aria-label={`Go to ${s.title}`}
+                  aria-current={isCurrent ? 'step' : undefined}
+                >
+                  <span className="sim-dot-number">{idx + 1}</span>
+                  <span className="sim-dot-label">{s.shortTitle}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {currentStep.detectedNote && (
+            <div className="sim-detected-banner" role="status">
+              <Icon name="info" size={16} />
+              <span>{currentStep.detectedNote}</span>
+            </div>
           )}
-        </div>
-      </footer>
-    </div>
+        </header>
+
+        <main className="sim-progression-body">
+          <FormFields>{currentStep.render(stepProps)}</FormFields>
+        </main>
+
+        <footer className="sim-progression-footer card">
+          <div className="sim-progression-nav-buttons">
+            <button type="button" onClick={() => goToStep(currentStepIndex - 1)} disabled={isFirstStep}>
+              Back
+            </button>
+            <button type="button" onClick={onSaveDraft} disabled={busy || locked}>
+              Save draft
+            </button>
+            {!isLastStep ? (
+              <button type="button" className="primary" onClick={() => goToStep(currentStepIndex + 1)}>
+                Next
+              </button>
+            ) : (
+              <button type="button" className="primary" onClick={onSimulate} disabled={busy || locked}>
+                {busy ? 'Working…' : 'Simulate'}
+              </button>
+            )}
+          </div>
+        </footer>
+      </div>
+
+      {/* The Review step lists these in its own card. */}
+      {missing.length > 0 && currentStep.id !== 'review' && (
+        <section aria-label="Still needed" className="missing card sim-page-missing">
+          <h3>Still needed before you can simulate</h3>
+          <ul>
+            {missing.map((m) => (
+              <li key={m.path}>{m.label}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
