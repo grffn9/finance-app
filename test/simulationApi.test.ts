@@ -152,6 +152,17 @@ describe('GET /api/simulation', () => {
     expect(body.missing.map((m: any) => m.path)).toContain('taxes.state');
   });
 
+  it('counts a bank CD as cash, and its rate toward the savings APY, but not an HSA', async () => {
+    const checking = await db.account.findUniqueOrThrow({ where: { id: ids.checking } });
+    const deposit = { connectionId: checking.connectionId, type: 'depository' };
+    await db.account.create({ data: { ...deposit, externalId: 'cd', name: '12-month CD', subtype: 'cd', currentBalanceCents: 1_200_000, apyBps: 500 } });
+    await db.account.create({ data: { ...deposit, externalId: 'hsa', name: 'HSA', subtype: 'hsa', currentBalanceCents: 300_000 } });
+
+    const { assets } = (await get()).derived;
+    expect(assets).toMatchObject({ cashCents: 3_200_000, savingsApyBps: 450, buckets: { hsa: 300_000 } });
+    expect(assets.cashAccounts.map((a: { name: string }) => a.name)).toContain('12-month CD');
+  });
+
   it('does not count a payment linked to a debt as spending on top of the debt itself', async () => {
     const before = (await get()).derived;
     await db.transaction.create({

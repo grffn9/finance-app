@@ -18,6 +18,11 @@ export type ConnectionStatus = 'active' | 'reauth_required' | 'disconnected' | '
 
 export const DEBT_ACCOUNT_TYPES: ReadonlySet<AccountType> = new Set(['credit', 'loan']);
 
+const SAVINGS_SUBTYPES: ReadonlySet<string> = new Set(['savings', 'money market', 'cd']);
+
+/** Whether a deposit account's subtype is savings, for the household plan and the simulation alike. */
+export const isSavingsSubtype = (subtype: string | null): boolean => SAVINGS_SUBTYPES.has(subtype?.toLowerCase() ?? '');
+
 export interface NormalizedAccount {
   externalId: string;
   name: string;
