@@ -11,6 +11,7 @@ import { buildApp } from '../src/http/app.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
 import type { DataProvider } from '../src/providers/types.js';
+import { changeLinkedAmount } from '../src/services/debtPaymentService.js';
 
 const db = new PrismaClient();
 const apiKey = 'k'.repeat(32);
@@ -95,7 +96,7 @@ async function linkBank(userId: string) {
 }
 
 const bankTxn = (externalId: string, description: string, amountCents: number, over: Partial<NormalizedTransaction> = {}): NormalizedTransaction => ({
-  externalId, accountExternalId: 'chk', amountCents, currency: 'USD', date: '2026-12-16', description, merchantName: null,
+  externalId, accountExternalId: 'chk', amountCents, currency: 'USD', date: '2026-12-17', description, merchantName: null,
   category: 'LOAN_PAYMENTS', categoryDetailed: null, pending: false, ...over,
 });
 
@@ -106,7 +107,7 @@ beforeEach(async () => {
   vi.setSystemTime(new Date(2026, 11, 17, 12, 0, 0)); // Thu Dec 17, 2026
   await db.user.deleteMany();
   bank = new FakeBank();
-  const providers = { plaid: {}, get: () => bank } as unknown as Providers;
+  const providers = { plaid: bank, get: () => bank } as unknown as Providers;
   services = createServices(env, silent, { providers, db });
   app = await buildApp(env, services, { webRoot: join(tmpdir(), 'finance-app-no-web') });
   alex = await member('alex', 'Alex');
@@ -458,6 +459,81 @@ describe('Payment rules and sync', () => {
     expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, linked: 0 });
     expect(await txnByExternal('d1')).toMatchObject({ linkedDebtAccountId: null, debtLinkSource: 'user' });
     expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(30_000);
+  });
+
+  it('links old payments a new bank imports without taking them off a balance typed in later', async () => {
+    const irs = await manualDebt(alex, 'IRS plan', 90_000, 10_000);
+    const rule = await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: irs.accountId, pattern: 'IRS' });
+    const conn = await linkBank(alex.id);
+    bank.txns.push(
+      bankTxn('i1', 'IRS USATAXPYMT', 10_000, { date: '2025-01-15' }),
+      bankTxn('i2', 'IRS USATAXPYMT', 10_000, { date: '2026-12-16' }), // the day before the debt was added
+      bankTxn('i3', 'IRS USATAXPYMT', 10_000, { date: '2026-12-17' }), // the day it was added: counts
+    );
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, linked: 3 });
+    for (const old of ['i1', 'i2']) {
+      expect(await txnByExternal(old), old).toMatchObject({ linkedDebtAccountId: irs.accountId, debtLinkSource: 'rule', debtLinkRuleId: rule.json().id, debtLinkAppliedCents: null });
+    }
+    expect(await txnByExternal('i3')).toMatchObject({ debtLinkAppliedCents: 10_000 });
+    expect((await debtOf(alex, irs.accountId)).balanceOwedCents).toBe(80_000);
+    expect((await snapshots(irs.accountId)).map((s) => s.currentCents)).toEqual([90_000, 80_000]);
+
+    // Unlinking one by hand puts nothing back; linking it again by hand takes it off, as for any payment.
+    const old = await txnByExternal('i1');
+    await link(alex, old.id, null);
+    expect((await debtOf(alex, irs.accountId)).balanceOwedCents).toBe(80_000);
+    await link(alex, old.id, irs.accountId);
+    expect((await debtOf(alex, irs.accountId)).balanceOwedCents).toBe(70_000);
+  });
+
+  it('still takes nothing off for an old payment when its amount changes', async () => {
+    const irs = await manualDebt(alex, 'IRS plan', 90_000, 10_000);
+    const conn = await linkBank(alex.id);
+    await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: irs.accountId, pattern: 'IRS' });
+    bank.txns.push(bankTxn('i1', 'IRS USATAXPYMT', 10_000, { date: '2025-01-15' }));
+    await services.sync.syncConnection(conn);
+
+    for (const amountCents of [15_000, 5_000]) {
+      const { id } = await txnByExternal('i1');
+      await db.$transaction((tx) => changeLinkedAmount(tx, id, amountCents, new Date()));
+      expect(await txnByExternal('i1')).toMatchObject({ linkedDebtAccountId: irs.accountId, debtLinkAppliedCents: null });
+      expect((await debtOf(alex, irs.accountId)).balanceOwedCents).toBe(90_000);
+    }
+  });
+
+  it('does not take payments off a second time when their bank is removed and added again', async () => {
+    const irs = await manualDebt(alex, 'IRS plan', 90_000, 10_000);
+    const owed = async () => (await debtOf(alex, irs.accountId)).balanceOwedCents;
+    await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: irs.accountId, pattern: 'IRS' });
+    vi.setSystemTime(new Date(2026, 11, 27, 12, 0, 0));
+    const history = (item: string) => [
+      bankTxn(`${item}-old`, 'IRS USATAXPYMT', 10_000, { date: '2025-01-15' }),
+      bankTxn(`${item}-a`, 'IRS USATAXPYMT', 10_000, { date: '2026-12-20' }),
+      bankTxn(`${item}-b`, 'IRS USATAXPYMT', 10_000, { date: '2026-12-20' }), // two alike on one day
+    ];
+    let conn = await linkBank(alex.id);
+    bank.txns = history('first');
+    await services.sync.syncConnection(conn);
+    expect(await owed()).toBe(70_000);
+
+    // Twice over; the bank gives every transaction a new id each time.
+    for (const item of ['second', 'third']) {
+      expect((await call(alex, 'DELETE', `/api/connections/${conn}`)).statusCode, item).toBe(204);
+      expect(await owed(), item).toBe(70_000);
+      conn = await linkBank(alex.id);
+      bank.txns = history(item);
+      expect(await services.sync.syncConnection(conn), item).toMatchObject({ ok: true, linked: 3 });
+      expect(await owed(), item).toBe(70_000);
+      expect(await txnByExternal(`${item}-old`), item).toMatchObject({ debtLinkAppliedCents: null });
+      expect(await txnByExternal(`${item}-a`), item).toMatchObject({ debtLinkAppliedCents: 10_000 });
+    }
+
+    // A payment made since is new, and unlinking a re-imported one puts back what it took off.
+    bank.txns.push(bankTxn('new', 'IRS USATAXPYMT', 10_000, { date: '2026-12-27' }));
+    await services.sync.syncConnection(conn);
+    expect(await owed()).toBe(60_000);
+    await link(alex, (await txnByExternal('third-a')).id, null);
+    expect(await owed()).toBe(70_000);
   });
 
   it('refuses rules for debts that are not the owner’s', async () => {
