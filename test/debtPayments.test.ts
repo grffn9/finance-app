@@ -388,6 +388,78 @@ describe('Payment rules and sync', () => {
     expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(30_000);
   });
 
+  it('keeps a hand-made link when the pending payment posts, taking the posted amount off the balance once', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const conn = await linkBank(alex.id);
+    const owed = async () => (await debtOf(alex, dental.accountId)).balanceOwedCents;
+    bank.txns.push(bankTxn('p1', 'DENTAL PMT', 10_000, { pending: true }), bankTxn('p2', 'DENTAL PMT', 5_000, { pending: true }));
+    await services.sync.syncConnection(conn);
+    const pending = await txnByExternal('p1');
+    await link(alex, pending.id, dental.accountId);
+    await link(alex, (await txnByExternal('p2')).id, dental.accountId);
+    expect(await owed()).toBe(15_000);
+
+    // One posts for more than the hold, the other for less.
+    const posted = [bankTxn('d1', 'DENTAL PMT', 12_000, { pendingExternalId: 'p1' }), bankTxn('d2', 'DENTAL PMT', 4_000, { pendingExternalId: 'p2' })];
+    for (const run of ['first', 'replayed']) {
+      bank.txns.push(...posted);
+      bank.removed = ['p1', 'p2'];
+      expect(await services.sync.syncConnection(conn), run).toMatchObject({ ok: true, linked: 0 });
+      expect(await owed(), run).toBe(14_000);
+      expect(await txnByExternal('d1'), run).toMatchObject({ id: pending.id, linkedDebtAccountId: dental.accountId, debtLinkSource: 'user', debtLinkAppliedCents: 12_000 });
+      expect(await txnByExternal('d2'), run).toMatchObject({ linkedDebtAccountId: dental.accountId, debtLinkAppliedCents: 4_000 });
+      // Added, two links, two corrections: a replay appends nothing.
+      expect((await snapshots(dental.accountId)).at(-1), run).toEqual({ currentCents: 14_000 });
+      expect(await snapshots(dental.accountId), run).toHaveLength(5);
+    }
+
+    await link(alex, pending.id, null);
+    expect(await owed()).toBe(26_000); // unlinking puts back what the posted payment took off
+  });
+
+  it('never takes a manual balance below 0 when a linked payment posts for more', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 11_000, 10_000);
+    const conn = await linkBank(alex.id);
+    bank.txns.push(bankTxn('p1', 'DENTAL PMT', 10_000, { pending: true }));
+    await services.sync.syncConnection(conn);
+    await link(alex, (await txnByExternal('p1')).id, dental.accountId);
+
+    bank.txns.push(bankTxn('d1', 'DENTAL PMT', 12_000, { pendingExternalId: 'p1' }));
+    bank.removed = ['p1'];
+    await services.sync.syncConnection(conn);
+    expect(await txnByExternal('d1')).toMatchObject({ debtLinkAppliedCents: 11_000 });
+    expect(await debtOf(alex, dental.accountId)).toMatchObject({ balanceOwedCents: 0, paidOff: true });
+  });
+
+  it('unlinks a linked pending payment that posts as money in', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const conn = await linkBank(alex.id);
+    bank.txns.push(bankTxn('p1', 'DENTAL PMT', 10_000, { pending: true }));
+    await services.sync.syncConnection(conn);
+    await link(alex, (await txnByExternal('p1')).id, dental.accountId);
+
+    bank.txns.push(bankTxn('d1', 'DENTAL PMT', -10_000, { pendingExternalId: 'p1' }));
+    bank.removed = ['p1'];
+    await services.sync.syncConnection(conn);
+    expect(await txnByExternal('d1')).toMatchObject({ linkedDebtAccountId: null, debtLinkAppliedCents: null });
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(30_000);
+  });
+
+  it('does not let a rule relink a payment that was unlinked by hand while it was pending', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+    const conn = await linkBank(alex.id);
+    await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: dental.accountId, pattern: 'DENTAL' });
+    bank.txns.push(bankTxn('p1', 'DENTAL PMT', 10_000, { pending: true }));
+    await services.sync.syncConnection(conn);
+    await link(alex, (await txnByExternal('p1')).id, null);
+
+    bank.txns.push(bankTxn('d1', 'DENTAL PMT', 10_000, { pendingExternalId: 'p1' }));
+    bank.removed = ['p1'];
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, linked: 0 });
+    expect(await txnByExternal('d1')).toMatchObject({ linkedDebtAccountId: null, debtLinkSource: 'user' });
+    expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(30_000);
+  });
+
   it('refuses rules for debts that are not the owner’s', async () => {
     const blairDebt = await manualDebt(blair, 'Blair Loan', 50_000, 5_000, { isShared: true });
     expect((await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: blairDebt.accountId, pattern: 'LOAN' })).statusCode).toBe(404);

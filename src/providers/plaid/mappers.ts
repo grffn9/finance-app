@@ -47,6 +47,7 @@ export function mapPlaidAccount(a: AccountBase): NormalizedAccount {
 export function mapPlaidTransaction(t: Transaction): NormalizedTransaction {
   return {
     externalId: t.transaction_id,
+    pendingExternalId: t.pending_transaction_id ?? null,
     accountExternalId: t.account_id,
     amountCents: toCents(t.amount), // Plaid: positive = outflow, which matches our convention.
     currency: t.iso_currency_code ?? t.unofficial_currency_code ?? 'USD',

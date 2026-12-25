@@ -38,6 +38,8 @@ export interface NormalizedAccount {
 
 export interface NormalizedTransaction {
   externalId: string;
+  /** The id of the pending transaction this posted one replaces, when the provider gives it a new id. */
+  pendingExternalId?: string | null;
   accountExternalId: string;
   /** Positive = money out of the account (purchase/withdrawal); negative = money in. */
   amountCents: number;
