@@ -108,7 +108,8 @@ export function AccountsManager({
   useModal?: boolean;
 }) {
   const [editing, setEditing] = useState<Editing | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  /** Accounts being removed. There can be several, since the other rows stay usable. */
+  const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
   /** The form is saving. No other account can be opened until it is done, or its result would land on that one's form. */
   const [saving, setSaving] = useState(false);
   const banksId = useId();
@@ -124,13 +125,13 @@ export function AccountsManager({
   };
 
   async function remove(id: string, action: () => Promise<unknown>) {
-    setBusyId(id);
+    setRemoving((prev) => new Set(prev).add(id));
     try {
       await action();
     } catch (err) {
       onError(err);
     } finally {
-      setBusyId(null);
+      setRemoving((prev) => new Set([...prev].filter((x) => x !== id)));
     }
   }
 
@@ -255,10 +256,10 @@ export function AccountsManager({
                   </div>
                   <div className="row">
                     <span className="num profile-account-balance">{formatCents(r.balanceCents)}</span>
-                    <button type="button" className="compact" aria-label={`Edit ${r.name}`} onClick={() => open(r.edit)} disabled={saving || busyId === r.id}>
+                    <button type="button" className="compact" aria-label={`Edit ${r.name}`} onClick={() => open(r.edit)} disabled={saving || removing.has(r.id)}>
                       Edit
                     </button>
-                    <button type="button" className="compact danger" aria-label={`Remove ${r.name}`} onClick={r.remove} disabled={busyId === r.id}>
+                    <button type="button" className="compact danger" aria-label={`Remove ${r.name}`} onClick={r.remove} disabled={removing.has(r.id)}>
                       Remove
                     </button>
                   </div>
