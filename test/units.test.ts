@@ -268,6 +268,33 @@ describe('TZ', () => {
   it('refuses a name Node does not know', () => expect(() => load('America/New_Yrok')).toThrow(/TZ: must be a time zone name/));
 });
 
+describe('PUBLIC_BASE_URL', () => {
+  const load = (PUBLIC_BASE_URL?: string) =>
+    loadEnv({ DATABASE_URL: 'file:./x.db', APP_API_KEY: 'k'.repeat(32), TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), PUBLIC_BASE_URL })
+      .PUBLIC_BASE_URL;
+
+  it.each([
+    ['https://money.example', 'https://money.example'],
+    ['https://money.example/', 'https://money.example'],
+    ['https://money.example//', 'https://money.example'],
+    ['https://money.example/app/', 'https://money.example/app'],
+    ['http://localhost:3000/', 'http://localhost:3000'],
+    ['HTTPS://Money.example', 'https://money.example'],
+  ])('reads %s as %s', (value, expected) => expect(load(value)).toBe(expected));
+
+  it('counts blank as unset', () => {
+    expect(load()).toBeUndefined();
+    expect(load('')).toBeUndefined();
+    expect(load('  ')).toBeUndefined();
+  });
+
+  // Paths are added to the end, so a query or fragment would swallow them.
+  it.each(['money.example', 'localhost:3000', 'ftp://money.example', 'https://', 'https://money.example/?a=1', 'https://money.example/#top'])(
+    'refuses %s',
+    (value) => expect(() => load(value)).toThrow(/PUBLIC_BASE_URL: must be an http:\/\/ or https:\/\/ address/),
+  );
+});
+
 describe('nextDueDateFromDay', () => {
   const d = (s: string) => new Date(`${s}T12:00:00Z`);
   it('this month if not passed', () => expect(nextDueDateFromDay(25, d('2026-11-05'))).toBe('2026-11-25'));

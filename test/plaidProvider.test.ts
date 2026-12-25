@@ -101,6 +101,29 @@ describe('linking a bank through Plaid', () => {
   });
 });
 
+describe('the webhook address given to Plaid', () => {
+  const webhookFor = async (PUBLIC_BASE_URL: string) => {
+    const env = loadEnv({
+      NODE_ENV: 'test',
+      DATABASE_URL: process.env.DATABASE_URL,
+      APP_API_KEY: 'k'.repeat(32),
+      TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
+      PUBLIC_BASE_URL,
+    });
+    const linkTokenCreate = vi.fn(async (_request: { webhook?: string }) => ({ data: { link_token: 'link-1' } }));
+    await new PlaidProvider(fakeClient({ linkTokenCreate } as never), env).createLinkToken({ userId: 'user-1' });
+    return linkTokenCreate.mock.calls[0]![0].webhook;
+  };
+
+  it.each(['https://money.example', 'https://money.example/'])('is the webhook route under %s', async (base) => {
+    expect(await webhookFor(base)).toBe('https://money.example/webhooks/plaid');
+  });
+
+  it('is left out when PUBLIC_BASE_URL is blank', async () => {
+    expect(await webhookFor('')).toBeUndefined();
+  });
+});
+
 describe('Plaid webhooks about revoked access', () => {
   const env = loadEnv({
     NODE_ENV: 'test',

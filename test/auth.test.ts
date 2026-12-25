@@ -99,6 +99,27 @@ describe('login and sessions', () => {
     expect(me.json().user).toMatchObject({ username: 'admin', displayName: 'admin', isAdmin: true });
   });
 
+  it.each([
+    ['https://money.example', true],
+    ['HTTPS://money.example/', true],
+    ['http://localhost:3000', false],
+    ['', false],
+  ])('with PUBLIC_BASE_URL "%s", marks the session cookie Secure: %s', async (PUBLIC_BASE_URL, secure) => {
+    await addAdmin();
+    const own = await buildApp(
+      loadEnv({ NODE_ENV: 'test', DATABASE_URL: process.env.DATABASE_URL, APP_API_KEY: apiKey, TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), PUBLIC_BASE_URL }),
+      services,
+      { webRoot: join(tmpdir(), 'finance-app-no-web') },
+    );
+    try {
+      const res = await own.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'Admin-pass-123!' } });
+      expect(res.statusCode).toBe(200);
+      expect(/; Secure(;|$)/.test(String(res.headers['set-cookie']))).toBe(secure);
+    } finally {
+      await own.close();
+    }
+  });
+
   it('also accepts the session token as a bearer token, for the mobile app', async () => {
     await addAdmin();
     const { token } = (await login('admin', 'Admin-pass-123!')).json();
