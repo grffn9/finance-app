@@ -3,7 +3,7 @@ import { type Api, UnauthorizedError } from '../api';
 import { SimulationPage } from '../simulation/SimulationPage';
 import type { SimulationView } from '../simulation/types';
 import { refreshingPlansAfterChanges, usePayoffPlans } from '../payoffPlans';
-import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
+import { clearOAuthReturn, isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import { signsInWithAccess } from '../server';
 import { KEYS, local, session } from '../storage';
 import { summarize } from '../summarize';
@@ -151,7 +151,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
         onSuccess: (publicToken) =>
           void run(async () => {
             linkSession.clear();
-            if (receivedRedirectUri) window.history.replaceState(null, '', window.location.pathname);
+            if (receivedRedirectUri) clearOAuthReturn();
             if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
             else await api.exchangePublicToken(s.userId, publicToken);
             setLinkRevision((n) => n + 1);
@@ -159,6 +159,8 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             await reload(activeUser.current ?? s.userId);
           }),
         onExit: (message) => {
+          linkSession.clear();
+          if (receivedRedirectUri) clearOAuthReturn();
           if (message) setError(message);
         },
       }),
@@ -171,6 +173,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
       const { linkToken } = await api.createLinkToken(me.id, connectionId);
       const s: LinkSession = { linkToken, connectionId: connectionId ?? null, userId: me.id };
       linkSession.save(s); // needed if an OAuth bank redirects the whole page away and back
+      if (isOAuthReturn()) clearOAuthReturn(); // an earlier return doesn't belong to this new link
       launchLink(s);
     });
 
@@ -193,7 +196,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             launchLink(saved, window.location.href);
             return;
           }
-          window.history.replaceState(null, '', window.location.pathname);
+          clearOAuthReturn();
           setError('The bank sign-in could not be finished. Please start again with “Connect a bank”.');
         }
 

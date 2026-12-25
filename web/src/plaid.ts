@@ -43,6 +43,9 @@ export const linkSession = {
 /** True when the page was opened by a bank's OAuth redirect back into Plaid Link. */
 export const isOAuthReturn = () => new URLSearchParams(window.location.search).has('oauth_state_id');
 
+/** Drops the bank's return parameters, so a reload doesn't resume a link that is over. */
+export const clearOAuthReturn = () => window.history.replaceState(null, '', window.location.pathname);
+
 export function openPlaidLink(options: {
   token: string;
   receivedRedirectUri?: string;
