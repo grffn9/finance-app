@@ -85,6 +85,38 @@ describe('deterministic mode: where leftover money goes', () => {
     expect(second.debts.loan!.paidCents).toBe(5_000 + second.leftoverCents - (250_000 - first.cashCents));
   });
 
+  it('splits gross pay and bonuses into tax, deferrals and take-home in every month of every strategy', () => {
+    const match = { contributionBps: 100, matchBps: 10_000, matchCapBps: 600, bonusTargetCents: 1_000_000, bonusMonths: [3] };
+    const inputs = makeInputs({
+      earners: [
+        earner({ ...match, grossSalaryCents: 9_000_000 }),
+        // Part Roth, which saves no tax now.
+        earner({ ...match, userId: 'u_sam', name: 'Sam', grossSalaryCents: 7_000_000, traditionalShareBps: 5_000 }),
+      ],
+      debts: [loan()],
+      taxes: { stateTaxBps: 500, localTaxBps: 100 },
+    });
+    for (const { id } of inputs.strategies) {
+      for (const m of runPath(inputs, id).months) {
+        expect(m.taxCents + m.contributionsCents + m.netPayCents + m.bonusNetCents, `${id} ${m.month}`).toBe(m.grossPayCents + m.bonusGrossCents);
+      }
+    }
+  });
+
+  it('takes the deferrals the match step adds out of that month’s tax and take-home pay, not its leftover', () => {
+    const inputs = makeInputs({ earners: [earner({ matchBps: 10_000, matchCapBps: 600 })] });
+    const before = runPath(inputs, 'minimums-only').months[0]!;
+    const matched = runPath(inputs, 'match-first').months[0]!;
+    // $600 deferred from $10,000, in the 22% bracket: $132 less tax and $468 less take-home pay.
+    expect(matched.contributionsCents).toBe(60_000);
+    expect(matched.taxCents).toBe(before.taxCents - 13_200);
+    expect(matched.netPayCents).toBe(before.netPayCents - 46_800);
+    // Leftover is what reached the strategy, before the match step took its share.
+    expect(matched.leftoverCents).toBe(before.leftoverCents);
+    expect(matched.taxableCents).toBe(matched.leftoverCents - 46_800);
+    expect(matched.traditionalCents).toBe(120_000);
+  });
+
   it('raises deferrals to get the full match, costing take-home pay less the tax saved (match first)', () => {
     const inputs = makeInputs({ earners: [earner({ matchBps: 5000, matchCapBps: 600 })], taxes: { stateTaxBps: 500 } });
     const base = runPath(inputs, 'minimums-only').months[0]!;

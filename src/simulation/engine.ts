@@ -75,9 +75,11 @@ export interface MonthRecord {
    * `traditionalCents`). Forfeited on leaving the job (vesting.ts).
    */
   unvestedMatchCents: number;
+  /** Take-home pay: gross less tax and deferrals, including deferrals the match step added. */
   netPayCents: number;
   spendingCents: number;
   minimumsCents: number;
+  /** What reached the strategy's steps, before the match step took the cost of its deferrals. */
   leftoverCents: number;
   bonusGrossCents: number;
   bonusNetCents: number;
@@ -273,7 +275,7 @@ interface Pay {
   taxCents: number;
   /**
    * The federal, state and local income tax in `taxCents` (payroll tax is the rest), for the April
-   * true-up. The match step lowers it by the tax its deferrals save, as a paycheck's withholding would.
+   * true-up. The match step lowers both by the tax its deferrals save, as a paycheck's withholding would.
    */
   incomeTaxCents: number;
   contributionsCents: number;
@@ -1147,6 +1149,8 @@ class Household {
       if (e.vestedBps < 10_000) e.matchAtRiskCents += matched;
       // The rest of the deferral is tax not withheld; the true-up mustn't hand it back again.
       this.pay.incomeTaxCents -= deferral - cost;
+      this.pay.taxCents -= deferral - cost;
+      this.pay.netCents -= cost;
       rest -= cost;
     });
     return rest;
