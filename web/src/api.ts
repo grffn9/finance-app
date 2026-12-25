@@ -151,9 +151,9 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     /** Cents to use instead of the derived extra, or null to go back to the derived amount. */
     setExtraOverride: (extraOverrideCents: number | null) => request<PayoffSettings>('PUT', '/api/payoff-plan/extra', { extraOverrideCents }),
     getTransactions: (scope: Scope = 'household', limit = 200) => request<Transaction[]>('GET', `/api/transactions?scope=${enc(scope)}&limit=${limit}`),
-    /** Whether a purchase fits the category's remaining target and the cash left above the buffer. */
-    canIBuy: (amountCents: number, categoryId: string, scope: Scope = 'personal') =>
-      request<CanIBuyResponse>('GET', `/api/spending/can-i-buy?${new URLSearchParams({ amountCents: String(amountCents), categoryId, scope })}`),
+    /** Whether a purchase on `asOf` (the local day) fits the category's remaining target and the cash left above the buffer. */
+    canIBuy: (amountCents: number, categoryId: string, scope: Scope, asOf: string) =>
+      request<CanIBuyResponse>('GET', `/api/spending/can-i-buy?${new URLSearchParams({ amountCents: String(amountCents), categoryId, scope, asOf })}`),
     createManualTransaction: (txn: ManualTransactionInput) => request<Transaction>('POST', '/api/transactions', txn),
     deleteManualTransaction: (transactionId: string) => request<null>('DELETE', `/api/transactions/${enc(transactionId)}`),
     setTransactionSharing: (transactionId: string, isShared: boolean) =>

@@ -93,6 +93,32 @@ describe('Can I buy this? on the mobile home', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/Logged Groceries: \$20\.00 in Groceries/);
   });
 
+  it('sends the phone\'s own day with the summary, the check and both ways of logging a purchase', async () => {
+    vi.setSystemTime(new Date(2026, 11, 19, 21, 0)); // Saturday 9 pm: already Sunday on a server in UTC
+    const server = setup();
+    const daysAsked = (path: string) =>
+      server.requests.filter((r) => r.path === path && r.authorization).map((r) => new URLSearchParams(r.url.split('?')[1]).get('asOf'));
+    await openCheck();
+    await ask('20');
+    const checked = daysAsked('/api/spending/can-i-buy');
+    expect(checked.length).toBeGreaterThan(0);
+    expect(new Set(checked)).toEqual(new Set(['2026-12-19']));
+    expect(daysAsked('/api/spending/summary')).toEqual(['2026-12-19']);
+    await userEvent.click(await screen.findByRole('button', { name: 'Log purchase' }));
+    await screen.findByText('Remaining $80.00');
+
+    // The phone passes midnight with the app open: what is sent from here on uses the new day.
+    vi.setSystemTime(new Date(2026, 11, 20, 0, 5));
+    await userEvent.click(screen.getByRole('button', { name: 'Log a purchase' }));
+    await userEvent.type(screen.getByLabelText('Description'), 'Milk');
+    await userEvent.type(screen.getByLabelText('Amount'), '5');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    // A new week: only the purchase from after midnight counts.
+    expect(await screen.findByText('Remaining $95.00')).toBeInTheDocument();
+    expect(daysAsked('/api/spending/summary')).toEqual(['2026-12-19', '2026-12-19', '2026-12-20']);
+    expect(server.requests.filter((r) => r.method === 'POST' && r.path === '/api/transactions').map((r) => (r.body as { date?: string }).date)).toEqual(['2026-12-19', '2026-12-20']);
+  });
+
   it('updates target totals while the payoff refresh is pending and keeps them after it fails', async () => {
     setup();
     await openCheck();

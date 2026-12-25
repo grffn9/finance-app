@@ -151,7 +151,8 @@ export class SpendingService {
     private readonly debts: DebtService,
   ) {}
 
-  async canIBuy(viewer: Viewer, amountCents: number, categoryId: string, scope: Scope, userId?: string): Promise<CanIBuyResponse> {
+  /** `asOf`: the buyer's local day, which picks the week or month checked (default the server's today). */
+  async canIBuy(viewer: Viewer, amountCents: number, categoryId: string, { scope, asOf, userId }: { scope: Scope; asOf?: string; userId?: string }): Promise<CanIBuyResponse> {
     if (viewer.kind === 'user' && userId !== undefined && userId !== viewer.userId) {
       throw new HttpError(403, 'You can only view your own spending');
     }
@@ -159,7 +160,7 @@ export class SpendingService {
     if (!ownerId) throw new HttpError(400, 'userId is required when using the API key');
 
     // The summary applies the same category matching and transaction sharing rules as Spending.
-    const summary = await this.getSummary(userViewer(ownerId), { scope });
+    const summary = await this.getSummary(userViewer(ownerId), { scope, asOf });
     const category = summary.targets.find((target) => target.id === categoryId);
     if (!category) throw new HttpError(404, 'Category target not found');
 

@@ -527,9 +527,10 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
       amountCents: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().safe().max(MAX_STORED_CENTS)),
       categoryId: id,
       scope,
+      asOf: date.optional(),
       userId: id.optional(),
     }).parse(req.query);
-    return s.spending.canIBuy(viewerOf(req), q.amountCents, q.categoryId, q.scope, q.userId);
+    return s.spending.canIBuy(viewerOf(req), q.amountCents, q.categoryId, { scope: q.scope, asOf: q.asOf, userId: q.userId });
   });
 
   // ─── Debt Payoff (each member's own plan; APP_API_KEY names the member) ─────
