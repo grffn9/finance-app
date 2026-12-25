@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { localIsoDay } from '../../../src/domain/spending';
 import { type Api, UnauthorizedError } from '../api';
 import { CanIBuy } from './CanIBuy';
 import { PageSkeleton } from './chrome';
@@ -88,7 +89,7 @@ function Progress({ api, user, onUnauthorized }: Omit<MobileHomeProps, 'onLogout
       }
     }
 
-    void load(api.getSpendingSummary(scope), setSpending, setSpendingError);
+    void load(api.getSpendingSummary(scope, localIsoDay()), setSpending, setSpendingError);
     void load(api.getPayoffPlan(scope), setPayoff, setPayoffError);
     return () => { current = false; };
   }, [api, scope, refresh, onUnauthorized]);
