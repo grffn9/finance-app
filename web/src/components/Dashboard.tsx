@@ -3,7 +3,7 @@ import { type Api, UnauthorizedError } from '../api';
 import { SimulationPage } from '../simulation/SimulationPage';
 import type { SimulationView } from '../simulation/types';
 import { refreshingPlansAfterChanges, usePayoffPlans } from '../payoffPlans';
-import { clearOAuthReturn, isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
+import { isOAuthReturn, resumeLink, startLink } from '../plaid';
 import { signsInWithAccess } from '../server';
 import { KEYS, local, session } from '../storage';
 import { summarize } from '../summarize';
@@ -142,40 +142,15 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     setUserId(id);
   }, []);
 
-  /** Opens Plaid Link for a session; on success saves the new bank (or finishes re-auth) and refreshes. */
-  const launchLink = useCallback(
-    (s: LinkSession, receivedRedirectUri?: string) =>
-      openPlaidLink({
-        token: s.linkToken,
-        receivedRedirectUri,
-        onSuccess: (publicToken) =>
-          void run(async () => {
-            linkSession.clear();
-            if (receivedRedirectUri) clearOAuthReturn();
-            if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
-            else await api.exchangePublicToken(s.userId, publicToken);
-            setLinkRevision((n) => n + 1);
-            void refreshPlan();
-            await reload(activeUser.current ?? s.userId);
-          }),
-        onExit: (message) => {
-          linkSession.clear();
-          if (receivedRedirectUri) clearOAuthReturn();
-          if (message) setError(message);
-        },
-      }),
-    [api, reload, refreshPlan, run],
-  );
+  /** After a bank is linked or re-authenticated. */
+  const onLinked = useCallback(async () => {
+    setLinkRevision((n) => n + 1);
+    void refreshPlan();
+    await reload(activeUser.current ?? me.id);
+  }, [reload, refreshPlan, me.id]);
 
   /** Banks are always linked for the signed-in member, whoever's data is on screen. */
-  const startLink = (connectionId?: string) =>
-    run(async () => {
-      const { linkToken } = await api.createLinkToken(me.id, connectionId);
-      const s: LinkSession = { linkToken, connectionId: connectionId ?? null, userId: me.id };
-      linkSession.save(s); // needed if an OAuth bank redirects the whole page away and back
-      if (isOAuthReturn()) clearOAuthReturn(); // an earlier return doesn't belong to this new link
-      launchLink(s);
-    });
+  const linkBank = (connectionId: string | null = null) => startLink(api, me.id, connectionId, { onLinked, onError: handleError });
 
   useEffect(() => {
     // StrictMode (and a changed key) discards this run via the cleanup below. A discarded run
@@ -190,13 +165,10 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
 
         // Back from an OAuth bank: resume the Link flow we started.
         if (isOAuthReturn()) {
-          const saved = linkSession.load();
-          if (saved && saved.userId === me.id) {
-            selectUser(saved.userId);
-            launchLink(saved, window.location.href);
+          if (resumeLink(api, me.id, { onLinked, onError: handleError })) {
+            selectUser(me.id);
             return;
           }
-          clearOAuthReturn();
           setError('The bank sign-in could not be finished. Please start again with “Connect a bank”.');
         }
 
@@ -210,7 +182,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     return () => {
       discarded = true;
     };
-    // Runs once per sign-in. launchLink only changes when api does, so it's left out on purpose.
+    // Runs once per sign-in. onLinked only changes when api does, so it's left out on purpose.
   }, [api, handleError, selectUser, me.id]);
 
   /** After an admin adds someone, so they appear in the Viewing list. */
@@ -339,7 +311,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             className="sidebar-connect"
             disabled={!config?.plaid}
             title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
-            onClick={() => void startLink()}
+            onClick={() => void linkBank()}
           >
             <Icon name="plus" size={16} />
             Connect a bank
@@ -393,7 +365,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               profileData={profileData}
               linkRevision={linkRevision}
               onProfileChanged={updateProfileData}
-              onStartLink={() => startLink()}
+              onStartLink={() => void linkBank()}
               onDebtsChanged={async () => {
                 setLinkRevision((n) => n + 1);
                 await reload(activeUser.current ?? me.id);
@@ -511,7 +483,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
                   if (syncError !== null) throw syncError;
                 })
               }
-              onReconnect={(c) => startLink(c.id)}
+              onReconnect={(c) => linkBank(c.id)}
               onRemove={(c) =>
                 run(async () => {
                   await api.removeConnection(c.id, me.id);

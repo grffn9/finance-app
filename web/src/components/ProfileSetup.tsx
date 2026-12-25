@@ -1,6 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
-import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
+import { isOAuthReturn, resumeLink, startLink } from '../plaid';
 import type { AppConfig, Connection, ManualAssetAccount, PayFrequency, ProfileData, SessionUser } from '../types';
 import { Brand } from './chrome';
 import { AccountsManager } from './AccountsManager';
@@ -24,9 +24,6 @@ const STEPS = [
 /** Where banks are linked; a bank that sends the browser away and back resumes here. */
 const ACCOUNTS_STEP = 2;
 const LAST_STEP = STEPS.length - 1;
-
-/** Drops the bank's return parameters, so a reload doesn't resume a link that is over. */
-const clearOAuthReturn = () => window.history.replaceState(null, '', window.location.pathname);
 
 export function ProfileSetup({
   api,
@@ -87,62 +84,18 @@ export function ProfileSetup({
     }
   }, [api, user.id, handleError]);
 
-  const launchLink = useCallback(
-    (s: LinkSession, receivedRedirectUri?: string) =>
-      openPlaidLink({
-        token: s.linkToken,
-        receivedRedirectUri,
-        onSuccess: (publicToken) =>
-          void (async () => {
-            try {
-              linkSession.clear();
-              if (receivedRedirectUri) clearOAuthReturn();
-              if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
-              else await api.exchangePublicToken(s.userId, publicToken);
-              await loadConnections();
-            } catch (err) {
-              handleError(err);
-            }
-          })(),
-        onExit: (message) => {
-          linkSession.clear();
-          if (receivedRedirectUri) clearOAuthReturn();
-          if (message) setError(message);
-        },
-      }),
-    [api, handleError, loadConnections],
-  );
-
   useEffect(() => {
     if (step !== ACCOUNTS_STEP) return;
     void loadConnections();
     if (isOAuthReturn() && !linkResumed.current) {
-      const saved = linkSession.load();
-      if (saved && saved.userId === user.id) {
-        linkResumed.current = true;
-        try {
-          launchLink(saved, window.location.href);
-        } catch (err) {
-          // Plaid's script is missing. The session and URL stay, so reloading the page tries again.
-          handleError(err);
-        }
-      } else {
-        clearOAuthReturn();
-      }
+      linkResumed.current = true;
+      resumeLink(api, user.id, { onLinked: loadConnections, onError: handleError });
     }
-  }, [step, loadConnections, launchLink, handleError, user.id]);
+  }, [step, api, loadConnections, handleError, user.id]);
 
-  async function startBankLink() {
+  function startBankLink() {
     setError(null);
-    try {
-      const { linkToken } = await api.createLinkToken(user.id);
-      const s: LinkSession = { linkToken, connectionId: null, userId: user.id };
-      linkSession.save(s);
-      if (isOAuthReturn()) clearOAuthReturn(); // an earlier return doesn't belong to this new link
-      launchLink(s);
-    } catch (err) {
-      handleError(err);
-    }
+    void startLink(api, user.id, null, { onLinked: loadConnections, onError: handleError });
   }
 
   function goBack() {
@@ -369,7 +322,7 @@ export function ProfileSetup({
                 config={config}
                 connections={connections}
                 assets={accounts}
-                onConnect={() => void startBankLink()}
+                onConnect={startBankLink}
                 onAssetsChange={setAccounts}
                 onDebtsChange={loadConnections}
                 onError={handleError}
