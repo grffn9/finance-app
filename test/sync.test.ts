@@ -133,6 +133,66 @@ describe('SyncService', () => {
     expect(p.seenCursors).toEqual([null, 'c1', 'c1']);
   });
 
+  it('writes nothing and keeps the cursor when a write fails partway, then applies the same page once', async () => {
+    const p = new FakeProvider();
+    const page = delta([txn('kept', '2026-10-02', 2_500), txn('IRS USATAXPYMT', '2026-10-03', 10_000)], ['gone'], 'c2');
+    p.script = [delta([txn('kept', '2026-10-01', 2_000), txn('gone', '2026-10-01')], [], 'c1'), page, page];
+    const { user, conn, sync } = await setup(p);
+    const irs = (await new DebtService(db).addManualDebt(user.id, { name: 'IRS plan', type: 'loan', balanceCents: 90_000 }, new Date('2026-09-01T12:00:00Z')))!;
+    await db.debtLinkRule.create({ data: { userId: user.id, debtAccountId: irs.accountId, pattern: 'IRS', patternKey: 'irs' } });
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true });
+
+    const stored = async () => ({
+      accounts: await db.account.findMany({ orderBy: { id: 'asc' } }),
+      transactions: await db.transaction.findMany({ orderBy: { id: 'asc' } }),
+      snapshots: await db.balanceSnapshot.findMany({ orderBy: { id: 'asc' } }),
+      debtProfiles: await db.debtProfile.findMany({ orderBy: { accountId: 'asc' } }),
+      connection: await db.connection.findUniqueOrThrow({ where: { id: conn.id }, select: { transactionsCursor: true, lastSyncedAt: true } }),
+    });
+    const before = await stored();
+    expect(before.connection.transactionsCursor).toBe('c1');
+
+    // Debt terms are written after the balances, transactions and links. Prisma refuses an amount that is not a number.
+    const terms = (minimumPaymentCents: unknown): NormalizedDebtProfile => ({
+      accountExternalId: 'acc_card', aprBps: 2_450, aprs: [], minimumPaymentCents: minimumPaymentCents as number, nextPaymentDueDate: '2026-11-20', lastStatementBalanceCents: null,
+      lastStatementDate: null, lastPaymentCents: null, lastPaymentDate: null, isOverdue: false, loanDetails: null,
+    });
+    p.accounts = [card({ currentBalanceCents: 110_000 }), card({ externalId: 'acc_new', name: 'New card' })];
+    p.debts = [terms('40.00')];
+    const failed = await sync.syncConnection(conn.id);
+    expect(failed).toMatchObject({ ok: false, status: 'error' });
+    expect(failed.error).toContain('minimumPaymentCents'); // it failed at that write, not before
+    expect(await stored()).toEqual(before);
+
+    p.debts = [terms(4_000)];
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, removed: 1, linked: 1 });
+    expect(p.seenCursors).toEqual([null, 'c1', 'c1']);
+    expect(await txIds(conn.id)).toEqual(['IRS USATAXPYMT', 'kept']);
+    expect((await stored()).connection.transactionsCursor).toBe('c2');
+    const balances = async (where: object) =>
+      (await db.balanceSnapshot.findMany({ where: { account: where }, orderBy: [{ capturedAt: 'asc' }, { id: 'asc' }] })).map((s) => s.currentCents);
+    expect(await balances({ externalId: 'acc_card' })).toEqual([120_000, 110_000]);
+    expect(await balances({ id: irs.accountId })).toEqual([90_000, 80_000]); // the payment came off once
+  });
+
+  it('marks a synced debt paid off when its balance reaches 0, and unmarks it when it owes again', async () => {
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p);
+    const syncOwing = async (currentBalanceCents: number) => {
+      p.accounts = [card({ currentBalanceCents })];
+      p.script.push(delta([], [], 'c'));
+      expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true });
+      const [debt] = await new DebtService(db).listDebts(user.id);
+      // The debt list ignores a mark while money is owed, so check the stored one too.
+      return { paidOff: debt!.paidOff, mark: (await db.account.findFirstOrThrow({ where: { connectionId: conn.id } })).paidOffAt };
+    };
+    expect(await syncOwing(120_000)).toEqual({ paidOff: false, mark: null });
+    const paid = await syncOwing(0);
+    expect(paid).toEqual({ paidOff: true, mark: expect.any(Date) });
+    expect(await syncOwing(0)).toEqual(paid); // keeps the first time
+    expect(await syncOwing(3_000)).toEqual({ paidOff: false, mark: null });
+  });
+
   it('flags re-auth and stops syncing until the user reconnects', async () => {
     const p = new FakeProvider();
     p.script = [new ProviderError('plaid', 'reauth_required', 'ITEM_LOGIN_REQUIRED', 'login')];
