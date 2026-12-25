@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { localIsoDay } from '../../../src/domain/spending';
 import { type Api, UnauthorizedError } from '../api';
 import { CanIBuy } from './CanIBuy';
 import { PageSkeleton } from './chrome';
 import { formatPlanMonth } from './DebtPayoffPage';
 import { PlanPage } from './plan/PlanPage';
 import { usePlan } from './plan/usePlan';
+import { useLocalDay } from './useLocalDay';
 import { formatCents } from '../format';
 import type { PayoffPlanView, Scope, SessionUser, SpendingSummaryResponse } from '../types';
 
@@ -65,6 +67,12 @@ function Progress({ api, user, onUnauthorized }: Omit<MobileHomeProps, 'onLogout
   const [spendingError, setSpendingError] = useState<string | null>(null);
   const [payoffError, setPayoffError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const error = spendingError ?? payoffError;
+  const reload = () => setRefresh((n) => n + 1);
+  // A new day reloads below. Coming back on the same day only retries a failed load.
+  const [today, recordDay] = useLocalDay(() => {
+    if (error) reload();
+  });
 
   useEffect(() => {
     setSpending(null);
@@ -88,12 +96,15 @@ function Progress({ api, user, onUnauthorized }: Omit<MobileHomeProps, 'onLogout
       }
     }
 
-    void load(api.getSpendingSummary(scope), setSpending, setSpendingError);
+    void load(api.getSpendingSummary(scope, localIsoDay()), setSpending, setSpendingError);
     void load(api.getPayoffPlan(scope), setPayoff, setPayoffError);
     return () => { current = false; };
-  }, [api, scope, refresh, onUnauthorized]);
+  }, [api, scope, refresh, today, onUnauthorized]);
 
-  const error = spendingError ?? payoffError;
+  // A purchase can finish before the midnight check runs; the new day then reloads on its own.
+  const logged = () => {
+    if (!recordDay(localIsoDay())) reload();
+  };
 
   return (
     <>
@@ -104,7 +115,7 @@ function Progress({ api, user, onUnauthorized }: Omit<MobileHomeProps, 'onLogout
       {error && <p className="notice notice-bad" role="alert">{error}</p>}
       {!spending && !payoff && !error && <div className="loading-screen" role="status"><span className="spinner" aria-hidden="true" /><p className="muted">Loading progress…</p></div>}
       {spending && <>
-        <CanIBuy api={api} scope={scope} targets={spending.targets.filter((t) => t.userId === user.id)} onLogged={() => setRefresh((n) => n + 1)} onUnauthorized={onUnauthorized} />
+        <CanIBuy api={api} scope={scope} day={today} targets={spending.targets.filter((t) => t.userId === user.id)} onLogged={logged} onUnauthorized={onUnauthorized} />
         <section aria-labelledby="mobile-budget-heading">
           <div className="mobile-section-heading">
             <h2 id="mobile-budget-heading">Budget progress</h2>

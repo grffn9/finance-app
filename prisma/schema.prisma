@@ -134,6 +134,9 @@ model Account {
   /// Deposit accounts: APY in basis points, when the institution reports it.
   apyBps                Int?
   balanceAsOf           DateTime?
+  /// Debts added by hand: when a new balance was last typed in; null = not since it was added. Payment
+  /// rules take nothing off for payments dated before that day. Linked payments don't move it.
+  balanceTypedAt        DateTime?
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
   balances              BalanceSnapshot[]
@@ -145,6 +148,8 @@ model Account {
   linkedPayments        Transaction[]       @relation("DebtPayments")
   /// Debts: the owner's rules that link future synced payments to this debt.
   debtLinkRules         DebtLinkRule[]
+  /// Debts added by hand: linked payments whose bank was removed.
+  removedDebtPayments   RemovedDebtPayment[]
 
   @@unique([connectionId, externalId])
   @@index([userId])
@@ -179,7 +184,7 @@ model BalanceSnapshot {
 /// Debt payments: `linkedDebtAccountId` names one of the owner's debts this payment went to (linked by
 /// hand, or by a DebtLinkRule during sync). A linked payment never counts toward a category. On a debt
 /// added by hand it also lowered the balance by `debtLinkAppliedCents` (through a new BalanceSnapshot);
-/// unlinking puts that amount back the same way. A bank's debts report their own balance, so 0 there.
+/// unlinking puts that amount back the same way, unless a balance typed in since already reflects it. A bank's debts report their own balance, so 0 there.
 model Transaction {
   id                   String              @id @default(cuid())
   accountId            String?
@@ -214,6 +219,8 @@ model Transaction {
   debtLinkRuleId       String?
   debtLinkRule         DebtLinkRule?       @relation(fields: [debtLinkRuleId], references: [id], onDelete: SetNull)
   /// Cents this link took off a manual debt's balance (never more than it owed); 0 for a bank's debt.
+  /// Null on a linked payment: it doesn't count toward the balance, whatever its amount becomes (a rule
+  /// linked it, and it is dated before the day the balance was last typed in).
   debtLinkAppliedCents Int?
   debtLinkedAt         DateTime?
   /// The bill or subscription this payment is an occurrence of (one of the owner's active RecurringSeries),
@@ -237,6 +244,7 @@ model Transaction {
 /// One line of a purchase split across categories: `amountCents` of the transaction counts toward
 /// `categoryTargetId` (one of the transaction owner's targets). A split has two or more lines, and they
 /// add up to the transaction's `amountCents` exactly, with the same sign. Replaced as a whole on every save.
+/// When the bank changes the amount, sync scales the lines in proportion, or deletes them if it can't.
 model TransactionSplit {
   id               String         @id @default(cuid())
   transactionId    String
@@ -273,6 +281,21 @@ model CategorizationRule {
 
   @@unique([userId, field, patternKey])
   @@index([userId])
+}
+
+/// A payment that was linked to a debt added by hand when its bank was removed. The debt's balance keeps
+/// what it took off, so if the bank is added again and imports it under a new id, the payment rule that
+/// links it uses up this row instead of taking it off a second time.
+model RemovedDebtPayment {
+  id            String  @id @default(cuid())
+  debtAccountId String
+  debtAccount   Account @relation(fields: [debtAccountId], references: [id], onDelete: Cascade)
+  date          String // YYYY-MM-DD
+  amountCents   Int
+  /// The transaction's debtLinkAppliedCents, which the re-imported payment gets back.
+  appliedCents  Int?
+
+  @@index([debtAccountId, date, amountCents])
 }
 
 /// A member's deterministic auto-link rule: synced payments (money out) whose merchant name and/or

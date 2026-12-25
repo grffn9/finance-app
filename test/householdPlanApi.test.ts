@@ -282,6 +282,24 @@ describe('the figures', () => {
     expect(plan.safeToSpend.checkingCents).toBe(300_000);
   });
 
+  it('agree with the debts list on a debt due on the 31st in a short month', async () => {
+    const ids = await bank(alex, 'Alex', true);
+    await ok(alex, 'POST', '/join');
+    await ok(alex, 'POST', '/incomes', income);
+    await db.manualDebtTerms.update({ where: { accountId: ids.loan }, data: { paymentDueDay: 31 } });
+    await db.transaction.createMany({
+      data: ['2027-01-05', '2027-01-30'].map((date) => ({
+        userId: alex.id, accountId: ids.checking, externalId: date, amountCents: 20_000, date, description: 'Alex auto', linkedDebtAccountId: ids.loan,
+      })),
+    });
+    // Pay period February 26 to March 11: February's minimum is due, and both payments were January's.
+    const now = new Date('2027-02-26T15:00:00Z');
+    const listed = (await services.debts.listDebts(alex.id, now)).find((d) => d.accountId === ids.loan);
+    expect(listed).toMatchObject({ nextPaymentDueDate: '2027-02-28', cycleStart: '2027-02-01', paidThisCycleCents: 0, paidThisCycle: false });
+    const { plan } = await services.householdPlan.get(alex.id, now);
+    expect(plan!.payday.find((i) => i.key === `debt:${ids.loan}`)).toMatchObject({ dueDate: '2027-02-28', amountCents: 20_000, done: false });
+  });
+
   it('answer what-if without saving anything', async () => {
     const ids = await bank(alex, 'Alex', true);
     await ok(alex, 'POST', '/join');

@@ -2,7 +2,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import { type Api, ApiError, UnauthorizedError } from '../api';
 import { PageHeader, PageSkeleton } from '../components/chrome';
 import { Modal } from '../components/formDialog';
-import { FormCtx, type FormState } from './controls';
+import { FormCtx, FormFields, type FormState } from './controls';
 import { ProgressionScreen } from './ProgressionScreen';
 import { AssetsSection, CreditSection, DebtsSection, IncomeSection, SettingsSection, SpendingSection, StrategiesSection, TaxesSection, type Update } from './sections';
 import { SimulationResultsPanel } from './Results';
@@ -25,17 +25,23 @@ export function SimulationPage({
 }: {
   api: Api;
   onError: (err: unknown) => void;
+  /** Shown at once, but locked until the page's own load confirms it: it may be older than what is saved. */
   initialView?: SimulationView | null;
   defaultEditMenuOpen?: boolean;
 }) {
   const [view, setView] = useState<SimulationView | null>(initialView);
   const [form, setForm] = useState<SimulationForm | null>(initialView?.form ?? null);
   const [missing, setMissing] = useState<MissingInput[]>(initialView?.missing ?? []);
+  /** Goes up each time the loaded answers replace the ones on screen. 0 until the first load answers. */
+  const [revision, setRevision] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [invalid, setInvalid] = useState(false);
+  /** Times something was refused because of an invalid field; each one moves focus to the first of them. */
+  const [refusals, setRefusals] = useState(0);
+  const page = useRef<HTMLDivElement>(null);
   const [run, setRun] = useState<RunView | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [editMenuOpen, setEditMenuOpen] = useState(defaultEditMenuOpen);
@@ -51,7 +57,10 @@ export function SimulationPage({
       (v) => {
         if (discarded) return;
         setView(v);
-        if (!dirty.current) setForm(v.form);
+        if (!dirty.current) {
+          setForm(v.form);
+          setRevision((n) => n + 1);
+        }
         setMissing(v.missing);
       },
       (err: unknown) => !discarded && onError(err),
@@ -116,7 +125,8 @@ export function SimulationPage({
       return next;
     });
   }, []);
-  const ctx = useMemo<FormState>(() => ({ setError, errors, submitted }), [setError, errors, submitted]);
+  const locked = revision === 0;
+  const ctx = useMemo<FormState>(() => ({ setError, errors, submitted, revision, locked }), [setError, errors, submitted, revision, locked]);
 
   const update: Update = useCallback((change) => {
     dirty.current = true;
@@ -133,15 +143,34 @@ export function SimulationPage({
     });
   }, []);
 
+  /**
+   * True when every field on screen is valid. Otherwise shows what to fix and returns false. Asked before
+   * sending, and before anything that takes fields off the screen: a field's rejected text and error go
+   * with it, which would leave the last value it accepted (25% of a typed 250%) looking like the answer.
+   */
+  function checkFields(): boolean {
+    const ok = Object.keys(errors).length === 0;
+    setInvalid(!ok);
+    if (!ok) {
+      setSubmitted(true);
+      setRefusals((n) => n + 1);
+    }
+    return ok;
+  }
+
+  useEffect(() => {
+    if (refusals > 0) page.current?.querySelector<HTMLElement>('.sim-fields [aria-invalid="true"]')?.focus();
+  }, [refusals]);
+
+  const closeEditMenu = () => {
+    if (checkFields()) setEditMenuOpen(false);
+  };
+
   /** Shared by both buttons: refuses to send while any field is invalid. */
   async function send(action: (form: SimulationForm) => Promise<void>) {
     setSubmitted(true);
     setNotice(null);
-    if (Object.keys(errors).length) {
-      setInvalid(true);
-      return;
-    }
-    setInvalid(false);
+    if (!checkFields()) return;
     setBusy(true);
     try {
       await action(form!);
@@ -180,7 +209,7 @@ export function SimulationPage({
 
   return (
     <FormCtx.Provider value={ctx}>
-      <div className="sim-page">
+      <div className="sim-page" ref={page}>
         <PageHeader title="Simulation" description="Compare strategies for debt, savings and investing across many random futures." />
         {!editMenuOpen ? (
           <ProgressionScreen
@@ -189,12 +218,14 @@ export function SimulationPage({
             update={update}
             missing={missing}
             busy={busy}
+            locked={locked}
             onSimulate={simulate}
             onSaveDraft={() => void saveDraft()}
+            mayLeaveStep={checkFields}
             onOpenEditMenu={() => setEditMenuOpen(true)}
           />
         ) : (
-          <Modal label="Edit simulation inputs" onClose={() => setEditMenuOpen(false)}>
+          <Modal label="Edit simulation inputs" onClose={closeEditMenu}>
             <div className="sim-edit-overlay-content">
               <header className="sim-edit-overlay-header">
                 <div>
@@ -204,7 +235,7 @@ export function SimulationPage({
                 <button
                   type="button"
                   className="sim-btn-close-edit"
-                  onClick={() => setEditMenuOpen(false)}
+                  onClick={closeEditMenu}
                   aria-label="Close edit menu"
                 >
                   Close
@@ -221,14 +252,16 @@ export function SimulationPage({
                   {view.saved && <span className="pill">Draft saved</span>}
                   {view.profile && <span className="pill">Pre-filled from profile</span>}
                 </header>
-                <IncomeSection {...props} />
-                <SpendingSection {...props} />
-                <DebtsSection {...props} />
-                <AssetsSection {...props} />
-                <TaxesSection {...props} />
-                <CreditSection {...props} />
-                <SettingsSection {...props} />
-                <StrategiesSection {...props} />
+                <FormFields>
+                  <IncomeSection {...props} />
+                  <SpendingSection {...props} />
+                  <DebtsSection {...props} />
+                  <AssetsSection {...props} />
+                  <TaxesSection {...props} />
+                  <CreditSection {...props} />
+                  <SettingsSection {...props} />
+                  <StrategiesSection {...props} />
+                </FormFields>
 
                 <div className="sim-footer card">
                   {missing.length > 0 && (
@@ -253,13 +286,13 @@ export function SimulationPage({
                   )}
                   <div className="sim-footer-actions">
                     <span className="muted">Simulate saves your answers too.</span>
-                    <button type="button" onClick={() => setEditMenuOpen(false)}>
+                    <button type="button" onClick={closeEditMenu}>
                       Close
                     </button>
-                    <button type="button" onClick={() => void saveDraft()} disabled={busy}>
+                    <button type="button" onClick={() => void saveDraft()} disabled={busy || locked}>
                       Save draft
                     </button>
-                    <button type="submit" className="primary" disabled={busy}>
+                    <button type="submit" className="primary" disabled={busy || locked}>
                       {busy ? 'Working…' : 'Simulate'}
                     </button>
                   </div>
@@ -269,16 +302,6 @@ export function SimulationPage({
           </Modal>
         )}
 
-        {missing.length > 0 && !editMenuOpen && (
-          <section aria-label="Still needed" className="missing card sim-page-missing">
-            <h3>Still needed before you can simulate</h3>
-            <ul>
-              {missing.map((m) => (
-                <li key={m.path}>{m.label}</li>
-              ))}
-            </ul>
-          </section>
-        )}
         {invalid && Object.keys(errors).length > 0 && !editMenuOpen && (
           <div role="alert" className="notice notice-bad sim-page-notice">
             Fix the highlighted fields first.

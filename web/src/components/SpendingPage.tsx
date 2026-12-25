@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { suggestRulePattern } from '../../../src/domain/categorization';
 import { payeeOf } from '../../../src/domain/recurring';
 import { isIsoCalendarDay, isoDayToUtcDate, localIsoDay } from '../../../src/domain/spending';
@@ -14,6 +14,7 @@ import { BillDialog, CADENCE_LABELS } from './BillDialog';
 import { Dialog, Field, FormDialog, ShareCheck } from './formDialog';
 import { centsToInput, parseDollarsInput } from './profileForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
+import { useLocalDay } from './useLocalDay';
 
 interface SpendingPageProps {
   api: Api;
@@ -21,6 +22,8 @@ interface SpendingPageProps {
   /** Reloads the summary when the profile (income, tax location) changes. */
   profileData: ProfileData | null;
   refreshKey?: number;
+  /** After a payment is linked, unlinked or deleted, which can change a debt's balance. */
+  onDebtsChanged: () => void;
   onError: (err: unknown) => void;
 }
 
@@ -84,62 +87,6 @@ function Stats({ rows }: { rows: ReadonlyArray<readonly [string, number]> }) {
   );
 }
 
-/**
- * Tracks the local calendar day. The day is recomputed at local midnight, once a minute (a
- * visible tab can sleep without a resume event) and on every resume. `refresh` runs after a resume
- * that left the day unchanged (a changed day reloads through the returned `day`): `returned` is
- * true when the page became visible or the window gained focus, which always reloads, so a
- * `visibilitychange` reload never stands in for a later `focus` one.
- */
-function useLocalDay(refresh: (returned: boolean) => void) {
-  const [day, setDay] = useState(localIsoDay);
-  const latestDay = useRef(day);
-  const refreshOnResume = useEffectEvent(refresh);
-
-  const record = useCallback((next: string) => {
-    if (next === latestDay.current) return false;
-    latestDay.current = next;
-    setDay(next);
-    return true;
-  }, []);
-
-  useEffect(() => {
-    let midnight: ReturnType<typeof setTimeout> | undefined;
-    const check = () => {
-      const now = new Date();
-      const changed = record(localIsoDay(now));
-      const next = new Date(now);
-      next.setHours(24, 0, 0, 0);
-      // Recalculate the deadline after a clock change or a resume within the same day.
-      clearTimeout(midnight);
-      midnight = setTimeout(check, next.getTime() - now.getTime());
-      return changed;
-    };
-    check();
-    const interval = setInterval(check, 60_000); // visible tabs can sleep without a resume event
-    const resume = (returned: boolean) => {
-      // The day effect already reloads if this check changed it.
-      if (!check()) refreshOnResume(returned);
-    };
-    const wake = () => resume(false);
-    const listeners: Array<[EventTarget, string, () => void]> = [
-      [document, 'visibilitychange', () => document.visibilityState === 'visible' && resume(true)],
-      [window, 'focus', () => resume(true)],
-      [document, 'resume', wake],
-      [window, 'pageshow', wake],
-      [window, 'online', wake],
-    ];
-    for (const [target, type, fn] of listeners) target.addEventListener(type, fn);
-    return () => {
-      clearTimeout(midnight);
-      clearInterval(interval);
-      for (const [target, type, fn] of listeners) target.removeEventListener(type, fn);
-    };
-  }, [record]);
-
-  return [day, record] as const;
-}
-
 interface LoadedSpending {
   scope: Scope;
   day: string;
@@ -153,7 +100,7 @@ interface LoadedSpending {
   debts: Debt[] | null;
 }
 
-export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: SpendingPageProps) {
+export function SpendingPage({ api, me, profileData, refreshKey = 0, onDebtsChanged, onError }: SpendingPageProps) {
   const [scope, setScope] = useState<Scope>('household');
   const [loaded, setLoaded] = useState<LoadedSpending | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -169,7 +116,8 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
   const [busyArchive, setBusyArchive] = useState(false);
 
   const failed = useRef(false);
-  // Every return to the page reloads; other wake-ups only retry a failed load.
+  // Every return to the page reloads, so a `visibilitychange` reload never stands in for a later
+  // `focus` one; other wake-ups only retry a failed load.
   const [today, recordDay] = useLocalDay((returned) => {
     if (returned || failed.current) void loadCurrent.current();
   });
@@ -239,6 +187,17 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
       onError(err);
     }
   };
+
+  const unlink = (tx: Transaction) =>
+    change(async () => {
+      await api.linkTransactionToDebt(tx.id, null);
+      onDebtsChanged();
+    });
+  const deletePurchase = (tx: Transaction) =>
+    change(async () => {
+      await api.deleteManualTransaction(tx.id);
+      if (tx.linkedDebtAccountId !== null) onDebtsChanged();
+    });
 
   const logPurchaseButton = (
     <button type="button" onClick={() => setPurchaseModalOpen(true)}>Log purchase</button>
@@ -325,6 +284,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           onSubmit={async ({ debtAccountId, rule }) => {
             // One request: the rule and the link are saved together, or (say, a duplicate rule) neither is.
             await api.linkTransactionToDebt(linking.id, debtAccountId, rule ?? undefined);
+            onDebtsChanged();
             setLinking(null);
             await reload();
           }}
@@ -444,10 +404,10 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                               <IconButton icon="repeat" label="Mark recurring" onClick={() => setMarkingRecurring(tx)} />
                             )}
                             {mine && tx.linkedDebtAccountId !== null && (
-                              <IconButton icon="unlink" label="Unlink" onClick={() => void change(() => api.linkTransactionToDebt(tx.id, null))} />
+                              <IconButton icon="unlink" label="Unlink" onClick={() => void unlink(tx)} />
                             )}
                             {mine && tx.isManual && (
-                              <IconButton icon="trash" label="Delete" danger onClick={() => void change(() => api.deleteManualTransaction(tx.id))} />
+                              <IconButton icon="trash" label="Delete" danger onClick={() => void deletePurchase(tx)} />
                             )}
                           </span>
                         </td>

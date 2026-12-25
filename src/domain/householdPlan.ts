@@ -4,7 +4,7 @@
 // that makes less money look safe to spend.
 
 import { spendingExclusion } from './categorization.js';
-import { cycleStatus } from './debtPayments.js';
+import { cycleStatus, shiftDueDate } from './debtPayments.js';
 import type {
   CardWatch,
   HouseholdPlanView,
@@ -93,6 +93,8 @@ export interface HouseholdDebt {
   nextPaymentDueDate: string | null;
   /** "manual" when the due date is the owner's "due on the Nth" rule, which moves on by itself once it passes. */
   dueDateSource: 'provider' | 'manual' | null;
+  /** That rule's N; `nextPaymentDueDate` may clamp it (31 → 28). Null for any other date. */
+  manualPaymentDueDay: number | null;
   paymentMatch: string | null;
   cycleEnd: string;
   cycleStart: string;
@@ -325,7 +327,8 @@ function debtDues(debt: HouseholdDebt, { today, startDate, period, horizon, chec
   const key = `debt:${debt.accountId}`;
   const ticks = checks.filter((c) => c.itemKey === key);
   const tickedNow = ticks.some((c) => c.periodStart === period.start);
-  const isTicked = (due: string) => due <= period.end && (tickedNow || (due < period.start && ticks.some((c) => c.day > addMonths(due, -1))));
+  const dueAway = (due: string, months: number) => shiftDueDate(due, months, debt.manualPaymentDueDay);
+  const isTicked = (due: string) => due <= period.end && (tickedNow || (due < period.start && ticks.some((c) => c.day > dueAway(due, -1))));
   const make = (dueDate: string | null, chargeOn: string, paidByBank: boolean, ticked: boolean, amountCents = minimum): Due => ({
     key, kind: 'debt', label: debt.name, amountCents, dueDate, chargeOn: laterOf(chargeOn, today), paidByBank, ticked,
   });
@@ -344,7 +347,7 @@ function debtDues(debt: HouseholdDebt, { today, startDate, period, horizon, chec
 
   // The payment cycle runs from just after `previous` to `current`.
   const passed = due < today;
-  const previous = passed ? due : addMonths(due, -1);
+  const previous = passed ? due : dueAway(due, -1);
   const ownCycle = cycleStatus({ ...debt, nextPaymentDueDate: previous }, debt.payments, previous);
   const previousPaid = ownCycle.paidThisCycle;
   // A payment that posts up to a few days after a due date nobody had paid was for that date, not the next one.
@@ -358,7 +361,7 @@ function debtDues(debt: HouseholdDebt, { today, startDate, period, horizon, chec
   if (passed || (debt.dueDateSource === 'manual' && previous >= earlierOf(startDate, period.start))) {
     out.push(make(previous, today, previousPaid || paidLate, isTicked(previous), rest(previousPaid || paidLate, ownCycle.paidThisCycleCents)));
   }
-  for (let n = passed ? 1 : 0, day = addMonths(due, n); day <= horizon; day = addMonths(due, ++n)) {
+  for (let n = passed ? 1 : 0, day = dueAway(due, n); day <= horizon; day = dueAway(due, ++n)) {
     if (day < today) continue;
     const isCurrent = n === (passed ? 1 : 0);
     out.push(make(day, day, isCurrent && currentPaid, isTicked(day), isCurrent && !currentPaid && inGrace === 0 && (!passed || previousPaid) ? partly : minimum));

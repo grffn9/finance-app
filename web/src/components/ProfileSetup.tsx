@@ -1,6 +1,6 @@
-import { type FormEvent, useCallback, useEffect, useId, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
-import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
+import { isOAuthReturn, resumeLink, startLink } from '../plaid';
 import type { AppConfig, Connection, ManualAssetAccount, PayFrequency, ProfileData, SessionUser } from '../types';
 import { Brand } from './chrome';
 import { AccountsManager } from './AccountsManager';
@@ -56,6 +56,8 @@ export function ProfileSetup({
   const [accountFormOpen, setAccountFormOpen] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** An OAuth return is resumed once, though its effect runs again under StrictMode and on coming back to the step. */
+  const linkResumed = useRef(false);
 
   const incomeId = useId();
   const freqId = useId();
@@ -70,61 +72,30 @@ export function ProfileSetup({
     [onUnauthorized],
   );
 
+  /** Bumped on every load, so a slow response can't put back an account removed since. */
+  const connectionsLoad = useRef(0);
   const loadConnections = useCallback(async () => {
+    const load = ++connectionsLoad.current;
     try {
-      setConnections(await api.getConnections(user.id));
+      const list = await api.getConnections(user.id);
+      if (load === connectionsLoad.current) setConnections(list);
     } catch (err) {
       handleError(err);
     }
   }, [api, user.id, handleError]);
 
-  const launchLink = useCallback(
-    (s: LinkSession, receivedRedirectUri?: string) =>
-      openPlaidLink({
-        token: s.linkToken,
-        receivedRedirectUri,
-        onSuccess: (publicToken) =>
-          void (async () => {
-            try {
-              linkSession.clear();
-              if (receivedRedirectUri) window.history.replaceState(null, '', window.location.pathname);
-              if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
-              else await api.exchangePublicToken(s.userId, publicToken);
-              await loadConnections();
-            } catch (err) {
-              handleError(err);
-            }
-          })(),
-        onExit: (message) => {
-          if (message) setError(message);
-        },
-      }),
-    [api, handleError, loadConnections],
-  );
-
   useEffect(() => {
     if (step !== ACCOUNTS_STEP) return;
     void loadConnections();
-    if (isOAuthReturn()) {
-      const saved = linkSession.load();
-      if (saved && saved.userId === user.id) {
-        launchLink(saved, window.location.href);
-      } else {
-        window.history.replaceState(null, '', window.location.pathname);
-      }
+    if (isOAuthReturn() && !linkResumed.current) {
+      linkResumed.current = true;
+      resumeLink(api, user.id, { onLinked: loadConnections, onError: handleError });
     }
-  }, [step, loadConnections, launchLink, user.id]);
+  }, [step, api, loadConnections, handleError, user.id]);
 
-  async function startBankLink() {
+  function startBankLink() {
     setError(null);
-    try {
-      const { linkToken } = await api.createLinkToken(user.id);
-      const s: LinkSession = { linkToken, connectionId: null, userId: user.id };
-      linkSession.save(s);
-      launchLink(s);
-    } catch (err) {
-      handleError(err);
-    }
+    void startLink(api, user.id, null, { onLinked: loadConnections, onError: handleError });
   }
 
   function goBack() {
@@ -351,7 +322,7 @@ export function ProfileSetup({
                 config={config}
                 connections={connections}
                 assets={accounts}
-                onConnect={() => void startBankLink()}
+                onConnect={startBankLink}
                 onAssetsChange={setAccounts}
                 onDebtsChange={loadConnections}
                 onError={handleError}

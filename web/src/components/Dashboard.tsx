@@ -3,7 +3,7 @@ import { type Api, UnauthorizedError } from '../api';
 import { SimulationPage } from '../simulation/SimulationPage';
 import type { SimulationView } from '../simulation/types';
 import { refreshingPlansAfterChanges, usePayoffPlans } from '../payoffPlans';
-import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
+import { isOAuthReturn, resumeLink, startLink } from '../plaid';
 import { signsInWithAccess } from '../server';
 import { KEYS, local, session } from '../storage';
 import { summarize } from '../summarize';
@@ -56,7 +56,7 @@ interface DashboardProps {
   /** Who is signed in. */
   user: SessionUser;
   profileData?: ProfileData | null;
-  onProfileChanged?: (next: ProfileData) => void;
+  onProfileChanged?: (change: (prev: ProfileData) => ProfileData) => void;
   onLogout: () => void;
   /** The server no longer recognises this session; the app returns to the login form. */
   onUnauthorized: () => void;
@@ -78,16 +78,16 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
   const refreshPlan = plan.refresh;
   /** Null while it isn't known yet whether to open on the plan: active members do, everyone else on the page they last used. */
   const tab: Tab | null = picked ?? (plan.openedActive === null ? null : plan.openedActive ? 'plan' : (validTab(me, local.get(KEYS.tab)) ?? 'accounts'));
-  const payoff = usePayoffPlans(baseApi);
+  const payoff = usePayoffPlans(baseApi, onUnauthorized);
   const refreshPlans = payoff.refresh;
   /** Every page gets an API whose plan-changing calls also refresh the Debt Payoff plans. */
   const api = useMemo(() => refreshingPlansAfterChanges(baseApi, () => refreshPlans()), [baseApi, refreshPlans]);
 
   const profileData = externalProfile ?? localProfile;
   const updateProfileData = useCallback(
-    (next: ProfileData) => {
-      setLocalProfile(next);
-      onProfileChanged?.(next);
+    (change: (prev: ProfileData) => ProfileData) => {
+      setLocalProfile((prev) => prev && change(prev));
+      onProfileChanged?.(change);
     },
     [onProfileChanged],
   );
@@ -142,37 +142,15 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     setUserId(id);
   }, []);
 
-  /** Opens Plaid Link for a session; on success saves the new bank (or finishes re-auth) and refreshes. */
-  const launchLink = useCallback(
-    (s: LinkSession, receivedRedirectUri?: string) =>
-      openPlaidLink({
-        token: s.linkToken,
-        receivedRedirectUri,
-        onSuccess: (publicToken) =>
-          void run(async () => {
-            linkSession.clear();
-            if (receivedRedirectUri) window.history.replaceState(null, '', window.location.pathname);
-            if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
-            else await api.exchangePublicToken(s.userId, publicToken);
-            setLinkRevision((n) => n + 1);
-            void refreshPlan();
-            await reload(activeUser.current ?? s.userId);
-          }),
-        onExit: (message) => {
-          if (message) setError(message);
-        },
-      }),
-    [api, reload, refreshPlan, run],
-  );
+  /** After a bank is linked or re-authenticated. */
+  const onLinked = useCallback(async () => {
+    setLinkRevision((n) => n + 1);
+    void refreshPlan();
+    await reload(activeUser.current ?? me.id);
+  }, [reload, refreshPlan, me.id]);
 
   /** Banks are always linked for the signed-in member, whoever's data is on screen. */
-  const startLink = (connectionId?: string) =>
-    run(async () => {
-      const { linkToken } = await api.createLinkToken(me.id, connectionId);
-      const s: LinkSession = { linkToken, connectionId: connectionId ?? null, userId: me.id };
-      linkSession.save(s); // needed if an OAuth bank redirects the whole page away and back
-      launchLink(s);
-    });
+  const linkBank = (connectionId: string | null = null) => startLink(api, me.id, connectionId, { onLinked, onError: handleError });
 
   useEffect(() => {
     // StrictMode (and a changed key) discards this run via the cleanup below. A discarded run
@@ -187,13 +165,10 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
 
         // Back from an OAuth bank: resume the Link flow we started.
         if (isOAuthReturn()) {
-          const saved = linkSession.load();
-          if (saved && saved.userId === me.id) {
-            selectUser(saved.userId);
-            launchLink(saved, window.location.href);
+          if (resumeLink(api, me.id, { onLinked, onError: handleError })) {
+            selectUser(me.id);
             return;
           }
-          window.history.replaceState(null, '', window.location.pathname);
           setError('The bank sign-in could not be finished. Please start again with “Connect a bank”.');
         }
 
@@ -207,7 +182,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     return () => {
       discarded = true;
     };
-    // Runs once per sign-in. launchLink only changes when api does, so it's left out on purpose.
+    // Runs once per sign-in. onLinked only changes when api does, so it's left out on purpose.
   }, [api, handleError, selectUser, me.id]);
 
   /** After an admin adds someone, so they appear in the Viewing list. */
@@ -236,6 +211,12 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     },
     [run, reload, userId],
   );
+
+  /** Reloads what Accounts shows after another page changed a debt. The view may have changed while that was being saved. */
+  const reloadAccounts = () => {
+    const id = activeUser.current;
+    if (id) void run(() => reload(id));
+  };
 
   /** Owners only (the server refuses anyone else): shares a bank or an account/debt, then refreshes. */
   const shareConnection = (connectionId: string, isShared: boolean) => saveThenRefresh(() => api.setConnectionSharing(connectionId, isShared));
@@ -287,9 +268,13 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     };
   }, [api, externalProfile, onUnauthorized]);
 
+  // Preloads the Simulation page. Dropped while that page is open, because saving there makes it old;
+  // leaving the page loads it again.
+  const onSimulation = tab === 'simulation';
   useEffect(() => {
     let discarded = false;
     setSimView(null);
+    if (onSimulation) return;
     api.getSimulation().then(
       (v) => !discarded && setSimView(v),
       () => {
@@ -299,7 +284,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     return () => {
       discarded = true;
     };
-  }, [api, profileData, data]);
+  }, [api, profileData, data, onSimulation]);
 
   return (
     <div className="app">
@@ -332,7 +317,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             className="sidebar-connect"
             disabled={!config?.plaid}
             title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
-            onClick={() => void startLink()}
+            onClick={() => void linkBank()}
           >
             <Icon name="plus" size={16} />
             Connect a bank
@@ -386,7 +371,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               profileData={profileData}
               linkRevision={linkRevision}
               onProfileChanged={updateProfileData}
-              onStartLink={() => startLink()}
+              onStartLink={() => void linkBank()}
               onDebtsChanged={async () => {
                 setLinkRevision((n) => n + 1);
                 await reload(activeUser.current ?? me.id);
@@ -406,6 +391,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             me={me}
             profileData={profileData}
             refreshKey={linkRevision}
+            onDebtsChanged={reloadAccounts}
             onError={handleError}
           />
         )}
@@ -421,6 +407,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             refresh={refreshPlans}
             profileData={profileData}
             refreshKey={linkRevision}
+            onDebtsChanged={reloadAccounts}
             onError={handleError}
           />
         )}
@@ -499,7 +486,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
                   if (syncError !== null) throw syncError;
                 })
               }
-              onReconnect={(c) => startLink(c.id)}
+              onReconnect={(c) => linkBank(c.id)}
               onRemove={(c) =>
                 run(async () => {
                   await api.removeConnection(c.id, me.id);

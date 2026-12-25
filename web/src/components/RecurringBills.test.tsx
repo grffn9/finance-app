@@ -1,8 +1,8 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { SAM, fakeBill, type FakeRequest, fakeServer, ALEX } from '../test/fakeServer';
-import { fastUser, fillPurchase, openSpending, savePurchase } from '../test/spending';
+import { SAM, deferred, fakeBill, type FakeRequest, fakeServer, ALEX } from '../test/fakeServer';
+import { fastUser, fillPurchase, intercept, openSpending, param, savePurchase } from '../test/spending';
 import type { Transaction } from '../types';
 
 let user: ReturnType<typeof fastUser>;
@@ -233,5 +233,62 @@ describe('Tracking and sharing bills', () => {
     await user.click(screen.getByRole('tab', { name: 'Personal' }));
     await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Internet' })).not.toBeInTheDocument());
     expect(bill('Water utility')).toBeInTheDocument();
+  });
+
+  /** Bills with one of Alex's and one Sam shares; records the view each list request asks for. */
+  async function openTwoViews() {
+    const server = fakeServer();
+    server.bills.push(
+      fakeBill({ id: 'bill_mine', payee: 'Water utility', expectedAmountCents: 3_850, nextDueDate: '2027-01-15' }),
+      fakeBill({ id: 'bill_sam', userId: SAM.id, payee: 'Internet', expectedAmountCents: 6_000, nextDueDate: '2026-12-20', isShared: true }),
+    );
+    const scopes: Array<string | null> = [];
+    intercept(server, 'GET /api/recurring', (req, next) => (scopes.push(param(req, 'scope')), next()));
+    render(<App />);
+    await openBills();
+    await waitFor(() => expect(bill('Internet')).toBeInTheDocument());
+    return { server, scopes };
+  }
+
+  /** Switches to Personal and waits for its bills, which leave out Sam's. */
+  async function switchToPersonal() {
+    await user.click(screen.getByRole('tab', { name: 'Personal' }));
+    await waitFor(() => expect(bill('Water utility')).toBeInTheDocument());
+    expect(screen.queryByRole('listitem', { name: 'Internet' })).not.toBeInTheDocument();
+  }
+
+  it('reloads the view on screen when a change started in another view finishes late', async () => {
+    const { server, scopes } = await openTwoViews();
+    const gate = deferred();
+    intercept(server, 'PATCH /api/recurring/:id/sharing', async (_req, next) => (await gate.promise, next()));
+    await user.click(within(bill('Water utility')).getByRole('checkbox', { name: /share water utility/i }));
+    await switchToPersonal();
+
+    scopes.length = 0;
+    gate.resolve();
+    await waitFor(() => expect(scopes).toEqual(['personal']));
+    await waitFor(() => expect(within(bill('Water utility')).getByRole('checkbox', { name: /share water utility/i })).toBeChecked());
+    expect(screen.queryByText(/loading your bills/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('listitem', { name: 'Internet' })).not.toBeInTheDocument();
+  });
+
+  it('reloads the view on screen when a bill dialog saved in another view finishes late', async () => {
+    const { server, scopes } = await openTwoViews();
+    const gate = deferred();
+    intercept(server, 'POST /api/recurring', async (_req, next) => (await gate.promise, next()));
+    await user.click(screen.getByRole('button', { name: 'Add bill' }));
+    const dialog = screen.getByRole('dialog', { name: 'New bill' });
+    await user.type(within(dialog).getByLabelText('Payee'), 'Oak Street Rent');
+    await user.type(within(dialog).getByLabelText(/usual amount/i), '1500');
+    await user.click(within(dialog).getByRole('button', { name: 'Save bill' }));
+    await switchToPersonal();
+
+    scopes.length = 0;
+    gate.resolve();
+    await waitFor(() => expect(scopes).toEqual(['personal']));
+    await waitFor(() => expect(bill('Oak Street Rent')).toBeInTheDocument());
+    expect(screen.queryByRole('dialog', { name: 'New bill' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/loading your bills/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('listitem', { name: 'Internet' })).not.toBeInTheDocument();
   });
 });

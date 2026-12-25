@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { App } from '../App';
 import { formatCents } from '../format';
-import { SAM, deferred, fakeServer, ALEX } from '../test/fakeServer';
+import { SAM, deferred, fakeServer, reply, ALEX, type FakeRequest } from '../test/fakeServer';
 import { debt, debtsResponse } from '../test/fixtures';
 import { addTarget, intercept, setMomIncome, target } from '../test/spending';
 import type { Debt } from '../types';
@@ -31,7 +31,7 @@ function setup() {
   return { server, mine };
 }
 
-const takeHome = estimateMonthlyAfterTaxCents(600_000, 0, new Date(Date.UTC(2026, 11, 17, 12))).monthlyNetCents;
+const takeHome = estimateMonthlyAfterTaxCents(600_000, 0, '2026-12-17').monthlyNetCents;
 const derived = takeHome - 20_000 - 7_500;
 
 async function openPayoff() {
@@ -152,6 +152,33 @@ describe('DebtPayoffPage', () => {
     await waitFor(() => expect(server.mutations().at(-1)).toMatchObject({ method: 'PATCH', path: '/api/accounts/acc_high/sharing', body: { isShared: true } }));
   });
 
+  it('shows the new sharing state in Accounts after a debt is shared, and again after it is unshared', async () => {
+    const { server, mine } = setup();
+    server.routes['PATCH /api/accounts/acc_high/sharing'] = (req: FakeRequest) => {
+      const isShared = req.body?.isShared === true;
+      mine[0] = { ...mine[0]!, isShared };
+      return { id: 'acc_high', kind: 'account', userId: ALEX.id, isShared };
+    };
+    const shareSwitch = () => within(rowOf('High Rate Card')).getByRole('checkbox', { name: /share high rate card/i });
+    const accountsSwitch = async () => {
+      await userEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+      const debts = await screen.findByRole('region', { name: /debts/i });
+      return () => within(debts).getByRole('checkbox', { name: /share high rate card/i });
+    };
+    await openPayoff();
+
+    await userEvent.click(shareSwitch());
+    await waitFor(() => expect(shareSwitch()).toBeChecked());
+    const afterSharing = await accountsSwitch();
+    await waitFor(() => expect(afterSharing()).toBeChecked());
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Debt Payoff' }));
+    await userEvent.click(shareSwitch());
+    await waitFor(() => expect(shareSwitch()).not.toBeChecked());
+    const afterUnsharing = await accountsSwitch();
+    await waitFor(() => expect(afterUnsharing()).not.toBeChecked());
+  });
+
   it('opens with the plan already updated by a change made on another page', async () => {
     setup();
     render(<App />);
@@ -187,5 +214,56 @@ describe('DebtPayoffPage', () => {
     expect(figure(/^extra each month$/i)).toBe('$0.00');
     expect(figure(/^from your profile$/i)).toBe('Add income in Profile');
     expect(recommendedIn('High Rate Card')).toBe('$50.00');
+  });
+
+  /** Comes back to the window, which re-reads the plan. */
+  const refocus = () => act(async () => void window.dispatchEvent(new Event('focus')));
+
+  it('keeps the figures under a notice with Retry when a refresh fails, until one works', async () => {
+    const { server, mine } = setup();
+    let down = false;
+    intercept(server, 'GET /api/payoff-plan', (_req, next) => (down ? reply(500, { error: 'Database is busy' }) : next()));
+    await openPayoff();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    down = true;
+    await refocus();
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(/couldn't refresh your payment plan.*out of date.*database is busy/i);
+    expect(figure(/^total owed$/i)).toBe('$1,500.00');
+    expect(notice.compareDocumentPosition(screen.getByText('Total owed')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    down = false;
+    mine[1] = { ...small(), balanceOwedCents: 20_000 };
+    await userEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(figure(/^total owed$/i)).toBe('$1,200.00'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('offers Retry when the plan has never loaded', async () => {
+    const { server } = setup();
+    let down = true;
+    intercept(server, 'GET /api/payoff-plan', (_req, next) => (down ? reply(500, { error: 'Database is busy' }) : next()));
+    render(<App />);
+    const tab = await screen.findByRole('tab', { name: 'Debt Payoff' });
+    await waitFor(() => expect(tab).toBeEnabled());
+    await userEvent.click(tab);
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent("Couldn't load your payment plan: Database is busy");
+
+    down = false;
+    await userEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('returns to the login form when a refresh finds the session has ended', async () => {
+    const { server } = setup();
+    await openPayoff();
+    // Only the plan's own read answers 401, so no other request can be what signs the member out.
+    server.routes['GET /api/payoff-plan'] = reply(401, { error: 'Unauthorized' });
+    await refocus();
+    expect(await screen.findByText(/session has ended/i)).toBeInTheDocument();
+    expect(screen.queryByRole('table')).toBeNull();
   });
 });

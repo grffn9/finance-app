@@ -86,13 +86,14 @@ export interface ManualDebtChanges {
 
 /**
  * Next occurrence of a "due on the Nth" rule, clamped to short months (31st → Feb 28/29).
+ * Counted from the local day, as payment cycles are. UTC below is only for calendar arithmetic.
  */
 export function nextDueDateFromDay(day: number, today: Date = new Date()): string {
-  const y = today.getUTCFullYear();
-  const m = today.getUTCMonth();
+  const y = today.getFullYear();
+  const m = today.getMonth();
   // Date.UTC normalizes month overflow (month 12 → next January), so year rollover is free.
   const clamp = (year: number, month: number) => Math.min(day, new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
-  const todayUtc = Date.UTC(y, m, today.getUTCDate());
+  const todayUtc = Date.UTC(y, m, today.getDate());
   let candidate = Date.UTC(y, m, clamp(y, m));
   if (candidate < todayUtc) candidate = Date.UTC(y, m + 1, clamp(y, m + 1));
   return new Date(candidate).toISOString().slice(0, 10);
@@ -148,7 +149,8 @@ export class DebtService {
       if (minimumPaymentCents === null) missing.push('minimumPayment');
       if (nextPaymentDueDate === null) missing.push('dueDate');
       const payments = a.linkedPayments.map((t) => ({ date: t.date, cents: paymentCents(t, a.id) ?? 0 }));
-      const cycle = cycleStatus({ nextPaymentDueDate, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
+      const manualPaymentDueDay = m?.paymentDueDay ?? null;
+      const cycle = cycleStatus({ nextPaymentDueDate, manualPaymentDueDay, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
       const paidOff = isPaidOff({ paidOffAt: a.paidOffAt, balanceOwedCents: a.currentBalanceCents });
 
       return {
@@ -172,7 +174,7 @@ export class DebtService {
         minimumPaymentSource,
         nextPaymentDueDate,
         dueDateSource,
-        manualPaymentDueDay: m?.paymentDueDay ?? null,
+        manualPaymentDueDay,
         lastStatementBalanceCents: p?.lastStatementBalanceCents ?? null,
         isOverdue: p?.isOverdue ?? null,
         isManual: a.connection.provider === MANUAL_PROVIDER,
@@ -235,6 +237,7 @@ export class DebtService {
           currentBalanceCents: balanceCents,
           creditLimitCents: creditLimitCents ?? null,
           balanceAsOf: now,
+          createdAt: now, // payment rules compare payments to this day, until a new balance is typed in
           balances: { create: { currentCents: balanceCents, limitCents: creditLimitCents ?? null, capturedAt: now } },
           ...(hasTerms ? { manualDebtTerms: { create: terms } } : {}),
         },
@@ -258,6 +261,7 @@ export class DebtService {
           currentBalanceCents: changes.balanceCents,
           creditLimitCents: changes.creditLimitCents,
           ...(amountsChanged ? { balanceAsOf: now } : {}),
+          ...(changes.balanceCents !== undefined ? { balanceTypedAt: now } : {}), // even the same balance: it was confirmed today
         },
       });
       if (count === 0) return false;

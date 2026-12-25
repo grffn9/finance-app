@@ -176,3 +176,8 @@ export function effectiveStateTaxBps(stateCode: string | null | undefined, overr
   if (overrideBps !== null && overrideBps !== undefined) return overrideBps;
   return stateTaxRateBps(stateCode);
 }
+
+/** Whether a profile's tax rate suits a form: only while the form's state is blank or is the profile's own. */
+export function profileTaxRateApplies(formState: string | null, profileState: string | null): boolean {
+  return formState === null || formState === profileState;
+}

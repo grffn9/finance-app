@@ -3,6 +3,8 @@ import type { CategoryTarget } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { spendingExclusion } from '../domain/categorization.js';
+import { hasStarted } from '../domain/householdPlan.js';
+import type { PlanPayFrequency } from '../domain/householdPlanTypes.js';
 import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleAccounts, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
 import {
   canIBuy,
@@ -22,7 +24,7 @@ import {
 } from '../domain/spending.js';
 import { estimateMonthlyAfterTaxCents } from '../simulation/tax.js';
 import { effectiveStateTaxBps } from '../simulation/taxTables.js';
-import { debtPaymentMatches } from './categorizationService.js';
+import { debtPaymentMatches, ownActiveTarget } from './categorizationService.js';
 import { unlinkPayment } from './debtPaymentService.js';
 import { refreshSeries } from './recurringService.js';
 import { HttpError } from './connectionService.js';
@@ -151,7 +153,8 @@ export class SpendingService {
     private readonly debts: DebtService,
   ) {}
 
-  async canIBuy(viewer: Viewer, amountCents: number, categoryId: string, scope: Scope, userId?: string): Promise<CanIBuyResponse> {
+  /** `asOf`: the buyer's local day, which picks the week or month checked (default the server's today). */
+  async canIBuy(viewer: Viewer, amountCents: number, categoryId: string, { scope, asOf, userId }: { scope: Scope; asOf?: string; userId?: string }): Promise<CanIBuyResponse> {
     if (viewer.kind === 'user' && userId !== undefined && userId !== viewer.userId) {
       throw new HttpError(403, 'You can only view your own spending');
     }
@@ -159,7 +162,7 @@ export class SpendingService {
     if (!ownerId) throw new HttpError(400, 'userId is required when using the API key');
 
     // The summary applies the same category matching and transaction sharing rules as Spending.
-    const summary = await this.getSummary(userViewer(ownerId), { scope });
+    const summary = await this.getSummary(userViewer(ownerId), { scope, asOf });
     const category = summary.targets.find((target) => target.id === categoryId);
     if (!category) throw new HttpError(404, 'Category target not found');
 
@@ -262,10 +265,8 @@ export class SpendingService {
   async createManualTransaction(userId: string, input: ManualTransactionCreateInput, today: Date = new Date()): Promise<TransactionView> {
     if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
     // RecordsService resolves the linked name only for viewers who may read the target.
-    const target = input.categoryTargetId
-      ? await this.db.categoryTarget.findUnique({ where: { id: input.categoryTargetId }, select: { id: true, userId: true, name: true } })
-      : null;
-    if (input.categoryTargetId && target?.userId !== userId) throw new HttpError(404, 'Category target not found');
+    const target = input.categoryTargetId ? await ownActiveTarget(this.db, userId, input.categoryTargetId) : null;
+    const matches = (await debtPaymentMatches(this.db, [userId])).get(userId);
 
     const row = await this.db.transaction.create({
       data: {
@@ -285,7 +286,7 @@ export class SpendingService {
     return {
       id, userId, accountId: null, accountName: null, amountCents, currency, date, description, merchantName, category,
       categoryTargetId: target?.id ?? null, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null,
-      spendingExclusion: null, linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null,
+      spendingExclusion: spendingExclusion(row, matches), linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null,
       pending, isShared, accountShared: false, isManual: true,
     };
   }
@@ -294,7 +295,7 @@ export class SpendingService {
     const row = await this.db.transaction.findUnique({ where: { id: transactionId }, select: { userId: true, accountId: true, isShared: true } });
     if (!row?.userId || !mayChange(viewer, row.userId, row.isShared, claimedUserId, 'delete this transaction')) return false;
     if (row.accountId !== null) throw new HttpError(400, 'Synced bank transactions cannot be deleted manually');
-    // A deleted payment no longer pays its debt: put back what it took off a manual balance first.
+    // A deleted payment no longer pays its debt: put back what it took off a manual balance first (unless that was typed in since).
     // Nor its recurring bill: that bill's last payment is worked out again without it.
     return this.db.$transaction(async (tx) => {
       await unlinkPayment(tx, transactionId, new Date(), null);
@@ -375,25 +376,28 @@ export class SpendingService {
     const capacityUserId = viewer.kind === 'user' ? viewer.userId : (opts.userId ?? null);
     // The capacity user's active targets are in the displayed snapshot in either scope.
     const capacityTargets = targets.filter((t) => t.userId === capacityUserId);
-    const capacity = await this.computeCapacity(capacityUserId, viewer, isoDayToUtcDate(asOf, 12), capacityTargets);
+    const capacity = await this.computeCapacity(capacityUserId, viewer, asOf, localIsoDay(today), capacityTargets);
     return { asOf, scope, ...bounds, targets, archivedTargets: all.filter((t) => t.isArchived), totals: spendingTotals(targets), capacity };
   }
 
   /**
    * `userId`'s monthly money left for debt, as the Spending page shows it: their household-plan
-   * paychecks (or, without any, profile income after its estimated taxes) minus their active category targets' monthly equivalents minus their debts'
+   * paychecks already paying (or, with none entered, profile income after its estimated taxes) minus their active category targets' monthly equivalents minus their debts'
    * minimum payments (not those of cosigned debts somebody else pays), floored at 0. Read fresh on every call.
    */
   async debtCapacity(userId: string, today: Date = new Date()): Promise<SpendingCapacitySummary> {
     const active = await this.db.categoryTarget.findMany({ where: { userId, isArchived: false }, select: { cadence: true, amountCents: true } });
     const targets = active.map((t) => ({ monthlyEquivalentCents: monthlyEquivalentCents(t.cadence as TargetCadence, t.amountCents) }));
-    return this.computeCapacity(userId, userViewer(userId), isoDayToUtcDate(localIsoDay(today), 12), targets);
+    const day = localIsoDay(today);
+    return this.computeCapacity(userId, userViewer(userId), day, day, targets);
   }
 
+  /** `asOf` is the day asked about and `today` the current one, both local calendar days. */
   private async computeCapacity(
     userId: string | null,
     viewer: Viewer,
-    asOfDate: Date,
+    asOf: string,
+    today: string,
     activeTargets: ReadonlyArray<{ monthlyEquivalentCents: number }>,
   ): Promise<SpendingCapacitySummary> {
     if (!userId) {
@@ -401,22 +405,26 @@ export class SpendingService {
     }
     const [profile, userDebts, paychecks] = await Promise.all([
       this.db.financialProfile.findUnique({ where: { userId } }),
-      this.debts.listDebts(userId, asOfDate, viewer),
+      this.debts.listDebts(userId, isoDayToUtcDate(asOf, 12), viewer),
       this.db.planIncome.findMany({
         where: { userId, user: { planMembership: { is: { status: 'active' } } } },
-        select: { netCents: true, payFrequency: true, endsOn: true },
+        select: { netCents: true, payFrequency: true, anchorPayday: true, endsOn: true },
       }),
     ]);
     const monthlyGrossIncomeCents = profile?.incomeCents ?? null;
     const taxBps = profile ? effectiveStateTaxBps(profile.taxState, profile.taxRateOverrideBps) : null;
     const estimatedFromGross = () =>
-      monthlyGrossIncomeCents === null ? null : estimateMonthlyAfterTaxCents(monthlyGrossIncomeCents, taxBps, asOfDate).monthlyNetCents;
+      monthlyGrossIncomeCents === null ? null : estimateMonthlyAfterTaxCents(monthlyGrossIncomeCents, taxBps, asOf).monthlyNetCents;
     // Paychecks entered in the household plan are what really lands in the bank, so they beat the tax estimate.
-    const asOf = asOfDate.toISOString().slice(0, 10);
+    // With paychecks entered but none paying yet, take-home is 0 rather than that estimate: nobody earns the money yet.
+    // The anchor is any payday, not a start date, so a day in the past counts the jobs that have started by today.
+    const startedBy = asOf > today ? asOf : today;
+    const isPaying = (p: (typeof paychecks)[number]) =>
+      (p.endsOn === null || p.endsOn >= asOf) && hasStarted({ ...p, payFrequency: p.payFrequency as PlanPayFrequency }, startedBy);
     const estimatedMonthlyTakeHomeCents =
       paychecks.length === 0
         ? estimatedFromGross()
-        : paychecks.reduce((sum, p) => (p.endsOn !== null && p.endsOn < asOf ? sum : sum + paycheckMonthlyCents(p.payFrequency, p.netCents)), 0);
+        : paychecks.filter(isPaying).reduce((sum, p) => sum + paycheckMonthlyCents(p.payFrequency, p.netCents), 0);
     const minimumDebtPaymentsCents = userDebts.filter(paidByHousehold).reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0);
     const activeTargetsMonthlyCents = activeTargets.reduce((sum, t) => sum + t.monthlyEquivalentCents, 0);
     return {

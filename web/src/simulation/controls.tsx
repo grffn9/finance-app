@@ -12,9 +12,26 @@ export interface FormState {
   errors: Readonly<Record<string, string>>;
   /** Set after a submit attempt, so untouched invalid fields (blank list cells) show their errors. */
   submitted: boolean;
+  /** Changes when the answers on screen are replaced by newly loaded ones. */
+  revision?: number;
+  /** The saved answers are still loading, so nothing can be edited yet. */
+  locked?: boolean;
 }
 
 export const FormCtx = createContext<FormState>({ setError() {}, errors: {}, submitted: false });
+
+/**
+ * Wraps the form's inputs. They keep their own text, so they are remounted when loaded answers
+ * replace the ones on screen, and disabled until then so an edit can't start from old answers.
+ */
+export function FormFields({ children }: { children: ReactNode }) {
+  const { revision, locked } = useContext(FormCtx);
+  return (
+    <fieldset key={revision} className="sim-fields" disabled={locked}>
+      {children}
+    </fieldset>
+  );
+}
 
 /** Where a blank field's value comes from: the bank, transactions, terms typed on the Accounts tab, the member's profile, or a default. */
 export type Source = 'bank' | 'transactions' | 'terms' | 'profile' | 'default';

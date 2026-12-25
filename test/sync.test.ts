@@ -133,6 +133,66 @@ describe('SyncService', () => {
     expect(p.seenCursors).toEqual([null, 'c1', 'c1']);
   });
 
+  it('writes nothing and keeps the cursor when a write fails partway, then applies the same page once', async () => {
+    const p = new FakeProvider();
+    const page = delta([txn('kept', '2026-10-02', 2_500), txn('IRS USATAXPYMT', '2026-10-03', 10_000)], ['gone'], 'c2');
+    p.script = [delta([txn('kept', '2026-10-01', 2_000), txn('gone', '2026-10-01')], [], 'c1'), page, page];
+    const { user, conn, sync } = await setup(p);
+    const irs = (await new DebtService(db).addManualDebt(user.id, { name: 'IRS plan', type: 'loan', balanceCents: 90_000 }, new Date('2026-09-01T12:00:00Z')))!;
+    await db.debtLinkRule.create({ data: { userId: user.id, debtAccountId: irs.accountId, pattern: 'IRS', patternKey: 'irs' } });
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true });
+
+    const stored = async () => ({
+      accounts: await db.account.findMany({ orderBy: { id: 'asc' } }),
+      transactions: await db.transaction.findMany({ orderBy: { id: 'asc' } }),
+      snapshots: await db.balanceSnapshot.findMany({ orderBy: { id: 'asc' } }),
+      debtProfiles: await db.debtProfile.findMany({ orderBy: { accountId: 'asc' } }),
+      connection: await db.connection.findUniqueOrThrow({ where: { id: conn.id }, select: { transactionsCursor: true, lastSyncedAt: true } }),
+    });
+    const before = await stored();
+    expect(before.connection.transactionsCursor).toBe('c1');
+
+    // Debt terms are written after the balances, transactions and links. Prisma refuses an amount that is not a number.
+    const terms = (minimumPaymentCents: unknown): NormalizedDebtProfile => ({
+      accountExternalId: 'acc_card', aprBps: 2_450, aprs: [], minimumPaymentCents: minimumPaymentCents as number, nextPaymentDueDate: '2026-11-20', lastStatementBalanceCents: null,
+      lastStatementDate: null, lastPaymentCents: null, lastPaymentDate: null, isOverdue: false, loanDetails: null,
+    });
+    p.accounts = [card({ currentBalanceCents: 110_000 }), card({ externalId: 'acc_new', name: 'New card' })];
+    p.debts = [terms('40.00')];
+    const failed = await sync.syncConnection(conn.id);
+    expect(failed).toMatchObject({ ok: false, status: 'error' });
+    expect(failed.error).toContain('minimumPaymentCents'); // it failed at that write, not before
+    expect(await stored()).toEqual(before);
+
+    p.debts = [terms(4_000)];
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, removed: 1, linked: 1 });
+    expect(p.seenCursors).toEqual([null, 'c1', 'c1']);
+    expect(await txIds(conn.id)).toEqual(['IRS USATAXPYMT', 'kept']);
+    expect((await stored()).connection.transactionsCursor).toBe('c2');
+    const balances = async (where: object) =>
+      (await db.balanceSnapshot.findMany({ where: { account: where }, orderBy: [{ capturedAt: 'asc' }, { id: 'asc' }] })).map((s) => s.currentCents);
+    expect(await balances({ externalId: 'acc_card' })).toEqual([120_000, 110_000]);
+    expect(await balances({ id: irs.accountId })).toEqual([90_000, 80_000]); // the payment came off once
+  });
+
+  it('marks a synced debt paid off when its balance reaches 0, and unmarks it when it owes again', async () => {
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p);
+    const syncOwing = async (currentBalanceCents: number) => {
+      p.accounts = [card({ currentBalanceCents })];
+      p.script.push(delta([], [], 'c'));
+      expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true });
+      const [debt] = await new DebtService(db).listDebts(user.id);
+      // The debt list ignores a mark while money is owed, so check the stored one too.
+      return { paidOff: debt!.paidOff, mark: (await db.account.findFirstOrThrow({ where: { connectionId: conn.id } })).paidOffAt };
+    };
+    expect(await syncOwing(120_000)).toEqual({ paidOff: false, mark: null });
+    const paid = await syncOwing(0);
+    expect(paid).toEqual({ paidOff: true, mark: expect.any(Date) });
+    expect(await syncOwing(0)).toEqual(paid); // keeps the first time
+    expect(await syncOwing(3_000)).toEqual({ paidOff: false, mark: null });
+  });
+
   it('flags re-auth and stops syncing until the user reconnects', async () => {
     const p = new FakeProvider();
     p.script = [new ProviderError('plaid', 'reauth_required', 'ITEM_LOGIN_REQUIRED', 'login')];
@@ -267,6 +327,93 @@ describe('SyncService', () => {
     const after = await byId();
     expect(after.tj).toEqual([bulk.id, 'user', null]);
     expect(after.other).toEqual([bulk.id, 'rule', shellRule.id]);
+  });
+
+  it("keeps what the owner did to a pending purchase when it posts under a new id, also when the page is replayed", async () => {
+    const p = new FakeProvider();
+    const posted = (id: string, pendingId: string): NormalizedTransaction => ({ ...txn(id, '2026-10-03'), pendingExternalId: pendingId });
+    const page = delta([posted('gift', 'p-gift'), posted('split', 'p-split'), posted('cleared', 'p-cleared')], ['p-gift', 'p-split', 'p-cleared'], 'c2');
+    p.script = [delta(['p-gift', 'p-split', 'p-cleared'].map((id) => txn(id, '2026-10-01', 1000, true)), [], 'c1'), page, page];
+    const { user, conn, sync } = await setup(p);
+    const target = (name: string) =>
+      db.categoryTarget.create({ data: { userId: user.id, name, cadence: 'monthly', amountCents: 10_000, activeNameKey: name.toLowerCase() } });
+    const gifts = await target('Gifts');
+    const food = await target('Food');
+    await sync.syncConnection(conn.id);
+
+    // Its owner files and shares one, splits another, and clears the category of the third.
+    const row = (externalId: string) => db.transaction.findFirstOrThrow({ where: { externalId }, include: { splits: { orderBy: { position: 'asc' } } } });
+    const before = { gift: await row('p-gift'), split: await row('p-split'), cleared: await row('p-cleared') };
+    await db.transaction.update({ where: { id: before.gift.id }, data: { categoryTargetId: gifts.id, categorySource: 'user', isShared: true } });
+    await db.transaction.update({
+      where: { id: before.split.id },
+      data: { categorySource: 'user', splits: { create: [{ categoryTargetId: gifts.id, amountCents: 400, position: 0 }, { categoryTargetId: food.id, amountCents: 600, position: 1 }] } },
+    });
+    await db.transaction.update({ where: { id: before.cleared.id }, data: { categorySource: 'user' } });
+    // Would file all three if they came in as new purchases.
+    for (const pattern of ['gift', 'split', 'cleared']) {
+      await db.categorizationRule.create({ data: { userId: user.id, pattern, patternKey: pattern, categoryTargetId: food.id } });
+    }
+
+    for (const run of ['first', 'replayed']) {
+      expect(await sync.syncConnection(conn.id), run).toMatchObject({ ok: true, upserted: 3, categorized: 0 });
+      expect(await txIds(conn.id), run).toEqual(['cleared', 'gift', 'split']);
+      expect(await row('gift'), run).toMatchObject({ id: before.gift.id, pending: false, date: '2026-10-03', categoryTargetId: gifts.id, categorySource: 'user', isShared: true });
+      expect((await row('split')).splits.map((s) => [s.categoryTargetId, s.amountCents]), run).toEqual([[gifts.id, 400], [food.id, 600]]);
+      expect(await row('cleared'), run).toMatchObject({ categoryTargetId: null, categorySource: 'user' });
+    }
+  });
+
+  it('keeps a split adding up when the bank changes the amount, and clears one it cannot scale', async () => {
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p);
+    const target = (name: string) =>
+      db.categoryTarget.create({ data: { userId: user.id, name, cadence: 'monthly', amountCents: 10_000, activeNameKey: name.toLowerCase() } });
+    const gifts = await target('Gifts');
+    const food = await target('Food');
+    const row = (externalId: string) => db.transaction.findFirstOrThrow({ where: { externalId }, include: { splits: { orderBy: { position: 'asc' } } } });
+    const lines = async (externalId: string) => (await row(externalId)).splits.map((s) => [s.categoryTargetId, s.amountCents]);
+    const sent = async (...txns: NormalizedTransaction[]) => {
+      p.script.push(delta(txns, [], 'c'));
+      expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true });
+    };
+
+    await sent(txn('modified', '2026-10-01', 10_000), txn('p-tip', '2026-10-01', 10_000, true), txn('refunded', '2026-10-01', 10_000));
+    for (const externalId of ['modified', 'p-tip', 'refunded']) {
+      await db.transaction.update({
+        where: { id: (await row(externalId)).id },
+        data: { categorySource: 'user', splits: { create: [{ categoryTargetId: gifts.id, amountCents: 4_000, position: 0 }, { categoryTargetId: food.id, amountCents: 6_000, position: 1 }] } },
+      });
+    }
+    const original = await row('modified');
+
+    // The same amount again: the very same lines.
+    await sent(txn('modified', '2026-10-02', 10_000));
+    expect((await row('modified')).splits).toEqual(original.splits);
+
+    // Modified in place, and a pending one that posts under a new id with a tip.
+    await sent(txn('modified', '2026-10-02', 12_000), { ...txn('tip', '2026-10-02', 12_001), pendingExternalId: 'p-tip' });
+    expect(await lines('modified')).toEqual([[gifts.id, 4_800], [food.id, 7_200]]);
+    expect(await lines('tip')).toEqual([[gifts.id, 4_800], [food.id, 7_201]]);
+    expect(await row('modified')).toMatchObject({ categorySource: 'user', categoryTargetId: null });
+
+    // Money out that becomes money in has no split to keep: it is uncategorized, so a rule may file it.
+    await db.categorizationRule.create({ data: { userId: user.id, pattern: 'refunded', patternKey: 'refunded', categoryTargetId: food.id } });
+    await sent(txn('refunded', '2026-10-02', -10_000));
+    expect(await row('refunded')).toMatchObject({ splits: [], categorySource: 'rule', categoryTargetId: food.id });
+  });
+
+  it('leaves a posted purchase alone when its pending version is still stored beside it', async () => {
+    const p = new FakeProvider();
+    const posted = { ...txn('t1', '2026-10-03'), pendingExternalId: 'p1' };
+    p.script = [delta([posted], [], 'c1'), delta([txn('p1', '2026-10-01', 1000, true), posted], ['p1'], 'c2')];
+    const { conn, sync } = await setup(p);
+    await sync.syncConnection(conn.id);
+    await db.transaction.updateMany({ where: { externalId: 't1' }, data: { isShared: true, categorySource: 'user' } });
+
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, removed: 1 });
+    expect(await txIds(conn.id)).toEqual(['t1']);
+    expect(await db.transaction.findFirstOrThrow({ where: { externalId: 't1' } })).toMatchObject({ isShared: true, categorySource: 'user' });
   });
 });
 

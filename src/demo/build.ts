@@ -33,8 +33,9 @@ export function buildDemoForm(rows: DemoRows, today: Date): SimulationForm {
     rows.transactions.map((t) => ({
       id: t.id!, accountId: t.accountId!, amountCents: t.amountCents, date: t.date, description: t.description,
       merchantName: t.merchantName ?? null, category: t.category ?? null, categoryDetailed: t.categoryDetailed ?? null, pending: t.pending ?? false,
+      linkedDebtAccountId: t.linkedDebtAccountId ?? null,
     })),
-    today,
+    iso(today.getTime()), // the UTC day, like the rest of the demo data
     rows.manualTerms.flatMap((m) => (m.paymentMatch ? [m.paymentMatch] : [])),
   );
   if (!spending) throw new Error('Demo data has no spending to summarize');

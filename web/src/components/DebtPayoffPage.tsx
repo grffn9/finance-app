@@ -13,11 +13,14 @@ interface DebtPayoffPageProps {
   me: SessionUser;
   /** The member's plans, kept current by the dashboard (usePayoffPlans). */
   plans: PayoffPlans;
+  /** Why each view's newest load failed; its last good plan stays in `plans`. */
   errors: Record<Scope, unknown>;
   refresh: (scopes?: readonly Scope[]) => Promise<void>;
   /** Re-reads the plan when the profile (income, tax location) changes. */
   profileData: ProfileData | null;
   refreshKey?: number;
+  /** After a debt is shared or unshared, which Accounts shows too. */
+  onDebtsChanged: () => void;
   onError: (err: unknown) => void;
 }
 
@@ -40,7 +43,7 @@ const monthsText = (n: number | null) => (n === null ? 'Not paid off within 50 y
  * this month. The server rebuilds the plan from current balances on every read, so this page only
  * has to read it again: on open, after a change, when the window regains focus, and every minute.
  */
-export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, refreshKey = 0, onError }: DebtPayoffPageProps) {
+export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, refreshKey = 0, onDebtsChanged, onError }: DebtPayoffPageProps) {
   const [scope, setScope] = useState<Scope>('personal');
   const [busy, setBusy] = useState(false);
 
@@ -101,8 +104,19 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
         </div>
       </PageHeader>
       <section>
+        {loadError !== null && (
+          <div className="notice notice-bad" role="alert">
+            <p style={{ margin: 0 }}>
+              {current ? "Couldn't refresh your payment plan, so these figures may be out of date: " : "Couldn't load your payment plan: "}
+              {loadError}
+            </p>
+            <button type="button" className="compact" disabled={busy} onClick={() => void change(() => refresh([scope]))}>
+              Retry
+            </button>
+          </div>
+        )}
         {current === null ? (
-          <p className="card empty muted small">{loadError ?? 'Loading your payment plan…'}</p>
+          loadError === null && <p className="card empty muted small">Loading your payment plan…</p>
         ) : (
           <dl className="payoff-headline">
             <div>
@@ -128,7 +142,12 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
           <PlanTable
             plan={current}
             meId={me.id}
-            onShare={(d, isShared) => change(() => api.setAccountSharing(d.accountId, isShared))}
+            onShare={(d, isShared) =>
+              change(async () => {
+                await api.setAccountSharing(d.accountId, isShared);
+                onDebtsChanged();
+              })
+            }
           />
         </>
       )}

@@ -343,6 +343,7 @@ function spendingRoutes(
       const targetId = typeof b.categoryTargetId === 'string' ? b.categoryTargetId : null;
       const target = targets.find((t) => t.id === targetId && t.userId === me().id);
       if (targetId && !target) return reply(404, { error: 'Category target not found' });
+      if (target?.isArchived) return reply(400, { error: 'That category target is archived; restore it first' });
       if (b.date !== undefined && !(typeof b.date === 'string' && isIsoCalendarDay(b.date))) return reply(400, { error: 'Use a real date written YYYY-MM-DD' });
       const created: Transaction = {
         id: `tx_${seq++}`, userId: me().id, accountId: null, accountName: null, amountCents: Number(b.amountCents ?? 0), currency: 'USD',
@@ -352,6 +353,7 @@ function spendingRoutes(
         categoryTargetId: targetId, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null, spendingExclusion: null,
         linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
       };
+      created.spendingExclusion = spendingExclusion(created);
       transactions.push(created);
       return reply(201, created);
     },
@@ -362,10 +364,12 @@ function spendingRoutes(
       tx.isShared = req.body?.isShared === true;
       return { id: tx.id, kind: 'transaction', userId: tx.userId, isShared: tx.isShared };
     },
-    'DELETE /api/transactions/:id': (req: FakeRequest) => {
-      const idx = transactions.findIndex((x) => x.id === idOf(req) && x.userId === me().id && x.isManual);
-      if (idx === -1) return reply(404, { error: 'Transaction not found' });
-      transactions.splice(idx, 1);
+    'DELETE /api/transactions/:id': async (req: FakeRequest) => {
+      const tx = transactions.find((x) => x.id === idOf(req) && x.userId === me().id && x.isManual);
+      if (!tx) return reply(404, { error: 'Transaction not found' });
+      // Like the server: what a linked payment took off a manual debt goes back on.
+      if (tx.linkedDebtAccountId !== null) await (getTable()['PUT /api/transactions/:id/debt-link'] as Handler)({ ...req, body: { debtAccountId: null } });
+      transactions.splice(transactions.indexOf(tx), 1);
       return reply(204);
     },
     'GET /api/spending/summary': async (req: FakeRequest) => {
@@ -768,7 +772,7 @@ async function capacityFor(
   const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId && d.responsibility === null).reduce((s, d) => s + (d.minimumPaymentCents ?? 0), 0);
   const activeTargetsMonthlyCents = targets.filter((t) => t.userId === userId && !t.isArchived).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
   // Taxed for the summary's own day, like the server: a new year can change take-home.
-  const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, new Date(`${asOf}T12:00:00Z`)).monthlyNetCents;
+  const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, asOf).monthlyNetCents;
   return {
     userId, monthlyGrossIncomeCents: profile.incomeCents, estimatedMonthlyTakeHomeCents: takeHome, minimumDebtPaymentsCents,
     activeTargetsMonthlyCents, ...debtPaydownCapacity(takeHome, minimumDebtPaymentsCents, activeTargetsMonthlyCents),
