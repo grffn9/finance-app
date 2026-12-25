@@ -241,6 +241,21 @@ describe('Linking payments to debts', () => {
     expect(await debtOf(alex, dental.accountId)).toMatchObject({ balanceOwedCents: 5_000, paidOff: false, paidOffAt: null });
   });
 
+  it('unmarks a paid-off manual debt when a balance above 0 is typed in, so typing 0 later does not bring the mark back', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 5_000, 2_500);
+    await link(alex, (await purchase(alex, 'Final payment', 5_000)).id, dental.accountId);
+    expect(await debtOf(alex, dental.accountId)).toMatchObject({ balanceOwedCents: 0, paidOff: true });
+
+    const typeBalance = async (balanceCents: number) => {
+      const res = await call(alex, 'PATCH', `/api/accounts/${dental.accountId}/manual-debt`, { userId: alex.id, balanceCents });
+      expect(res.statusCode).toBe(200);
+      return debtOf(alex, dental.accountId);
+    };
+    expect(await typeBalance(3_000)).toMatchObject({ balanceOwedCents: 3_000, paidOff: false, paidOffAt: null });
+    // The debt list ignores a mark while money is owed; at 0 again, one left behind would show.
+    expect(await typeBalance(0)).toMatchObject({ balanceOwedCents: 0, paidOff: false, paidOffAt: null });
+  });
+
   it('moves a payment from one debt to another, and deleting a linked manual payment restores the balance', async () => {
     const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
     const car = await manualDebt(alex, 'Old Car Loan', 200_000, 15_000);
