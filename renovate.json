@@ -29,6 +29,13 @@
         "mobile/**"
       ],
       "automerge": false
+    },
+    {
+      "description": "Keep Node's types on the oldest version package.json supports, so typecheck rejects APIs that only newer versions have.",
+      "matchPackageNames": [
+        "@types/node"
+      ],
+      "allowedVersions": "<23"
     }
   ]
 }
