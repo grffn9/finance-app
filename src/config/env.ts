@@ -30,6 +30,17 @@ const teamOrigin = optionalString.transform((v, ctx) => {
   return z.NEVER;
 });
 
+/** Node reads TZ itself, and quietly uses UTC for a name it doesn't know. A leading ":" is the POSIX form some systems set. */
+const timeZone = optionalString.refine((v) => {
+  if (v === undefined || v.startsWith(':')) return true;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: v });
+    return true;
+  } catch {
+    return false;
+  }
+}, 'must be a time zone name like America/New_York');
+
 const ACCESS_VARS = ['CF_ACCESS_TEAM_DOMAIN', 'CF_ACCESS_AUD', 'ALLOWED_EMAILS'] as const;
 
 const schema = z
@@ -39,6 +50,7 @@ const schema = z
     PORT: z.coerce.number().int().positive().default(3000),
     APP_PORT: z.coerce.number().int().positive().default(3000),
     DATABASE_URL: z.string().min(1),
+    TZ: timeZone,
     APP_API_KEY: z.string().min(32, 'APP_API_KEY must be at least 32 chars (npm run keys:generate)'),
     TOKEN_ENCRYPTION_KEY: z
       .string()

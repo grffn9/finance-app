@@ -63,7 +63,7 @@ its own `prisma/demo.db`, so it never touches your real database. See
 
 You need a running Docker Linux engine, such as Docker Desktop on Windows or macOS, or Docker Engine on Linux. Check it with `docker info`: it must print a **Server** section with `OSType: linux`. If it can't connect, start Docker and run it again.
 
-1. Copy `.env.example` to `.env`, run `npm run keys:generate`, and paste `APP_API_KEY` and `TOKEN_ENCRYPTION_KEY` into `.env`. Optionally set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 8 characters) to create the initial admin user on first start, and `APP_PORT` (defaults to `3000`).
+1. Copy `.env.example` to `.env`, run `npm run keys:generate`, and paste `APP_API_KEY` and `TOKEN_ENCRYPTION_KEY` into `.env`. Optionally set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 8 characters) to create the initial admin user on first start, and `APP_PORT` (defaults to `3000`). Set `TZ` to your time zone, such as `America/New_York`: the container uses UTC otherwise, so its day, and with it due dates, can change in your evening.
 2. Start the server, built dashboard, and persistent SQLite volume with one command:
    ```bash
    docker compose up -d --build
