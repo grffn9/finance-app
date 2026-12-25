@@ -202,15 +202,34 @@ async function takeRemovedPayment(tx: Tx, debtAccountId: string, payment: { date
   return found;
 }
 
+const linkSelect = {
+  date: true, pending: true, accountId: true, amountCents: true,
+  linkedDebtAccountId: true, debtLinkSource: true, debtLinkedAt: true, debtLinkAppliedCents: true,
+  linkedDebt: { select: { createdAt: true, balanceTypedAt: true, connection: { select: { provider: true } } } },
+} as const;
+type LinkRow = Prisma.TransactionGetPayload<{ select: typeof linkSelect }>;
+
 /**
- * Unlinks a payment, putting back what it took off a manual debt's balance (with a new snapshot).
- * `source` "user" records that the owner unlinked it, so rules never link it again; null lets them.
+ * Whether a manual debt's balance was typed in again after this linked payment and so already
+ * reflects it: that balance stands, whatever then happens to the payment. Not so for a payment
+ * linked by hand after the balance was typed in, which did come off it, nor for a pending one, which
+ * may post with a later date and then count.
+ */
+function typedBalanceReflects(row: LinkRow): boolean {
+  const debt = row.linkedDebt;
+  if (!debt?.balanceTypedAt || row.pending || row.date >= balanceTypedOn(debt)) return false;
+  // A rule never takes such a payment off the balance typed in; a link by hand does if it came later.
+  return row.debtLinkSource === 'rule' || (row.debtLinkedAt !== null && row.debtLinkedAt < debt.balanceTypedAt);
+}
+
+/**
+ * Unlinks a payment, putting back what it took off a manual debt's balance (with a new snapshot)
+ * unless a balance typed in since already reflects it. `source` "user" records that the owner
+ * unlinked it, so rules never link it again; null (the payment is going away, or is no longer a
+ * payment) lets them.
  */
 export async function unlinkPayment(tx: Tx, transactionId: string, now: Date, source: 'user' | null): Promise<void> {
-  const row = await tx.transaction.findUnique({
-    where: { id: transactionId },
-    select: { linkedDebtAccountId: true, debtLinkAppliedCents: true, linkedDebt: { select: { connection: { select: { provider: true } } } } },
-  });
+  const row = await tx.transaction.findUnique({ where: { id: transactionId }, select: linkSelect });
   if (!row) return;
   if (row.linkedDebtAccountId === null) {
     if (source !== null) await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkSource: source } });
@@ -221,52 +240,26 @@ export async function unlinkPayment(tx: Tx, transactionId: string, now: Date, so
     data: { linkedDebtAccountId: null, debtLinkSource: source, debtLinkRuleId: null, debtLinkAppliedCents: null, debtLinkedAt: null },
   });
   const applied = row.debtLinkAppliedCents ?? 0;
-  if (count > 0 && applied > 0 && row.linkedDebt?.connection.provider === MANUAL_PROVIDER) {
-    await adjustManualBalance(tx, row.linkedDebtAccountId, applied, now);
-  }
-}
-
-/**
- * Unlinks a payment its bank no longer reports, before it is deleted. What it took off goes back on,
- * unless a balance typed in since already reflects it: that balance stands, and if the bank sends the
- * payment again under a new id, a rule takes nothing off for it. One linked by hand after the balance
- * was typed in did come off it, and a pending one may post with a later date and then count, so both
- * go back on.
- */
-export async function unlinkRemovedPayment(tx: Tx, transactionId: string, now: Date): Promise<void> {
-  const row = await tx.transaction.findUnique({
-    where: { id: transactionId },
-    select: { date: true, pending: true, debtLinkSource: true, debtLinkedAt: true, linkedDebt: { select: { createdAt: true, balanceTypedAt: true } } },
-  });
-  const debt = row?.linkedDebt;
-  const typedAt = debt?.balanceTypedAt;
-  if (row && debt && typedAt && !row.pending && row.date < balanceTypedOn(debt)) {
-    // A rule never takes such a payment off the balance typed in; a link by hand does if it came later.
-    const reflected = row.debtLinkSource === 'rule' || (row.debtLinkedAt !== null && row.debtLinkedAt < typedAt);
-    if (reflected) await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkAppliedCents: null } });
-  }
-  await unlinkPayment(tx, transactionId, now, null);
+  if (count === 0 || applied === 0 || row.linkedDebt?.connection.provider !== MANUAL_PROVIDER) return;
+  // Unlinked by hand, a pending payment won't count once it posts: rules leave it alone.
+  if (typedBalanceReflects(source === 'user' ? { ...row, pending: false } : row)) return;
+  await adjustManualBalance(tx, row.linkedDebtAccountId, applied, now);
 }
 
 /**
  * Moves a linked payment to a new amount, keeping its link: on a debt added by hand, the difference
  * comes off the balance or goes back on (never below 0). It is unlinked when the new amount is no
- * longer a payment. A payment linked without counting toward the balance (null applied) still doesn't.
- * Call before the new amount is written; does nothing when it hasn't changed.
+ * longer a payment. The balance stays when it doesn't count the payment (null applied) or was typed in
+ * since and already reflects it. Call before the new amount is written, but after the date and pending
+ * status it came with; does nothing when the amount hasn't changed.
  */
 export async function changeLinkedAmount(tx: Tx, transactionId: string, amountCents: number, now: Date): Promise<void> {
-  const row = await tx.transaction.findUnique({
-    where: { id: transactionId },
-    select: {
-      accountId: true, amountCents: true, linkedDebtAccountId: true, debtLinkAppliedCents: true,
-      linkedDebt: { select: { connection: { select: { provider: true } } } },
-    },
-  });
+  const row = await tx.transaction.findUnique({ where: { id: transactionId }, select: linkSelect });
   if (!row || row.linkedDebtAccountId === null || row.amountCents === amountCents) return;
   const paid = paymentCents({ amountCents, accountId: row.accountId }, row.linkedDebtAccountId);
   if (paid === null) return unlinkPayment(tx, transactionId, now, null);
   const applied = row.debtLinkAppliedCents;
-  if (applied === null || row.linkedDebt?.connection.provider !== MANUAL_PROVIDER) return;
+  if (applied === null || row.linkedDebt?.connection.provider !== MANUAL_PROVIDER || typedBalanceReflects(row)) return;
   const change = await adjustManualBalance(tx, row.linkedDebtAccountId, applied - paid, now);
   if (change !== 0) await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkAppliedCents: applied - change } });
 }

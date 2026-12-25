@@ -647,6 +647,91 @@ describe('Payment rules and sync', () => {
       await services.sync.syncConnection(conn);
       expect(await irs.owed()).toBe(40_000);
     });
+
+    /** A $100 payment dated Dec 18 comes off the $900 balance that day; on Dec 27 the owner types in $400. */
+    async function correctedAfter(how: 'user' | 'rule', over: Partial<NormalizedTransaction> = {}) {
+      const irs = await irsWithRule();
+      on(12, 18);
+      const conn = await linkBank(alex.id);
+      bank.txns.push(bankTxn('i1', how === 'rule' ? 'IRS USATAXPYMT' : 'Check 101', 10_000, { date: '2026-12-18', ...over }));
+      await services.sync.syncConnection(conn);
+      const { id: paymentId } = await txnByExternal('i1');
+      if (how === 'user') await link(alex, paymentId, irs.id);
+      expect(await irs.owed()).toBe(80_000);
+      on(12, 27);
+      await edit(irs.id, { balanceCents: 40_000 });
+      const resend = async (changes: Partial<NormalizedTransaction>) => {
+        bank.txns.push({ ...bank.txns.at(-1)!, ...changes });
+        expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true });
+      };
+      return { irs, paymentId, resend };
+    }
+
+    it.each(['user', 'rule'] as const)('keeps the typed balance when an earlier payment (linked by %s) is unlinked by hand', async (how) => {
+      const { irs, paymentId } = await correctedAfter(how);
+      expect((await link(alex, paymentId, null)).statusCode).toBe(200);
+      expect(await txnByExternal('i1')).toMatchObject({ linkedDebtAccountId: null, debtLinkSource: 'user', debtLinkAppliedCents: null });
+      expect(await irs.owed()).toBe(40_000);
+      expect((await snapshots(irs.id)).map((s) => s.currentCents)).toEqual([90_000, 80_000, 40_000]);
+    });
+
+    it('keeps the typed balance when an earlier payment still pending is unlinked by hand', async () => {
+      const { irs, paymentId } = await correctedAfter('user', { pending: true });
+      await link(alex, paymentId, null);
+      expect(await irs.owed()).toBe(40_000);
+    });
+
+    it('keeps the typed balance when an earlier payment moves to another debt, which it comes off', async () => {
+      const { irs, paymentId } = await correctedAfter('user');
+      const dental = await manualDebt(alex, 'Dental Plan', 30_000, 10_000);
+      await link(alex, paymentId, dental.accountId);
+      expect(await irs.owed()).toBe(40_000);
+      expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(20_000);
+    });
+
+    it('keeps the typed balance when an earlier payment logged by hand is deleted', async () => {
+      const irs = await irsWithRule();
+      const payment = await purchase(alex, 'Check to the tax office', 5_000);
+      await link(alex, payment.id, irs.id);
+      on(12, 27);
+      await edit(irs.id, { balanceCents: 40_000 });
+      expect((await call(alex, 'DELETE', `/api/transactions/${payment.id}`)).statusCode).toBeLessThan(300);
+      expect(await irs.owed()).toBe(40_000);
+    });
+
+    it.each(['user', 'rule'] as const)('keeps the typed balance when the bank changes the amount of an earlier payment (linked by %s)', async (how) => {
+      const { irs, resend } = await correctedAfter(how);
+      for (const amountCents of [15_000, 4_000]) {
+        await resend({ amountCents });
+        expect(await txnByExternal('i1')).toMatchObject({ amountCents, linkedDebtAccountId: irs.id });
+        expect(await irs.owed()).toBe(40_000);
+      }
+      await resend({ amountCents: -4_000 }); // no longer a payment
+      expect(await txnByExternal('i1')).toMatchObject({ linkedDebtAccountId: null });
+      expect(await irs.owed()).toBe(40_000);
+    });
+
+    it.each([
+      ['before the correction leaves the typed balance alone', '2026-12-26', 40_000],
+      ['after it moves the balance by the difference', '2026-12-28', 38_000],
+    ])('a linked pending payment that posts for more, dated %s', async (_name, date, owed) => {
+      const { irs, resend } = await correctedAfter('user', { pending: true });
+      on(12, 29);
+      await resend({ externalId: 'posted', pendingExternalId: 'i1', pending: false, amountCents: 12_000, date });
+      expect(await txnByExternal('posted')).toMatchObject({ linkedDebtAccountId: irs.id });
+      expect(await irs.owed()).toBe(owed);
+    });
+
+    it('still moves the balance for an earlier payment linked by hand after the correction', async () => {
+      const { irs, paymentId, resend } = await correctedAfter('user');
+      await link(alex, paymentId, null);
+      await link(alex, paymentId, irs.id);
+      expect(await irs.owed()).toBe(30_000);
+      await resend({ amountCents: 15_000 });
+      expect(await irs.owed()).toBe(25_000);
+      await link(alex, paymentId, null);
+      expect(await irs.owed()).toBe(40_000);
+    });
   });
 
   it('refuses rules for debts that are not the owner’s', async () => {
