@@ -1,4 +1,4 @@
-import type { AccountBase, CreditCardLiability, MortgageLiability, StudentLoan, Transaction } from 'plaid';
+import { PlaidError, type Plaid } from 'plaid';
 import type {
   AccountType,
   NormalizedAccount,
@@ -23,7 +23,7 @@ export function mapPlaidAccountType(type: string): AccountType {
   }
 }
 
-export function mapPlaidAccount(a: AccountBase): NormalizedAccount {
+export function mapPlaidAccount(a: Plaid.AccountBase): NormalizedAccount {
   const type = mapPlaidAccountType(a.type);
   return {
     externalId: a.account_id,
@@ -38,13 +38,12 @@ export function mapPlaidAccount(a: AccountBase): NormalizedAccount {
     currentBalanceCents: toCentsOrNull(a.balances.current),
     availableBalanceCents: toCentsOrNull(a.balances.available),
     creditLimitCents: toCentsOrNull(a.balances.limit),
-    // Newer Plaid field the pinned SDK doesn't type yet; present on some deposit accounts.
-    apyBps: percentToBps((a.balances as { apy?: number | null }).apy),
+    apyBps: percentToBps(a.apy),
     supportsTransactions: type === 'depository' || type === 'credit' || type === 'loan',
   };
 }
 
-export function mapPlaidTransaction(t: Transaction): NormalizedTransaction {
+export function mapPlaidTransaction(t: Plaid.Transaction): NormalizedTransaction {
   return {
     externalId: t.transaction_id,
     pendingExternalId: t.pending_transaction_id ?? null,
@@ -67,7 +66,7 @@ export function headlineAprBps(aprs: NormalizedApr[]): number | null {
   return purchase ? purchase.bps : Math.max(...aprs.map((a) => a.bps));
 }
 
-export function mapPlaidCreditLiability(c: CreditCardLiability): NormalizedDebtProfile | null {
+export function mapPlaidCreditLiability(c: Plaid.CreditCardLiability): NormalizedDebtProfile | null {
   if (!c.account_id) return null;
   const aprs: NormalizedApr[] = (c.aprs ?? []).map((apr) => ({
     type: apr.apr_type,
@@ -89,7 +88,7 @@ export function mapPlaidCreditLiability(c: CreditCardLiability): NormalizedDebtP
   };
 }
 
-export function mapPlaidMortgage(m: MortgageLiability): NormalizedDebtProfile {
+export function mapPlaidMortgage(m: Plaid.MortgageLiability): NormalizedDebtProfile {
   const bps = percentToBps(m.interest_rate?.percentage);
   return {
     accountExternalId: m.account_id,
@@ -119,7 +118,7 @@ export function mapPlaidMortgage(m: MortgageLiability): NormalizedDebtProfile {
   };
 }
 
-export function mapPlaidStudentLoan(s: StudentLoan): NormalizedDebtProfile | null {
+export function mapPlaidStudentLoan(s: Plaid.StudentLoan): NormalizedDebtProfile | null {
   if (!s.account_id) return null;
   const bps = percentToBps(s.interest_rate_percentage);
   return {
@@ -191,14 +190,20 @@ const TRANSIENT_CODES = new Set([
 ]);
 
 export function plaidErrorBody(err: unknown): PlaidErrorBody | undefined {
-  return (err as { response?: { data?: PlaidErrorBody } })?.response?.data;
+  return err instanceof PlaidError ? (err.body as PlaidErrorBody | undefined) : undefined;
 }
 
-/** Translate an axios/Plaid error into our provider-neutral error. */
+/** Why a call failed without an error code from Plaid. Leaves out the answer's body, which the SDK puts in its message. */
+function failureMessage(err: unknown): string {
+  if (err instanceof PlaidError && err.statusCode) return `Plaid request failed with status code ${err.statusCode}`;
+  return (err as Error)?.message ?? 'Unknown Plaid error';
+}
+
+/** Translate an error from the Plaid SDK into our provider-neutral error. */
 export function toPlaidProviderError(err: unknown): ProviderError {
   const body = plaidErrorBody(err);
   if (!body?.error_code) {
-    return new ProviderError('plaid', 'transient', 'NETWORK', (err as Error)?.message ?? 'Unknown Plaid error');
+    return new ProviderError('plaid', 'transient', 'NETWORK', failureMessage(err));
   }
   const code = body.error_code;
   let kind: ProviderErrorKind = 'fatal';

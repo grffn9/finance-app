@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { decodeProtectedHeader, importJWK, jwtVerify, type JWK } from 'jose';
-import type { PlaidApi } from 'plaid';
+import type { PlaidClient } from 'plaid';
 import { safeEqual } from '../../lib/crypto.js';
 
 type VerificationKey = JWK & { expired_at?: number | null };
@@ -19,7 +19,7 @@ const KEY_MAX_AGE_MS = 60 * 60 * 1000;
 export class PlaidWebhookVerifier {
   private readonly keys = new Map<string, { jwk: VerificationKey; fetchedAt: number }>();
 
-  constructor(private readonly client: PlaidApi) {}
+  constructor(private readonly client: PlaidClient) {}
 
   async verify(rawBody: string, jwt: string | undefined): Promise<boolean> {
     if (!jwt) return false;
@@ -46,8 +46,7 @@ export class PlaidWebhookVerifier {
     const cached = this.keys.get(kid);
     if (cached && Date.now() - cached.fetchedAt < KEY_MAX_AGE_MS) return cached.jwk;
     const fetchedAt = Date.now();
-    const res = await this.client.webhookVerificationKeyGet({ key_id: kid });
-    const jwk = res.data.key as unknown as VerificationKey;
+    const { key: jwk } = await this.client.webhook.getVerificationKey({ key_id: kid });
     this.keys.set(kid, { jwk, fetchedAt });
     return jwk;
   }
