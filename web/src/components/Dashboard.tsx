@@ -287,9 +287,13 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     };
   }, [api, externalProfile, onUnauthorized]);
 
+  // Preloads the Simulation page. Dropped while that page is open, because saving there makes it old;
+  // leaving the page loads it again.
+  const onSimulation = tab === 'simulation';
   useEffect(() => {
     let discarded = false;
     setSimView(null);
+    if (onSimulation) return;
     api.getSimulation().then(
       (v) => !discarded && setSimView(v),
       () => {
@@ -299,7 +303,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     return () => {
       discarded = true;
     };
-  }, [api, profileData, data]);
+  }, [api, profileData, data, onSimulation]);
 
   return (
     <div className="app">
