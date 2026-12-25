@@ -118,6 +118,26 @@ describe('Categorization rules and exclusions (pure)', () => {
     expect(suggestRulePattern(tx('POS 4411 0012', 'Costco'))).toBe('Costco');
   });
 
+  it.each([
+    // A merchant billed through a payment service is kept, as it appears in the description.
+    ['PAYPAL *NETFLIX', 'PAYPAL *NETFLIX'],
+    ['PAYPAL *SPOTIFY 4029357733', 'PAYPAL *SPOTIFY'],
+    ['SQ *BLUE BOTTLE COFFEE', 'SQ *BLUE BOTTLE COFFEE'],
+    ['SQ *BLUE BOTTLE #12', 'SQ *BLUE BOTTLE'],
+    ['TST* CORNER BISTRO', 'TST* CORNER BISTRO'],
+    ['TST* 5 GUYS', 'TST* 5 GUYS'],
+    // A reference code is dropped, with whatever follows it.
+    ['AMZN Mktp US*2K4AB1CD3', 'AMZN Mktp US'],
+    ['AMZN Mktp US*2K4AB1CD3 AMZN.COM/BILL WA', 'AMZN Mktp US'],
+    ['PAYPAL *4029357733', 'PAYPAL'],
+    ['PAYPAL *NETFLIX*4029357733', 'PAYPAL *NETFLIX'],
+    ['VISA ****1234', 'VISA'],
+    ['PAYPAL *', 'PAYPAL'],
+    ['STORE #12 *DOWNTOWN', 'STORE'],
+  ])('suggests rule text from %s', (description, expected) => {
+    expect(suggestRulePattern(tx(description))).toBe(expected);
+  });
+
   it('scales split amounts in proportion to exactly the new total, or gives up', () => {
     expect(scaleSplit([4_000, 6_000], 12_000)).toEqual([4_800, 7_200]);
     expect(scaleSplit([-4_000, -6_000], -5_000)).toEqual([-2_000, -3_000]);
