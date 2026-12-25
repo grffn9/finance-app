@@ -598,7 +598,7 @@ function AssetsSectionImpl({ view, form, update }: SectionProps) {
       </SectionHead>
       <Group legend="Balances">
         <Subgroup title="Cash">
-          <TextField {...field('cashCents')} label="Cash on hand ($)" kind="money" fallback={fallback(cashSource, 'money', da.cashCents)} hint="Checking, savings and money market." />
+          <TextField {...field('cashCents')} label="Cash on hand ($)" kind="money" fallback={fallback(cashSource, 'money', da.cashCents)} hint="Checking, savings, money market and CDs." />
           <TextField {...field('minimumCheckingCents')} label="Always keep in checking ($)" kind="money" fallback={fallback('default', 'money', defaults.assets.minimumCheckingCents)} />
           <TextField
             {...field('savingsApyBps')}

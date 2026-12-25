@@ -1,6 +1,6 @@
 import type { Db } from '../db.js';
 import { API_KEY_VIEWER, type Viewer, visibleAccounts } from '../domain/ownership.js';
-import { DEBT_ACCOUNT_TYPES, type AccountType, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
+import { DEBT_ACCOUNT_TYPES, type AccountType, isSavingsSubtype, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
 import { type DebtService, paidByHousehold, type TermSource } from '../services/debtService.js';
 import {
   cardPaidInFull,
@@ -25,7 +25,7 @@ export interface DerivedHousehold {
   spending: SpendingSummary | null;
   debts: DerivedDebt[];
   assets: {
-    /** Checking, savings, money market and cash management. */
+    /** Checking, savings, money market, CDs and cash management. */
     cashCents: number;
     cashAccounts: Array<{ accountId: string; name: string; institutionName: string; balanceCents: number; apyBps: number | null }>;
     /** Balance-weighted APY across cash accounts that report one. */
@@ -67,7 +67,8 @@ export interface DerivedDebt {
   loanDetails: NormalizedLoanDetails | null;
 }
 
-const CASH_SUBTYPES = new Set(['checking', 'savings', 'money market', 'cash management']);
+const CHECKING_SUBTYPES = new Set(['checking', 'cash management']);
+const isCash = (subtype: string | null) => CHECKING_SUBTYPES.has(subtype?.toLowerCase() ?? '') || isSavingsSubtype(subtype);
 const dayOf = (date: string | null) => (date ? Number(date.slice(8, 10)) : null);
 
 function parseJson<T>(json: string | null | undefined, fallback: T): T {
@@ -162,7 +163,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   });
 
   const cashAccounts = accounts
-    .filter((a) => a.type === 'depository' && CASH_SUBTYPES.has(a.subtype ?? ''))
+    .filter((a) => a.type === 'depository' && isCash(a.subtype))
     .map((a) => ({
       accountId: a.id, name: a.name, institutionName: a.connection.institutionName, balanceCents: a.currentBalanceCents ?? 0, apyBps: a.apyBps,
     }));
