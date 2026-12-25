@@ -33,6 +33,31 @@ describe('deterministic mode: debts', () => {
     );
     expect(small.months.slice(0, 4).map((m) => m.debts.card!.paidCents)).toEqual([2_500, 2_500, 1_000, 0]);
   });
+
+  it('scales the balances reported per APR down to the card balance when they add up to more', () => {
+    const over = card({
+      aprs: [
+        { type: 'purchase_apr', bps: 2400, balanceSubjectCents: 600_000 },
+        { type: 'balance_transfer_apr', bps: 1200, balanceSubjectCents: 400_000 },
+      ],
+    });
+    const m = runPath(makeInputs({ debts: [over] }), 'minimums-only').months[0]!;
+    // $10,000 reported on a $5,000 card, so half of each: $3,000 at 2% a month and $2,000 at 1%.
+    expect(m.debts.card!.interestCents).toBe(6_000 + 2_000);
+    // The minimum, 1% of $5,080 plus the $80 interest, comes off the lower-APR balance.
+    expect(m.debts.card!.buckets).toEqual([
+      { aprBps: 2400, balanceCents: 306_000 },
+      { aprBps: 1200, balanceCents: 202_000 - 13_080 },
+    ]);
+  });
+
+  it('starts an overdue debt on its penalty APR', () => {
+    const interest = (isOverdue: boolean) =>
+      runPath(makeInputs({ debts: [loan({ isOverdue, penaltyAprBps: 2400 })] }), 'minimums-only').months[0]!.debts.loan!.interestCents;
+    // A month on $10,000: 2% at the penalty APR, 0.5% at the regular 6%.
+    expect(interest(true)).toBe(20_000);
+    expect(interest(false)).toBe(5_000);
+  });
 });
 
 describe('deterministic mode: where leftover money goes', () => {
@@ -425,6 +450,16 @@ describe('job loss and retirement', () => {
     expect(months.slice(1, 8).map((m) => m.debts.loan!.buckets[0]!.aprBps)).toEqual([2999, 2999, 2999, 2999, 2999, 600, 600]);
   });
 
+  it('starts the count of on-time payments over after another missed payment', () => {
+    // $400 a month before tax covers the $304.22 payment, and avalanche puts the rest on the loan,
+    // so nothing is saved up for the two months out of work.
+    const inputs = makeInputs({ earners: [earner({ grossSalaryCents: 480_000 })], debts: [loan({ penaltyAprBps: 2999 })] });
+    const months = runPath(inputs, 'avalanche', outIn(inputs, [0, 4])).months.slice(0, 12);
+    expect(months.flatMap((m, i) => (m.events.missedPayments.length ? [i] : []))).toEqual([0, 4]);
+    // Three on-time payments, the second miss, then six in a row (months 5 to 10) end the penalty.
+    expect(months.map((m) => m.debts.loan!.buckets[0]!.aprBps)).toEqual([...Array<number>(10).fill(2999), 600, 600]);
+  });
+
   it('replaces salary with Social Security after retirement, from age 62 at the earliest', () => {
     const inputs = makeInputs({
       earners: [
@@ -563,6 +598,32 @@ describe('deterministic mode: shortfalls and missed payments', () => {
     expect(m0.events.missedPayments).toEqual(['loan']);
     expect(m0.debts.loan).toMatchObject({ paidCents: 0, balanceCents: 1_000_000 + 5_000 + 3_000 });
     expect(m1.debts.loan!.buckets[0]!.aprBps).toBe(2999);
+  });
+
+  it('charges a $30 late fee on a card with none entered, and none on a loan', () => {
+    // No credit limit, so the card can't be borrowed on to make the payments.
+    const inputs = broke({ spending: { essentialMonthlyCents: 0 }, debts: [card({ creditLimitCents: null }), loan()] });
+    const m0 = runPath(inputs, 'minimums-only').months[0]!;
+    expect(m0.events.missedPayments).toEqual(['card', 'loan']);
+    // Each balance plus a month's interest (2% and 0.5%), and the card's fee.
+    expect(m0.debts.card!.balanceCents).toBe(500_000 + 10_000 + 3_000);
+    expect(m0.debts.loan!.balanceCents).toBe(1_000_000 + 5_000);
+  });
+
+  it('pays the mortgage before other minimums when there is not enough for both', () => {
+    const mortgage = loan({
+      accountId: 'mortgage',
+      subtype: 'mortgage',
+      balanceCents: 10_000_000,
+      minimumPaymentCents: 80_000,
+      mortgage: { homeValueCents: 20_000_000, hasPmi: false, pmiMonthlyCents: 0, pmiDropLtvBps: null, escrowMonthlyCents: 0, escrowBalanceCents: null },
+    });
+    // $900 in cash: enough for the $800 mortgage payment or the $304.22 loan payment, not both.
+    const inputs = broke({ spending: { essentialMonthlyCents: 0 }, assets: { cashCents: 90_000 }, debts: [loan(), mortgage] });
+    const m0 = runPath(inputs, 'minimums-only').months[0]!;
+    expect(m0.events.missedPayments).toEqual(['loan']);
+    expect(m0.debts.mortgage!.paidCents).toBe(80_000);
+    expect(m0.debts.loan!.paidCents).toBe(10_000);
   });
 
   it('pays what it can toward a minimum it cannot cover in full, leaving nothing for the strategy', () => {
