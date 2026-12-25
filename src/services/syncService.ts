@@ -15,7 +15,7 @@ import type { Providers } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
 import { loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
-import { linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
+import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
 import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
 
 type Tx = Prisma.TransactionClient;
@@ -205,6 +205,7 @@ export class SyncService {
     for (const t of txns.upserted) {
       const accountId = accountIds.get(t.accountExternalId);
       if (!accountId) continue; // transaction for an account the user didn't share
+      if (t.pendingExternalId) await adoptPending(tx, accountId, t.pendingExternalId, t, now);
       const data = {
         amountCents: t.amountCents,
         currency: t.currency,
@@ -333,6 +334,29 @@ export class SyncService {
     this.log[level]({ connectionId: conn.id, provider: conn.provider, status, err: message }, 'sync failed');
     return { connectionId: conn.id, ok: false, status, error: message };
   }
+}
+
+/**
+ * A pending payment can post under a new id. Gives the stored pending row that id, so its category,
+ * sharing, splits and debt link stay, and a linked debt's balance follows the posted amount. Does
+ * nothing on a replay: the posted row is already stored, and the pending one is removed by itself.
+ */
+async function adoptPending(
+  tx: Tx,
+  accountId: string,
+  pendingExternalId: string,
+  posted: { externalId: string; amountCents: number },
+  now: Date,
+): Promise<void> {
+  const pending = await tx.transaction.findUnique({
+    where: { accountId_externalId: { accountId, externalId: pendingExternalId } },
+    select: { id: true },
+  });
+  if (!pending) return;
+  const alreadyPosted = await tx.transaction.count({ where: { accountId, externalId: posted.externalId } });
+  if (alreadyPosted > 0) return;
+  await changeLinkedAmount(tx, pending.id, posted.amountCents, now);
+  await tx.transaction.update({ where: { id: pending.id }, data: { externalId: posted.externalId } });
 }
 
 async function deleteInChunks(

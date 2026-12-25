@@ -185,6 +185,28 @@ export async function unlinkPayment(tx: Tx, transactionId: string, now: Date, so
   }
 }
 
+/**
+ * Moves a linked payment to a new amount, keeping its link: on a debt added by hand, the difference
+ * comes off the balance or goes back on (never below 0). It is unlinked when the new amount is no
+ * longer a payment. Call before the new amount is written; does nothing when it hasn't changed.
+ */
+export async function changeLinkedAmount(tx: Tx, transactionId: string, amountCents: number, now: Date): Promise<void> {
+  const row = await tx.transaction.findUnique({
+    where: { id: transactionId },
+    select: {
+      accountId: true, amountCents: true, linkedDebtAccountId: true, debtLinkAppliedCents: true,
+      linkedDebt: { select: { connection: { select: { provider: true } } } },
+    },
+  });
+  if (!row || row.linkedDebtAccountId === null || row.amountCents === amountCents) return;
+  const paid = paymentCents({ amountCents, accountId: row.accountId }, row.linkedDebtAccountId);
+  if (paid === null) return unlinkPayment(tx, transactionId, now, null);
+  if (row.linkedDebt?.connection.provider !== MANUAL_PROVIDER) return;
+  const applied = row.debtLinkAppliedCents ?? 0;
+  const change = await adjustManualBalance(tx, row.linkedDebtAccountId, applied - paid, now);
+  if (change !== 0) await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkAppliedCents: applied - change } });
+}
+
 export interface AutoLink {
   ruleId: string;
   debt: LinkableDebt;

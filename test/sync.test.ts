@@ -268,6 +268,54 @@ describe('SyncService', () => {
     expect(after.tj).toEqual([bulk.id, 'user', null]);
     expect(after.other).toEqual([bulk.id, 'rule', shellRule.id]);
   });
+
+  it("keeps what the owner did to a pending purchase when it posts under a new id, also when the page is replayed", async () => {
+    const p = new FakeProvider();
+    const posted = (id: string, pendingId: string): NormalizedTransaction => ({ ...txn(id, '2026-10-03'), pendingExternalId: pendingId });
+    const page = delta([posted('gift', 'p-gift'), posted('split', 'p-split'), posted('cleared', 'p-cleared')], ['p-gift', 'p-split', 'p-cleared'], 'c2');
+    p.script = [delta(['p-gift', 'p-split', 'p-cleared'].map((id) => txn(id, '2026-10-01', 1000, true)), [], 'c1'), page, page];
+    const { user, conn, sync } = await setup(p);
+    const target = (name: string) =>
+      db.categoryTarget.create({ data: { userId: user.id, name, cadence: 'monthly', amountCents: 10_000, activeNameKey: name.toLowerCase() } });
+    const gifts = await target('Gifts');
+    const food = await target('Food');
+    await sync.syncConnection(conn.id);
+
+    // Its owner files and shares one, splits another, and clears the category of the third.
+    const row = (externalId: string) => db.transaction.findFirstOrThrow({ where: { externalId }, include: { splits: { orderBy: { position: 'asc' } } } });
+    const before = { gift: await row('p-gift'), split: await row('p-split'), cleared: await row('p-cleared') };
+    await db.transaction.update({ where: { id: before.gift.id }, data: { categoryTargetId: gifts.id, categorySource: 'user', isShared: true } });
+    await db.transaction.update({
+      where: { id: before.split.id },
+      data: { categorySource: 'user', splits: { create: [{ categoryTargetId: gifts.id, amountCents: 400, position: 0 }, { categoryTargetId: food.id, amountCents: 600, position: 1 }] } },
+    });
+    await db.transaction.update({ where: { id: before.cleared.id }, data: { categorySource: 'user' } });
+    // Would file all three if they came in as new purchases.
+    for (const pattern of ['gift', 'split', 'cleared']) {
+      await db.categorizationRule.create({ data: { userId: user.id, pattern, patternKey: pattern, categoryTargetId: food.id } });
+    }
+
+    for (const run of ['first', 'replayed']) {
+      expect(await sync.syncConnection(conn.id), run).toMatchObject({ ok: true, upserted: 3, categorized: 0 });
+      expect(await txIds(conn.id), run).toEqual(['cleared', 'gift', 'split']);
+      expect(await row('gift'), run).toMatchObject({ id: before.gift.id, pending: false, date: '2026-10-03', categoryTargetId: gifts.id, categorySource: 'user', isShared: true });
+      expect((await row('split')).splits.map((s) => [s.categoryTargetId, s.amountCents]), run).toEqual([[gifts.id, 400], [food.id, 600]]);
+      expect(await row('cleared'), run).toMatchObject({ categoryTargetId: null, categorySource: 'user' });
+    }
+  });
+
+  it('leaves a posted purchase alone when its pending version is still stored beside it', async () => {
+    const p = new FakeProvider();
+    const posted = { ...txn('t1', '2026-10-03'), pendingExternalId: 'p1' };
+    p.script = [delta([posted], [], 'c1'), delta([txn('p1', '2026-10-01', 1000, true), posted], ['p1'], 'c2')];
+    const { conn, sync } = await setup(p);
+    await sync.syncConnection(conn.id);
+    await db.transaction.updateMany({ where: { externalId: 't1' }, data: { isShared: true, categorySource: 'user' } });
+
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, removed: 1 });
+    expect(await txIds(conn.id)).toEqual(['t1']);
+    expect(await db.transaction.findFirstOrThrow({ where: { externalId: 't1' } })).toMatchObject({ isShared: true, categorySource: 'user' });
+  });
 });
 
 describe('DebtService', () => {

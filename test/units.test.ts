@@ -147,6 +147,12 @@ describe('Plaid mappers', () => {
     expect(noApy.apyBps).toBeNull();
   });
 
+  it('names the pending transaction a posted one replaces', () => {
+    const posted = { transaction_id: 't2', account_id: 'a1', amount: 10, iso_currency_code: 'USD', date: '2026-10-15', name: 'CAFE', pending: false };
+    expect(mapPlaidTransaction({ ...posted, pending_transaction_id: 't1' } as never)).toMatchObject({ externalId: 't2', pendingExternalId: 't1' });
+    expect(mapPlaidTransaction({ ...posted, pending_transaction_id: null } as never).pendingExternalId).toBeNull();
+  });
+
   it('keeps the detailed spending category alongside the primary one', () => {
     const t = mapPlaidTransaction({
       transaction_id: 't2', account_id: 'a1', amount: -2100, iso_currency_code: 'USD', date: '2026-10-15', name: 'ACME PAYROLL',

@@ -153,6 +153,7 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
 | **Integer cents. Calendar dates stored as `YYYY-MM-DD` strings.** | No float drift. Due dates don't shift with time zones. |
 | **Access tokens encrypted with AES-256-GCM, bound to their connection (AAD).** | A database leak doesn't expose bank access. A ciphertext copied to another row won't decrypt. |
 | **The `/transactions/sync` cursor moves forward in the same DB transaction as the data.** | If a sync crashes, the next run replays the same delta, so nothing is lost or duplicated. |
+| **A pending purchase that posts under a new id keeps its row.** | Its category, sharing, splits and debt link stay, and a debt added by hand is lowered by the posted amount. |
 | **Webhooks only trigger the same idempotent sync.** | Duplicate, out-of-order or missed webhooks do no harm. The scheduled sync remains the source of truth. |
 | **`DebtProfile` (from Plaid Liabilities) and `ManualDebtTerms` (typed by the user) are stored separately and merged per field when read.** | Liabilities doesn't cover every institution or account. You fill in any gaps once, and later syncs never overwrite them. |
 | **Append-only `BalanceSnapshot`.** | Supports "you paid down $X this month" without extra work. |
