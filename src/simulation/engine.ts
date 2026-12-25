@@ -239,7 +239,11 @@ export async function replayPathAsync(
 
 interface EarnerState {
   input: EarnerInput;
+  /** Yearly salary and target bonus as of this year: both get the raise each January. */
   salaryCents: number;
+  bonusTargetCents: number;
+  /** Monthly benefit as of this year: entered in today's dollars, raised with inflation each January. */
+  socialSecurityMonthlyCents: number;
   /** First month index without a paycheck because of retirement. */
   retiresAt: number;
   /** First month of Social Security: retirement, but not before 62. */
@@ -351,6 +355,8 @@ class Household {
     this.earners = inputs.earners.map((e) => ({
       input: e,
       salaryCents: e.grossSalaryCents ?? 0,
+      bonusTargetCents: e.bonusTargetCents ?? 0,
+      socialSecurityMonthlyCents: e.socialSecurityMonthlyCents ?? 0,
       retiresAt: Math.max(0, ((e.retirementAge ?? 0) - (e.age ?? 0)) * 12),
       socialSecurityAt: Math.max(0, (Math.max(e.retirementAge ?? 0, 62) - (e.age ?? 0)) * 12),
       wasOut: false,
@@ -864,13 +870,17 @@ class Household {
 
   /**
    * YEARLY, in January (and the first month): this year's tax table and fresh year-to-date
-   * counters. After the first year, raises and spending inflation too.
+   * counters. After the first year, raises, Social Security increases and spending inflation too.
    */
   private newYear(year: number, m: number) {
     this.table = taxYear(year, this.inputs.simulation.inflationBps);
     for (const e of this.earners) Object.assign(e, { ytdWagesCents: 0, ytdDeferralCents: 0, ytd457Cents: 0 });
     if (m === 0) return;
-    for (const e of this.earners) e.salaryCents = grow(e.salaryCents, e.input.annualRaiseBps);
+    for (const e of this.earners) {
+      e.salaryCents = grow(e.salaryCents, e.input.annualRaiseBps);
+      e.bonusTargetCents = grow(e.bonusTargetCents, e.input.annualRaiseBps);
+      e.socialSecurityMonthlyCents = grow(e.socialSecurityMonthlyCents, this.inputs.simulation.inflationBps);
+    }
     const inflation = this.inputs.spending.expenseInflationBps;
     this.essential = grow(this.essential, inflation);
     this.discretionary = grow(this.discretionary, inflation);
@@ -933,10 +943,10 @@ class Household {
       this.vest(e, i, m, !retired && !out, retired);
       const wages = retired || out ? 0 : Math.round(e.salaryCents / 12);
       wagesCents.push(wages);
-      if (retired && m >= e.socialSecurityAt && e.input.socialSecurityMonthlyCents) {
+      if (retired && m >= e.socialSecurityAt && e.socialSecurityMonthlyCents) {
         // Up to 85% of benefits are federally taxable; states mostly don't tax them.
-        gross += e.input.socialSecurityMonthlyCents;
-        socialSecurity[i] = share(e.input.socialSecurityMonthlyCents, 8500);
+        gross += e.socialSecurityMonthlyCents;
+        socialSecurity[i] = share(e.socialSecurityMonthlyCents, 8500);
         ordinary[i]! += socialSecurity[i]!;
       }
       if (out) {
@@ -972,10 +982,10 @@ class Household {
       payroll += payrollTax(wages, e.ytdWagesCents, t);
       e.ytdWagesCents += wages;
 
-      const { bonusTargetCents, bonusMonths, matchOnBonus } = e.input;
-      if (!bonusTargetCents || !bonusMonths.includes(calendarMonth)) return;
+      const { bonusMonths, matchOnBonus } = e.input;
+      if (!e.bonusTargetCents || !bonusMonths.includes(calendarMonth)) return;
       const multiplier = this.draws.bonusMultiplierBps[i]![year - this.tl.startYear] ?? 10_000;
-      const bonus = Math.round((bonusTargetCents * multiplier) / 10_000 / bonusMonths.length);
+      const bonus = Math.round((e.bonusTargetCents * multiplier) / 10_000 / bonusMonths.length);
       const b = this.defer(e, bonus, year, matchOnBonus);
       const taxed = bonus - b.traditionalCents;
       const incomeTax = share(taxed, t.supplementalRateBps) + local(taxed);

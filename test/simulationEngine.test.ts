@@ -264,6 +264,13 @@ describe('deterministic mode: bonuses', () => {
     expect(months[2]!.bonusNetCents).toBe(1_200_000 - tax);
   });
 
+  it('raises the target bonus with pay each January', () => {
+    const inputs = makeInputs({ earners: [earner({ annualRaiseBps: 300, bonusTargetCents: 1_200_000, bonusMonths: [3] })] });
+    const months = runPath(inputs, 'minimums-only').months;
+    // $12,000, then 3% more each year: $12,360 and $12,730.80, still 10% of salary.
+    expect([2, 14, 26].map((m) => months[m]!.bonusGrossCents)).toEqual([1_200_000, 1_236_000, 1_273_080]);
+  });
+
   it('sends the net bonus through the strategy like leftover money, or splits it', () => {
     const same = runPath(withBonus(), 'avalanche').months[2]!;
     expect(same.debts.loan!.paidCents).toBe(50_000 + same.leftoverCents + same.bonusNetCents);
@@ -360,6 +367,22 @@ describe('job loss and retirement', () => {
     const months = runPath(inputs, 'minimums-only').months;
     expect(months.length).toBe(36);
     expect([months[11]!.grossPayCents, months[12]!.grossPayCents]).toEqual([2_000_000, 1_000_000 + 200_000]);
+  });
+
+  it('raises Social Security with inflation each January, from the amount entered in today’s dollars', () => {
+    const inputs = makeInputs({
+      earners: [
+        // Claims in January 2028, a year in: the first check already has that January's increase.
+        earner({ userId: 'u_older', age: 61, retirementAge: 62, grossSalaryCents: 0, socialSecurityMonthlyCents: 200_000 }),
+        earner({ userId: 'u_younger', age: 40, retirementAge: 43, grossSalaryCents: 0 }),
+      ],
+      // Expense inflation is a separate setting, and doesn't move the benefit.
+      spending: { expenseInflationBps: 900 },
+      simulation: { inflationBps: 250 },
+    });
+    const pay = runPath(inputs, 'minimums-only').months.map((m) => m.grossPayCents);
+    // $2,000 × 1.025 = $2,050, then × 1.025 = $2,101.25.
+    expect([pay[11], pay[12], pay[23], pay[24], pay[35]]).toEqual([0, 205_000, 205_000, 210_125, 210_125]);
   });
 });
 

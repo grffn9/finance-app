@@ -251,7 +251,7 @@ function EarnerFields({
       <Subgroup title="Age and retirement">
         <TextField {...field('age')} label="Age" kind="int" range={{ min: 16, max: 100 }} needed />
         <TextField {...field('retirementAge')} label="Retirement age" kind="int" range={{ min: 30, max: 100 }} needed />
-        <TextField {...field('socialSecurityMonthlyCents')} label="Social Security per month ($)" kind="money" hint="At claiming age, from ssa.gov." />
+        <TextField {...field('socialSecurityMonthlyCents')} label="Social Security per month ($)" kind="money" hint="At claiming age, in today’s dollars, from ssa.gov." />
       </Subgroup>
 
       <Subgroup title="Bonus">
