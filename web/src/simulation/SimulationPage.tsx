@@ -2,7 +2,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import { type Api, ApiError, UnauthorizedError } from '../api';
 import { PageHeader, PageSkeleton } from '../components/chrome';
 import { Modal } from '../components/formDialog';
-import { FormCtx, type FormState } from './controls';
+import { FormCtx, FormFields, type FormState } from './controls';
 import { ProgressionScreen } from './ProgressionScreen';
 import { AssetsSection, CreditSection, DebtsSection, IncomeSection, SettingsSection, SpendingSection, StrategiesSection, TaxesSection, type Update } from './sections';
 import { SimulationResultsPanel } from './Results';
@@ -25,12 +25,15 @@ export function SimulationPage({
 }: {
   api: Api;
   onError: (err: unknown) => void;
+  /** Shown at once, but locked until the page's own load confirms it: it may be older than what is saved. */
   initialView?: SimulationView | null;
   defaultEditMenuOpen?: boolean;
 }) {
   const [view, setView] = useState<SimulationView | null>(initialView);
   const [form, setForm] = useState<SimulationForm | null>(initialView?.form ?? null);
   const [missing, setMissing] = useState<MissingInput[]>(initialView?.missing ?? []);
+  /** Goes up each time the loaded answers replace the ones on screen. 0 until the first load answers. */
+  const [revision, setRevision] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,7 +54,10 @@ export function SimulationPage({
       (v) => {
         if (discarded) return;
         setView(v);
-        if (!dirty.current) setForm(v.form);
+        if (!dirty.current) {
+          setForm(v.form);
+          setRevision((n) => n + 1);
+        }
         setMissing(v.missing);
       },
       (err: unknown) => !discarded && onError(err),
@@ -116,7 +122,8 @@ export function SimulationPage({
       return next;
     });
   }, []);
-  const ctx = useMemo<FormState>(() => ({ setError, errors, submitted }), [setError, errors, submitted]);
+  const locked = revision === 0;
+  const ctx = useMemo<FormState>(() => ({ setError, errors, submitted, revision, locked }), [setError, errors, submitted, revision, locked]);
 
   const update: Update = useCallback((change) => {
     dirty.current = true;
@@ -189,6 +196,7 @@ export function SimulationPage({
             update={update}
             missing={missing}
             busy={busy}
+            locked={locked}
             onSimulate={simulate}
             onSaveDraft={() => void saveDraft()}
             onOpenEditMenu={() => setEditMenuOpen(true)}
@@ -221,14 +229,16 @@ export function SimulationPage({
                   {view.saved && <span className="pill">Draft saved</span>}
                   {view.profile && <span className="pill">Pre-filled from profile</span>}
                 </header>
-                <IncomeSection {...props} />
-                <SpendingSection {...props} />
-                <DebtsSection {...props} />
-                <AssetsSection {...props} />
-                <TaxesSection {...props} />
-                <CreditSection {...props} />
-                <SettingsSection {...props} />
-                <StrategiesSection {...props} />
+                <FormFields>
+                  <IncomeSection {...props} />
+                  <SpendingSection {...props} />
+                  <DebtsSection {...props} />
+                  <AssetsSection {...props} />
+                  <TaxesSection {...props} />
+                  <CreditSection {...props} />
+                  <SettingsSection {...props} />
+                  <StrategiesSection {...props} />
+                </FormFields>
 
                 <div className="sim-footer card">
                   {missing.length > 0 && (
@@ -256,10 +266,10 @@ export function SimulationPage({
                     <button type="button" onClick={() => setEditMenuOpen(false)}>
                       Close
                     </button>
-                    <button type="button" onClick={() => void saveDraft()} disabled={busy}>
+                    <button type="button" onClick={() => void saveDraft()} disabled={busy || locked}>
                       Save draft
                     </button>
-                    <button type="submit" className="primary" disabled={busy}>
+                    <button type="submit" className="primary" disabled={busy || locked}>
                       {busy ? 'Working…' : 'Simulate'}
                     </button>
                   </div>

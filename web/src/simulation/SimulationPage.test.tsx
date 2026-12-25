@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import baseUserEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { CREDIT_RULES } from '../../../src/simulation/credit';
@@ -138,6 +138,54 @@ describe('Simulation tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
     expect(await screen.findByRole('status')).toHaveTextContent(/draft saved/i);
     expect(sentForm(server, '/api/simulation/form')!.earners[0]!.age).toBe(52);
+  });
+
+  it('shows saved answers after leaving the page and coming back', async () => {
+    let form = blankForm();
+    await openSimulation({
+      'GET /api/simulation': () => simulationView({ form }),
+      'PUT /api/simulation/form': (req: { body: unknown }) => ({ form: (form = req.body as SimulationForm) }),
+    }, { openEditMenu: false });
+    await userEvent.type(group('Alex').getByLabelText(/gross salary/i), '90000');
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Simulation' }));
+    await waitFor(() => expect(group('Alex').getByLabelText(/gross salary/i)).toHaveValue('90000'));
+  });
+
+  it('keeps answers saved elsewhere when someone types before the refresh answers', async () => {
+    let form = blankForm();
+    let gate = Promise.resolve();
+    const server = await renderApp({
+      'GET /api/simulation': async () => {
+        await gate;
+        return simulationView({ form });
+      },
+      'PUT /api/simulation/form': (req: { body: unknown }) => ({ form: req.body }),
+    });
+    await waitFor(() => expect(server.requests.some((r) => r.path === '/api/simulation')).toBe(true));
+    await act(async () => {}); // the dashboard has the blank form ready for the page
+
+    // Saved from another device after the dashboard loaded; the page's own refresh is slow.
+    form = blankForm();
+    form.earners[0]!.grossSalaryCents = 9_000_000;
+    let release = () => {};
+    gate = new Promise((resolve) => (release = resolve));
+    await userEvent.click(screen.getByRole('tab', { name: 'Simulation' }));
+    const age = () => group('Alex').getByLabelText(/^age$/i);
+    await userEvent.type(age(), '52');
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(server.mutations()).toEqual([]);
+
+    release();
+    await waitFor(() => expect(group('Alex').getByLabelText(/gross salary/i)).toHaveValue('90000'));
+    await userEvent.clear(age());
+    await userEvent.type(age(), '52');
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(sentForm(server, '/api/simulation/form')!.earners[0]).toMatchObject({ grossSalaryCents: 9_000_000, age: 52 });
   });
 
   it('adds rows to lists such as planned large expenses', async () => {

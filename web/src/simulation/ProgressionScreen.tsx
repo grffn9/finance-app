@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useMemo, useState } from 'react';
 import { Icon } from '../components/icons';
 import { formatCents } from '../format';
+import { FormFields } from './controls';
 import { formatPercent } from './fields';
 import {
   AssetsSection,
@@ -21,6 +22,8 @@ export interface ProgressionScreenProps {
   update: Update;
   missing?: MissingInput[];
   busy?: boolean;
+  /** The saved answers are still loading, so they can't be sent yet. */
+  locked?: boolean;
   onSimulate: (e: FormEvent) => void;
   onSaveDraft: () => void;
   onOpenEditMenu: () => void;
@@ -40,6 +43,7 @@ export function ProgressionScreen({
   update,
   missing = [],
   busy = false,
+  locked = false,
   onSimulate,
   onSaveDraft,
   onOpenEditMenu,
@@ -248,7 +252,7 @@ export function ProgressionScreen({
       </header>
 
       <main className="sim-progression-body">
-        {currentStep.render(sectionProps)}
+        <FormFields>{currentStep.render(sectionProps)}</FormFields>
       </main>
 
       <footer className="sim-progression-footer card">
@@ -256,7 +260,7 @@ export function ProgressionScreen({
           <button type="button" onClick={handleBack} disabled={isFirstStep}>
             Back
           </button>
-          <button type="button" onClick={onSaveDraft} disabled={busy}>
+          <button type="button" onClick={onSaveDraft} disabled={busy || locked}>
             Save draft
           </button>
           {!isLastStep ? (
@@ -264,7 +268,7 @@ export function ProgressionScreen({
               Next
             </button>
           ) : (
-            <button type="button" className="primary" onClick={onSimulate} disabled={busy}>
+            <button type="button" className="primary" onClick={onSimulate} disabled={busy || locked}>
               {busy ? 'Working…' : 'Simulate'}
             </button>
           )}

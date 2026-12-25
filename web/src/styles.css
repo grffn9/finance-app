@@ -1645,7 +1645,11 @@ tr.closed td {
   margin-top: 14px;
 }
 
-.sim-progression-body > .section {
+/* Only groups the inputs so they can be disabled together; it has no box of its own. */
+.sim-fields {
+  display: contents;
+}
+.sim-progression-body > .sim-fields > .section {
   margin: 0;
 }
 
