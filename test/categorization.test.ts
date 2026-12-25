@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
-import { pickRule, ruleMatches, spendingExclusion, splitError, suggestRulePattern } from '../src/domain/categorization.js';
+import { pickRule, ruleMatches, scaleSplit, spendingExclusion, splitError, suggestRulePattern } from '../src/domain/categorization.js';
 import { buildApp } from '../src/http/app.js';
 import type { Providers } from '../src/providers/registry.js';
 
@@ -116,6 +116,37 @@ describe('Categorization rules and exclusions (pure)', () => {
     expect(suggestRulePattern(tx('TRADER JOES #123'))).toBe('TRADER JOES');
     expect(suggestRulePattern(tx('TARGET T-0911'))).toBe('TARGET');
     expect(suggestRulePattern(tx('POS 4411 0012', 'Costco'))).toBe('Costco');
+  });
+
+  it.each([
+    // A merchant billed through a payment service is kept, as it appears in the description.
+    ['PAYPAL *NETFLIX', 'PAYPAL *NETFLIX'],
+    ['PAYPAL *SPOTIFY 4029357733', 'PAYPAL *SPOTIFY'],
+    ['SQ *BLUE BOTTLE COFFEE', 'SQ *BLUE BOTTLE COFFEE'],
+    ['SQ *BLUE BOTTLE #12', 'SQ *BLUE BOTTLE'],
+    ['TST* CORNER BISTRO', 'TST* CORNER BISTRO'],
+    ['TST* 5 GUYS', 'TST* 5 GUYS'],
+    // A reference code is dropped, with whatever follows it.
+    ['AMZN Mktp US*2K4AB1CD3', 'AMZN Mktp US'],
+    ['AMZN Mktp US*2K4AB1CD3 AMZN.COM/BILL WA', 'AMZN Mktp US'],
+    ['PAYPAL *4029357733', 'PAYPAL'],
+    ['PAYPAL *NETFLIX*4029357733', 'PAYPAL *NETFLIX'],
+    ['VISA ****1234', 'VISA'],
+    ['PAYPAL *', 'PAYPAL'],
+    ['STORE #12 *DOWNTOWN', 'STORE'],
+  ])('suggests rule text from %s', (description, expected) => {
+    expect(suggestRulePattern(tx(description))).toBe(expected);
+  });
+
+  it('scales split amounts in proportion to exactly the new total, or gives up', () => {
+    expect(scaleSplit([4_000, 6_000], 12_000)).toEqual([4_800, 7_200]);
+    expect(scaleSplit([-4_000, -6_000], -5_000)).toEqual([-2_000, -3_000]);
+    expect(scaleSplit([1, 1, 1], 100)).toEqual([33, 34, 33]);
+    // As large as the database stores: no cent lost to rounding.
+    expect(scaleSplit([1_000_000_000, 1_000_000_001], 2_147_483_647)!.reduce((a, b) => a + b)).toBe(2_147_483_647);
+    expect(scaleSplit([4_000, 6_000], -10_000)).toBeNull(); // a purchase that became a refund
+    expect(scaleSplit([4_000, 6_000], 0)).toBeNull();
+    expect(scaleSplit([1, 9_999], 100)).toBeNull(); // a line would be left with $0.00
   });
 });
 
@@ -228,6 +259,45 @@ describe('Assigning and splitting categories', () => {
     expect(await spent(alex, groceries.id)).toBe(0);
     const list = (await call(alex, 'GET', '/api/transactions?scope=personal')).json() as Array<{ id: string; spendingExclusion: string | null }>;
     expect(Object.fromEntries(list.map((t) => [t.id, t.spendingExclusion]))).toEqual({ [transfer.id]: 'transfer', [irs.id]: 'debtPayment', [card.id]: 'debtPayment' });
+  });
+});
+
+describe('Logging a purchase by hand', () => {
+  it('refuses an archived category like categorizing does, and saves nothing', async () => {
+    const old = await newTarget(alex, 'Old');
+    const purchase = { description: 'Market', amountCents: 1_500, categoryTargetId: old.id };
+    expect(await status(alex, 'POST', `/api/category-targets/${old.id}/archive`, {})).toBe(200);
+
+    const res = await call(alex, 'POST', '/api/transactions', purchase);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/archived/i);
+    // Someone else's archived target is still a 404, so its state doesn't leak.
+    expect(await status(blair, 'POST', '/api/transactions', purchase)).toBe(404);
+    expect(await db.transaction.count()).toBe(0);
+  });
+
+  it('answers with the same spendingExclusion as the list', async () => {
+    expect(
+      await status(alex, 'POST', `/api/users/${alex.id}/manual-debts`, {
+        name: 'IRS plan', type: 'loan', balanceCents: 300_000, minimumPaymentCents: 6_000, paymentMatch: 'IRS USATAXPYMT',
+      }),
+    ).toBe(201);
+    const log = async (description: string, category?: string) => {
+      const res = await call(alex, 'POST', '/api/transactions', { description, amountCents: 1_000, category });
+      expect(res.statusCode).toBe(201);
+      return res.json() as { id: string; spendingExclusion: string | null };
+    };
+    const logged = [
+      await log('To savings', 'TRANSFER_OUT'),
+      await log('Card payment', 'LOAN_PAYMENTS'),
+      await log('irs usataxpymt 1234'),
+      await log('Market', 'Groceries'),
+    ];
+    expect(logged.map((t) => t.spendingExclusion)).toEqual(['transfer', 'debtPayment', 'debtPayment', null]);
+
+    const list = (await call(alex, 'GET', '/api/transactions?scope=personal')).json() as typeof logged;
+    const verdicts = (rows: typeof logged) => Object.fromEntries(rows.map((t) => [t.id, t.spendingExclusion]));
+    expect(verdicts(logged)).toEqual(verdicts(list));
   });
 });
 

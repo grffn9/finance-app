@@ -22,7 +22,7 @@ import { deterministicDraws, type Draws, drawPaths, mulberry32 } from './random.
 import type { SimulationInputs } from './resolve.js';
 import { Scorecard, type SensitivityResults, type SimulationResults } from './scorecard.js';
 import { SENSITIVITY_RUNS, sensitivityVariants } from './sensitivity.js';
-import { orderDebtsForExtra, type Step, type Strategy } from './strategies.js';
+import { orderDebtsForExtra, type ShortfallSource, type Step, type Strategy } from './strategies.js';
 import { deferralLimitCents, federalTax, payrollTax, taxYear } from './tax.js';
 import type { TaxTable } from './taxTables.js';
 import { NORMAL_RETIREMENT_AGE, vestedBps } from './vesting.js';
@@ -75,9 +75,11 @@ export interface MonthRecord {
    * `traditionalCents`). Forfeited on leaving the job (vesting.ts).
    */
   unvestedMatchCents: number;
+  /** Take-home pay: gross less tax and deferrals, including deferrals the match step added. */
   netPayCents: number;
   spendingCents: number;
   minimumsCents: number;
+  /** What reached the strategy's steps, before the match step took the cost of its deferrals. */
   leftoverCents: number;
   bonusGrossCents: number;
   bonusNetCents: number;
@@ -125,7 +127,7 @@ export interface PathResult {
   strategyId: string;
   /** Per-debt detail (`debts`) is left out of Monte Carlo runs. */
   months: MonthRecord[];
-  /** Each debt owed at the start: the month index it was first paid off, or null. */
+  /** Each debt owed at the start, except cards paid in full every month: the month index it was first paid off, or null. */
   payoffs: Record<string, number | null>;
   /** Every debt the path saw, including loans taken out along the way, with its name. */
   debtNames: Array<{ id: string; name: string }>;
@@ -145,6 +147,8 @@ const SHORTFALL_LOAN_ID = 'shortfall-loan';
 /** Where a split bonus's debt share goes when the strategy has no debt step of its own. */
 const AVALANCHE: Step = { kind: 'debts', order: 'avalanche', minAprBps: null, includeMortgage: false };
 const INVEST: Step = { kind: 'invest' };
+/** The shortfall sources that are the household's to spend: no borrowing, no 401(k). */
+const OWN_MONEY: ShortfallSource[] = ['cash_above_floor', 'cash'];
 /** Shortfall loans are repaid like a card: 1% of the balance plus interest, at least $25. */
 const SHORTFALL_LOAN_MINIMUM = { rule: 'percent_plus_interest' as const, fixedCents: 0, percentBps: 100, floorCents: 2_500 };
 /** Assumed (spec tag A): a car bought with a planned loan loses 15% of its value a year. */
@@ -239,7 +243,11 @@ export async function replayPathAsync(
 
 interface EarnerState {
   input: EarnerInput;
+  /** Yearly salary and target bonus as of this year: both get the raise each January. */
   salaryCents: number;
+  bonusTargetCents: number;
+  /** Monthly benefit as of this year: entered in today's dollars, raised with inflation each January. */
+  socialSecurityMonthlyCents: number;
   /** First month index without a paycheck because of retirement. */
   retiresAt: number;
   /** First month of Social Security: retirement, but not before 62. */
@@ -267,7 +275,7 @@ interface Pay {
   taxCents: number;
   /**
    * The federal, state and local income tax in `taxCents` (payroll tax is the rest), for the April
-   * true-up. The match step lowers it by the tax its deferrals save, as a paycheck's withholding would.
+   * true-up. The match step lowers both by the tax its deferrals save, as a paycheck's withholding would.
    */
   incomeTaxCents: number;
   contributionsCents: number;
@@ -282,6 +290,8 @@ interface Pay {
    * bonuses, severance, benefits, taxable Social Security. The match step lowers it as it defers more.
    */
   agiByEarnerCents: number[];
+  /** The bonuses and severance in `agiByEarnerCents`: paid once, so never annualized. */
+  oneOffByEarnerCents: number[];
   /** Each earner's taxable Social Security this month: part of AGI, but left out of state and local tax. */
   socialSecurityByEarnerCents: number[];
   bonusGrossCents: number;
@@ -292,7 +302,7 @@ interface Pay {
 /** One strategy's household, played month by month (the monthly loop in spec section 3). */
 class Household {
   private readonly debts: DebtState[];
-  /** Debts with a balance at the start: the ones payoffs count. */
+  /** Debts with a balance at the start: the ones payoffs count. A card paid in full every month isn't a debt being paid off. */
   private readonly startingDebts: DebtState[];
   private readonly earners: EarnerState[];
   /** The household's estimated score; null when no score was entered. */
@@ -337,7 +347,7 @@ class Household {
     private readonly detail = true,
   ) {
     this.debts = inputs.debts.map((d) => createDebt(d, tl.monthIndexOf));
-    this.startingDebts = this.debts.filter((d) => balanceOf(d) > 0);
+    this.startingDebts = this.debts.filter((d) => balanceOf(d) > 0 && !d.paidInFull);
     // One household score, starting from the lowest one entered.
     const scores = inputs.credit.scores.map((s) => s.score);
     this.credit = scores.length
@@ -351,6 +361,8 @@ class Household {
     this.earners = inputs.earners.map((e) => ({
       input: e,
       salaryCents: e.grossSalaryCents ?? 0,
+      bonusTargetCents: e.bonusTargetCents ?? 0,
+      socialSecurityMonthlyCents: e.socialSecurityMonthlyCents ?? 0,
       retiresAt: Math.max(0, ((e.retirementAge ?? 0) - (e.age ?? 0)) * 12),
       socialSecurityAt: Math.max(0, (Math.max(e.retirementAge ?? 0, 62) - (e.age ?? 0)) * 12),
       wasOut: false,
@@ -470,9 +482,10 @@ class Household {
       minimums += x;
     }
 
-    // LEFTOVER, then the bonus by the bonus rule
+    // LEFTOVER: cards paid in full every month first, then the strategy's steps, then the bonus by the bonus rule
     const leftover = available;
-    let rest = this.beforeLoan(m) ? this.payCardsDown(leftover, m, paid) : leftover;
+    let rest = this.payStatements(leftover, m, paid);
+    if (this.beforeLoan(m)) rest = this.payCardsDown(rest, m, paid);
     for (const step of this.strategy.steps) {
       if (rest <= 0) break;
       rest = this.allocate(step, rest, m, year, paid);
@@ -565,10 +578,11 @@ class Household {
   private recordDeductions(year: number, interest: Map<string, number>, paid: Map<string, number>) {
     const joint = this.inputs.taxes.filingStatus === 'married_joint';
     const agi = this.pay.agiByEarnerCents;
+    const oneOff = this.pay.oneOffByEarnerCents;
     const ss = this.pay.socialSecurityByEarnerCents;
     const returns: DeductionReturn[] = joint
-      ? [{ agiCents: sum(agi), socialSecurityCents: sum(ss), studentInterestCents: 0, mortgageInterestCents: 0 }]
-      : agi.map((agiCents, i) => ({ agiCents, socialSecurityCents: ss[i]!, studentInterestCents: 0, mortgageInterestCents: 0 }));
+      ? [{ agiCents: sum(agi), oneOffCents: sum(oneOff), socialSecurityCents: sum(ss), studentInterestCents: 0, mortgageInterestCents: 0 }]
+      : agi.map((agiCents, i) => ({ agiCents, oneOffCents: oneOff[i]!, socialSecurityCents: ss[i]!, studentInterestCents: 0, mortgageInterestCents: 0 }));
     for (const d of this.debts) {
       if (!d.deduction) continue;
       d.unpaidInterestCents += interest.get(d.id) ?? 0;
@@ -694,6 +708,24 @@ class Household {
     });
   }
 
+  /**
+   * Clears the cards paid in full every month, highest APR first: from `cents`, then from cash and
+   * taxable investments, whatever the strategy. Nothing is borrowed or taken from a 401(k) for it:
+   * what's left is carried at the card's APR, and tried again next month. Returns what's left of `cents`.
+   */
+  private payStatements(cents: number, m: number, paid: Map<string, number>): number {
+    let rest = cents;
+    const cards = this.debts.filter((d) => d.paidInFull && balanceOf(d) > 0);
+    for (const d of cards.sort((a, b) => currentAprBps(b, m) - currentAprBps(a, m))) {
+      const owed = balanceOf(d);
+      if (owed > rest) rest += this.coverShortfall(owed - rest, m, OWN_MONEY);
+      const x = payDebt(d, rest, 'extra', m);
+      paid.set(d.id, (paid.get(d.id) ?? 0) + x);
+      rest -= x;
+    }
+    return rest;
+  }
+
   /** Pays cards down, highest APR first, until utilization is just under 10%. Returns what's left. */
   private payCardsDown(cents: number, m: number, paid: Map<string, number>): number {
     // Every card's limit counts, as in `utilization`, including cards with nothing on them.
@@ -734,12 +766,13 @@ class Household {
     return loan ? balanceOf(loan) : 0;
   }
 
-  /** Covers up to `need` from the strategy's shortfall sources, in order. Returns what it found. */
-  private coverShortfall(need: number, m: number): number {
+  /** Covers up to `need` from the strategy's shortfall sources (only those in `allowed`, if given), in order. Returns what it found. */
+  private coverShortfall(need: number, m: number, allowed?: ShortfallSource[]): number {
     const floor = this.inputs.assets.minimumCheckingCents;
     let rest = need;
     for (const source of this.strategy.shortfallOrder) {
       if (rest <= 0) break;
+      if (allowed && !allowed.includes(source)) continue;
       let x = 0;
       switch (source) {
         case 'cash_above_floor':
@@ -864,13 +897,17 @@ class Household {
 
   /**
    * YEARLY, in January (and the first month): this year's tax table and fresh year-to-date
-   * counters. After the first year, raises and spending inflation too.
+   * counters. After the first year, raises, Social Security increases and spending inflation too.
    */
   private newYear(year: number, m: number) {
     this.table = taxYear(year, this.inputs.simulation.inflationBps);
     for (const e of this.earners) Object.assign(e, { ytdWagesCents: 0, ytdDeferralCents: 0, ytd457Cents: 0 });
     if (m === 0) return;
-    for (const e of this.earners) e.salaryCents = grow(e.salaryCents, e.input.annualRaiseBps);
+    for (const e of this.earners) {
+      e.salaryCents = grow(e.salaryCents, e.input.annualRaiseBps);
+      e.bonusTargetCents = grow(e.bonusTargetCents, e.input.annualRaiseBps);
+      e.socialSecurityMonthlyCents = grow(e.socialSecurityMonthlyCents, this.inputs.simulation.inflationBps);
+    }
     const inflation = this.inputs.spending.expenseInflationBps;
     this.essential = grow(this.essential, inflation);
     this.discretionary = grow(this.discretionary, inflation);
@@ -933,10 +970,10 @@ class Household {
       this.vest(e, i, m, !retired && !out, retired);
       const wages = retired || out ? 0 : Math.round(e.salaryCents / 12);
       wagesCents.push(wages);
-      if (retired && m >= e.socialSecurityAt && e.input.socialSecurityMonthlyCents) {
+      if (retired && m >= e.socialSecurityAt && e.socialSecurityMonthlyCents) {
         // Up to 85% of benefits are federally taxable; states mostly don't tax them.
-        gross += e.input.socialSecurityMonthlyCents;
-        socialSecurity[i] = share(e.input.socialSecurityMonthlyCents, 8500);
+        gross += e.socialSecurityMonthlyCents;
+        socialSecurity[i] = share(e.socialSecurityMonthlyCents, 8500);
         ordinary[i]! += socialSecurity[i]!;
       }
       if (out) {
@@ -972,10 +1009,10 @@ class Household {
       payroll += payrollTax(wages, e.ytdWagesCents, t);
       e.ytdWagesCents += wages;
 
-      const { bonusTargetCents, bonusMonths, matchOnBonus } = e.input;
-      if (!bonusTargetCents || !bonusMonths.includes(calendarMonth)) return;
+      const { bonusMonths, matchOnBonus } = e.input;
+      if (!e.bonusTargetCents || !bonusMonths.includes(calendarMonth)) return;
       const multiplier = this.draws.bonusMultiplierBps[i]![year - this.tl.startYear] ?? 10_000;
-      const bonus = Math.round((bonusTargetCents * multiplier) / 10_000 / bonusMonths.length);
+      const bonus = Math.round((e.bonusTargetCents * multiplier) / 10_000 / bonusMonths.length);
       const b = this.defer(e, bonus, year, matchOnBonus);
       const taxed = bonus - b.traditionalCents;
       const incomeTax = share(taxed, t.supplementalRateBps) + local(taxed);
@@ -1012,6 +1049,7 @@ class Household {
       wagesCents,
       marginalBps: federalMarginalBps + tx.stateTaxBps + tx.localTaxBps,
       agiByEarnerCents: ordinary.map((o, i) => o + supplementalIncome[i]!),
+      oneOffByEarnerCents: supplementalIncome,
       socialSecurityByEarnerCents: socialSecurity,
     };
   }
@@ -1111,6 +1149,8 @@ class Household {
       if (e.vestedBps < 10_000) e.matchAtRiskCents += matched;
       // The rest of the deferral is tax not withheld; the true-up mustn't hand it back again.
       this.pay.incomeTaxCents -= deferral - cost;
+      this.pay.taxCents -= deferral - cost;
+      this.pay.netCents -= cost;
       rest -= cost;
     });
     return rest;

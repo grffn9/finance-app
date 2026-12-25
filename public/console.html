@@ -162,16 +162,29 @@ function renderDebts({ totalOwedCents, debts }) {
   root.append(el('div', { className: 'card scroll' }, table));
 }
 
+/** Asks for a number: undefined = cancelled or refused, null = left blank. */
+function askNumber(field, message, saved) {
+  const text = prompt(`${message} (blank = keep provider value)`, saved ?? '')?.trim();
+  if (text === undefined) return undefined;
+  if (text === '') return null;
+  const n = Number(text);
+  // Anything that is not finite would be sent as null, which clears the saved value.
+  if (Number.isFinite(n)) return n;
+  alert(`${field} must be a number, without signs such as % or commas. Nothing was saved.`);
+  return undefined;
+}
+
 async function editTerms(d) {
-  const apr = prompt(`APR % for ${d.name} (blank = keep provider value)`, d.aprSource === 'manual' ? (d.aprBps / 100).toString() : '');
-  if (apr === null) return;
-  const min = prompt('Minimum payment $ (blank = keep provider value)', d.minimumPaymentSource === 'manual' ? (d.minimumPaymentCents / 100).toString() : '');
-  if (min === null) return;
-  const day = prompt('Payment due day of month 1–31 (blank = keep provider value)', '');
-  if (day === null) return;
-  const num = (v, scale) => v.trim() === '' ? null : Math.round(Number(v) * scale);
+  const apr = askNumber('APR', `APR % for ${d.name}`, d.aprSource === 'manual' ? d.aprBps / 100 : null);
+  if (apr === undefined) return;
+  const min = askNumber('Minimum payment', 'Minimum payment $', d.minimumPaymentSource === 'manual' ? d.minimumPaymentCents / 100 : null);
+  if (min === undefined) return;
+  // The saved rule, not the day of the next due date: a rule of 31 shows as Nov 30.
+  const day = askNumber('Due day', 'Payment due day of month 1–31', d.manualPaymentDueDay);
+  if (day === undefined) return;
+  const hundredths = (n) => n === null ? null : Math.round(n * 100);
   await api('PUT', `/api/accounts/${d.accountId}/debt-terms`, {
-    userId: userId(), aprBps: num(apr, 100), minimumPaymentCents: num(min, 100), paymentDueDay: day.trim() ? Number(day) : null,
+    userId: userId(), aprBps: hundredths(apr), minimumPaymentCents: hundredths(min), paymentDueDay: day,
   });
   refresh();
 }

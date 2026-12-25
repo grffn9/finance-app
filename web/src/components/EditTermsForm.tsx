@@ -1,6 +1,6 @@
 import { type FormEvent, useId, useState } from 'react';
 import { formatApr, formatCents } from '../format';
-import { type Debt, type DebtTermsInput, MAX_STORED_CENTS } from '../types';
+import { type Debt, type DebtEditInput, type DebtTermsInput, MAX_STORED_CENTS } from '../types';
 
 /** Error for an amount above what the server can store. */
 export const TOO_LARGE = `Must be at most ${formatCents(MAX_STORED_CENTS)}.`;
@@ -114,11 +114,15 @@ export function EditTermsForm({
   onCancel,
 }: {
   debt: Debt;
-  onSave: (terms: DebtTermsInput) => Promise<boolean>;
+  onSave: (terms: DebtEditInput) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const [values, setValues] = useState(() => initialValues(debt));
   const [errors, setErrors] = useState<Errors>({});
+  const wasPaidBy = debt.responsibility?.paidBy ?? null;
+  const [othersPay, setOthersPay] = useState(wasPaidBy !== null);
+  const [payer, setPayer] = useState(wasPaidBy ?? '');
+  const [payerError, setPayerError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const id = useId();
 
@@ -126,9 +130,12 @@ export function EditTermsForm({
     e.preventDefault();
     const parsed = parseTerms(values);
     setErrors(parsed.errors);
-    if (Object.keys(parsed.errors).length) return;
+    const paidBy = othersPay ? payer.trim() : null;
+    const badPayer = paidBy === '' ? 'Enter who pays it.' : paidBy !== null && paidBy.length > 80 ? 'Keep it to 80 characters or fewer.' : undefined;
+    setPayerError(badPayer);
+    if (Object.keys(parsed.errors).length || badPayer) return;
     setSaving(true);
-    const ok = await onSave(parsed.terms);
+    const ok = await onSave(paidBy === wasPaidBy ? parsed.terms : { ...parsed.terms, paidBy });
     if (!ok) setSaving(false);
   }
 
@@ -156,6 +163,22 @@ export function EditTermsForm({
         {input('dueDay', 'Due day of month', bank(debt.dueDateSource, debt.nextPaymentDueDate ?? ''), 'numeric')}
         {input('paymentMatch', PAYMENT_MATCH_LABEL, 'Not set', 'text', PAYMENT_MATCH_HINT)}
       </div>
+      <label className="check">
+        <input type="checkbox" checked={othersPay} onChange={(e) => setOthersPay(e.target.checked)} />
+        <span>Someone else pays this</span>
+      </label>
+      {othersPay && (
+        <div className="terms-grid">
+          <FormInput
+            id={`${id}-payer`}
+            label="Name of who pays"
+            value={payer}
+            error={payerError}
+            hint="You only cosigned it: it stays listed, but out of your totals and payoff plan."
+            onChange={setPayer}
+          />
+        </div>
+      )}
       <div className="row">
         <button type="submit" className="primary" disabled={saving}>
           {saving ? 'Saving…' : 'Save'}

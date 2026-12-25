@@ -107,6 +107,20 @@ describe('Can I buy this?', () => {
     expect(canIBuy(3_000, 5_000, 2_000)).toEqual({ verdict: 'over-buffer', canAfford: false, remainingTargetAfterCents: 2_000, cashBufferAfterCents: -1_000 });
   });
 
+  it('checks against the week holding asOf, and the server’s today without it', async () => {
+    const target = await newTarget(alex, 'Groceries', 'weekly', 10_000);
+    await cashAccount(alex.id, 20_000);
+    await buy(alex, { description: 'Shop', amountCents: 7_000, categoryTargetId: target.id, date: '2026-12-19' });
+    vi.setSystemTime(new Date(2026, 11, 20, 2, 0, 0)); // Sunday on the server, still Saturday on the phone
+    const url = `/api/spending/can-i-buy?categoryId=${target.id}&amountCents=5000&scope=personal`;
+    expect((await call(alex, 'GET', `${url}&asOf=2026-12-19`)).json()).toMatchObject({
+      verdict: 'over-target', remainingTargetCents: 3_000, periodStart: '2026-12-13', periodEnd: '2026-12-19',
+    });
+    expect((await call(alex, 'GET', url)).json()).toMatchObject({
+      verdict: 'yes', remainingTargetCents: 10_000, periodStart: '2026-12-20', periodEnd: '2026-12-26',
+    });
+  });
+
   it('ignores another member’s private accounts and targets, and includes shared cash in either scope', async () => {
     const own = await newTarget(alex, 'Groceries', 'monthly', 10_000);
     const privateTarget = await newTarget(blair, 'Private', 'monthly', 10_000);
@@ -223,7 +237,7 @@ describe('Category targets CRUD & period summaries', () => {
     const dining = await newTarget(alex, 'Dining Out', 'monthly', 20_000);
     await newTarget(alex, 'Groceries', 'weekly', 10_000); // monthly equivalent = Math.round(10000 * 52 / 12) = 43333
 
-    const expectedTakeHome = estimateMonthlyAfterTaxCents(600_000, 0, new Date('2026-12-17T12:00:00Z')).monthlyNetCents;
+    const expectedTakeHome = estimateMonthlyAfterTaxCents(600_000, 0, '2026-12-17').monthlyNetCents;
     expect((await summary(alex)).capacity).toMatchObject({
       userId: alex.id,
       monthlyGrossIncomeCents: 600_000,
@@ -524,6 +538,7 @@ describe('Dates must be real calendar days', () => {
     for (const date of ['2027-02-30', '2026-02-29', '2026-13-01', '2026-12-00', '2026-04-31']) {
       expect((await buy(alex, { description: 'Ghost', amountCents: 1_000, categoryTargetId: target.id, date })).statusCode, date).toBe(400);
       expect(await status(alex, 'GET', `/api/spending/summary?scope=personal&asOf=${date}`), date).toBe(400);
+      expect(await status(alex, 'GET', `/api/spending/can-i-buy?categoryId=${target.id}&amountCents=100&asOf=${date}`), date).toBe(400);
     }
     expect(await db.transaction.count({ where: { description: 'Ghost' } })).toBe(0);
     // A leap day is real.

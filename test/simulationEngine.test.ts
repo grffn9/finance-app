@@ -33,6 +33,31 @@ describe('deterministic mode: debts', () => {
     );
     expect(small.months.slice(0, 4).map((m) => m.debts.card!.paidCents)).toEqual([2_500, 2_500, 1_000, 0]);
   });
+
+  it('scales the balances reported per APR down to the card balance when they add up to more', () => {
+    const over = card({
+      aprs: [
+        { type: 'purchase_apr', bps: 2400, balanceSubjectCents: 600_000 },
+        { type: 'balance_transfer_apr', bps: 1200, balanceSubjectCents: 400_000 },
+      ],
+    });
+    const m = runPath(makeInputs({ debts: [over] }), 'minimums-only').months[0]!;
+    // $10,000 reported on a $5,000 card, so half of each: $3,000 at 2% a month and $2,000 at 1%.
+    expect(m.debts.card!.interestCents).toBe(6_000 + 2_000);
+    // The minimum, 1% of $5,080 plus the $80 interest, comes off the lower-APR balance.
+    expect(m.debts.card!.buckets).toEqual([
+      { aprBps: 2400, balanceCents: 306_000 },
+      { aprBps: 1200, balanceCents: 202_000 - 13_080 },
+    ]);
+  });
+
+  it('starts an overdue debt on its penalty APR', () => {
+    const interest = (isOverdue: boolean) =>
+      runPath(makeInputs({ debts: [loan({ isOverdue, penaltyAprBps: 2400 })] }), 'minimums-only').months[0]!.debts.loan!.interestCents;
+    // A month on $10,000: 2% at the penalty APR, 0.5% at the regular 6%.
+    expect(interest(true)).toBe(20_000);
+    expect(interest(false)).toBe(5_000);
+  });
 });
 
 describe('deterministic mode: where leftover money goes', () => {
@@ -83,6 +108,38 @@ describe('deterministic mode: where leftover money goes', () => {
     expect(first.debts.loan!.paidCents).toBe(5_000);
     expect(second.cashCents).toBe(250_000);
     expect(second.debts.loan!.paidCents).toBe(5_000 + second.leftoverCents - (250_000 - first.cashCents));
+  });
+
+  it('splits gross pay and bonuses into tax, deferrals and take-home in every month of every strategy', () => {
+    const match = { contributionBps: 100, matchBps: 10_000, matchCapBps: 600, bonusTargetCents: 1_000_000, bonusMonths: [3] };
+    const inputs = makeInputs({
+      earners: [
+        earner({ ...match, grossSalaryCents: 9_000_000 }),
+        // Part Roth, which saves no tax now.
+        earner({ ...match, userId: 'u_sam', name: 'Sam', grossSalaryCents: 7_000_000, traditionalShareBps: 5_000 }),
+      ],
+      debts: [loan()],
+      taxes: { stateTaxBps: 500, localTaxBps: 100 },
+    });
+    for (const { id } of inputs.strategies) {
+      for (const m of runPath(inputs, id).months) {
+        expect(m.taxCents + m.contributionsCents + m.netPayCents + m.bonusNetCents, `${id} ${m.month}`).toBe(m.grossPayCents + m.bonusGrossCents);
+      }
+    }
+  });
+
+  it('takes the deferrals the match step adds out of that month’s tax and take-home pay, not its leftover', () => {
+    const inputs = makeInputs({ earners: [earner({ matchBps: 10_000, matchCapBps: 600 })] });
+    const before = runPath(inputs, 'minimums-only').months[0]!;
+    const matched = runPath(inputs, 'match-first').months[0]!;
+    // $600 deferred from $10,000, in the 22% bracket: $132 less tax and $468 less take-home pay.
+    expect(matched.contributionsCents).toBe(60_000);
+    expect(matched.taxCents).toBe(before.taxCents - 13_200);
+    expect(matched.netPayCents).toBe(before.netPayCents - 46_800);
+    // Leftover is what reached the strategy, before the match step took its share.
+    expect(matched.leftoverCents).toBe(before.leftoverCents);
+    expect(matched.taxableCents).toBe(matched.leftoverCents - 46_800);
+    expect(matched.traditionalCents).toBe(120_000);
   });
 
   it('raises deferrals to get the full match, costing take-home pay less the tax saved (match first)', () => {
@@ -264,6 +321,31 @@ describe('deterministic mode: bonuses', () => {
     expect(months[2]!.bonusNetCents).toBe(1_200_000 - tax);
   });
 
+  it('takes retirement deferrals out of a bonus, matching them only when the plan matches bonuses', () => {
+    // 10% deferred, all Traditional; the employer adds 50% of deferrals up to 6% of pay.
+    const deferring = (matchOnBonus: boolean) =>
+      makeInputs({
+        earners: [earner({ bonusTargetCents: 1_200_000, bonusMonths: [3], contributionBps: 1000, matchBps: 5000, matchCapBps: 600, matchOnBonus })],
+        taxes: { stateTaxBps: 500 },
+      });
+    const [, feb, mar] = runPath(deferring(true), 'minimums-only').months as [MonthRecord, MonthRecord, MonthRecord];
+    // Deferred: $1,000 of salary and $1,200 of the bonus. Match: 50% of $600, and 50% of $720.
+    expect(mar).toMatchObject({ contributionsCents: 220_000, matchCents: 66_000 });
+    expect(mar.traditionalCents - feb.traditionalCents).toBe(286_000);
+    // $12,000 − $1,200 deferred − 22% federal and 5% state on the other $10,800 − 7.65% payroll tax on all of it.
+    expect(mar.bonusNetCents).toBe(1_200_000 - 120_000 - 237_600 - 54_000 - 91_800);
+
+    const unmatched = runPath(deferring(false), 'minimums-only').months[2]!;
+    expect(unmatched).toMatchObject({ contributionsCents: 220_000, matchCents: 30_000, bonusNetCents: mar.bonusNetCents });
+  });
+
+  it('raises the target bonus with pay each January', () => {
+    const inputs = makeInputs({ earners: [earner({ annualRaiseBps: 300, bonusTargetCents: 1_200_000, bonusMonths: [3] })] });
+    const months = runPath(inputs, 'minimums-only').months;
+    // $12,000, then 3% more each year: $12,360 and $12,730.80, still 10% of salary.
+    expect([2, 14, 26].map((m) => months[m]!.bonusGrossCents)).toEqual([1_200_000, 1_236_000, 1_273_080]);
+  });
+
   it('sends the net bonus through the strategy like leftover money, or splits it', () => {
     const same = runPath(withBonus(), 'avalanche').months[2]!;
     expect(same.debts.loan!.paidCents).toBe(50_000 + same.leftoverCents + same.bonusNetCents);
@@ -302,6 +384,16 @@ describe('deterministic mode: assets and net worth', () => {
     expect(m.netWorthCents).toBe(Object.values(expected).reduce((s, x) => s + x, 0) - 1_000_000);
   });
 
+  it('grows an invested HSA with the market instead of the savings APY', () => {
+    const inputs = makeInputs({
+      earners: [earner({ grossSalaryCents: 0 })],
+      assets: { savingsApyBps: 400, hsaCents: 100_000, hsaInvested: true },
+      simulation: { returnMeanBps: 1200 },
+    });
+    // 12% a year is 1.12^(1/12) − 1 = 0.9489% a month. The 4% APY would make it $1,003.33.
+    expect(runPath(inputs, 'minimums-only').months[0]!.hsaCents).toBe(100_949);
+  });
+
   it('records required obligations, card utilization, the cash buffer in months, and open debts', () => {
     const inputs = makeInputs({ debts: [card(), loan()], spending: { essentialMonthlyCents: 100_000 }, assets: { cashCents: 300_000 } });
     const m = runPath(inputs, 'minimums-only').months[0]!;
@@ -330,6 +422,14 @@ describe('job loss and retirement', () => {
     expect(months.map((m) => m.spendingCents)).toEqual([100_000, 50_000, 50_000, 50_000, 100_000]);
   });
 
+  it('takes supplemental income tax and payroll tax out of severance', () => {
+    const inputs = makeInputs({ earners: [earner({ severanceWeeks: 26 })], taxes: { stateTaxBps: 500 } });
+    const m = runPath(inputs, 'minimums-only', outIn(inputs, [1])).months[1]!;
+    // Half of $120,000, less 22% federal, 5% state and 7.65% payroll tax.
+    const tax = 1_320_000 + 300_000 + 459_000;
+    expect(m).toMatchObject({ grossPayCents: 6_000_000, taxCents: tax, netPayCents: 6_000_000 - tax });
+  });
+
   it('ends a contract on schedule in deterministic mode, unless an extension is more likely than not', () => {
     const contract = (extensionChanceBps: number) =>
       makeInputs({ earners: [earner({ jobEnd: { month: '2027-02', extensionChanceBps }, jobLossMonths: 2 })] });
@@ -350,6 +450,16 @@ describe('job loss and retirement', () => {
     expect(months.slice(1, 8).map((m) => m.debts.loan!.buckets[0]!.aprBps)).toEqual([2999, 2999, 2999, 2999, 2999, 600, 600]);
   });
 
+  it('starts the count of on-time payments over after another missed payment', () => {
+    // $400 a month before tax covers the $304.22 payment, and avalanche puts the rest on the loan,
+    // so nothing is saved up for the two months out of work.
+    const inputs = makeInputs({ earners: [earner({ grossSalaryCents: 480_000 })], debts: [loan({ penaltyAprBps: 2999 })] });
+    const months = runPath(inputs, 'avalanche', outIn(inputs, [0, 4])).months.slice(0, 12);
+    expect(months.flatMap((m, i) => (m.events.missedPayments.length ? [i] : []))).toEqual([0, 4]);
+    // Three on-time payments, the second miss, then six in a row (months 5 to 10) end the penalty.
+    expect(months.map((m) => m.debts.loan!.buckets[0]!.aprBps)).toEqual([...Array<number>(10).fill(2999), 600, 600]);
+  });
+
   it('replaces salary with Social Security after retirement, from age 62 at the earliest', () => {
     const inputs = makeInputs({
       earners: [
@@ -360,6 +470,35 @@ describe('job loss and retirement', () => {
     const months = runPath(inputs, 'minimums-only').months;
     expect(months.length).toBe(36);
     expect([months[11]!.grossPayCents, months[12]!.grossPayCents]).toEqual([2_000_000, 1_000_000 + 200_000]);
+  });
+
+  it('pays nothing between retiring before 62 and Social Security starting at 62', () => {
+    const inputs = makeInputs({
+      earners: [
+        earner({ userId: 'u_older', age: 60, retirementAge: 61, socialSecurityMonthlyCents: 200_000 }),
+        // Unpaid, but working three years, so the horizon reaches the older earner's 62nd birthday.
+        earner({ userId: 'u_younger', grossSalaryCents: 0, age: 40, retirementAge: 43 }),
+      ],
+    });
+    const pay = runPath(inputs, 'minimums-only').months.map((m) => m.grossPayCents);
+    // Retires after 12 months, and turns 62 after 24.
+    expect([pay[11], pay[12], pay[23], pay[24]]).toEqual([1_000_000, 0, 0, 200_000]);
+  });
+
+  it('raises Social Security with inflation each January, from the amount entered in today’s dollars', () => {
+    const inputs = makeInputs({
+      earners: [
+        // Claims in January 2028, a year in: the first check already has that January's increase.
+        earner({ userId: 'u_older', age: 61, retirementAge: 62, grossSalaryCents: 0, socialSecurityMonthlyCents: 200_000 }),
+        earner({ userId: 'u_younger', age: 40, retirementAge: 43, grossSalaryCents: 0 }),
+      ],
+      // Expense inflation is a separate setting, and doesn't move the benefit.
+      spending: { expenseInflationBps: 900 },
+      simulation: { inflationBps: 250 },
+    });
+    const pay = runPath(inputs, 'minimums-only').months.map((m) => m.grossPayCents);
+    // $2,000 × 1.025 = $2,050, then × 1.025 = $2,101.25.
+    expect([pay[11], pay[12], pay[23], pay[24], pay[35]]).toEqual([0, 205_000, 205_000, 210_125, 210_125]);
   });
 });
 
@@ -403,6 +542,39 @@ describe('deterministic mode: shortfalls and missed payments', () => {
     expect(m1.retirementLoanCents).toBeGreaterThan(100_000);
   });
 
+  it('returns each 401(k) loan payment, interest included, to the account', () => {
+    // Out of work for the first month, when a $1,000 expense takes a loan; paid from salary after that.
+    const inputs = makeInputs({
+      earners: [earner({ planOffersLoans: true, jobEnd: { month: '2026-12', extensionChanceBps: 0 }, jobLossMonths: 1 })],
+      assets: { traditionalCents: 1_000_000 },
+      spending: { plannedExpenses: [{ label: 'Repair', month: '2027-01', amountCents: 100_000 }] },
+    });
+    const [m0, m1] = runPath(inputs, 'minimums-only').months as [MonthRecord, MonthRecord];
+    expect(m0).toMatchObject({ retirementLoanCents: 100_000, traditionalCents: 1_000_000 });
+    // $1,000 at 8.5% over 60 months is $20.52 a month, $7.08 of it interest at first. The account
+    // gets all $20.52 back and is owed $13.44 less, so it's ahead by the interest.
+    expect(m1).toMatchObject({ retirementLoanCents: 100_000 + 708 - 2_052, traditionalCents: 1_000_708 });
+  });
+
+  it('returns a partial 401(k) loan payment to the account too', () => {
+    const inputs = makeInputs({
+      earners: [earner({ grossSalaryCents: 0, planOffersLoans: true })],
+      assets: { traditionalCents: 20_000 },
+      spending: {
+        plannedExpenses: [
+          { label: 'Repair', month: '2027-01', amountCents: 10_000 },
+          { label: 'Repair', month: '2027-02', amountCents: 7_900 },
+        ],
+      },
+    });
+    const [m0, m1] = runPath(inputs, 'minimums-only').months as [MonthRecord, MonthRecord];
+    expect(m0).toMatchObject({ retirementLoanCents: 10_000, traditionalCents: 20_000 });
+    // The $100 not lent is withdrawn and nets $80 after 10% tax and the 10% penalty. $79 is spent, and
+    // the last $1 goes toward the $2.06 loan payment: owed $100 + $0.71 interest − $1, plus the $1 returned.
+    expect(m1.events.missedPayments).toEqual(['401k-loan']);
+    expect(m1).toMatchObject({ retirementLoanCents: 9_971, traditionalCents: 10_071 });
+  });
+
   it('withdraws from the 401(k) last, grossed up for income tax and the 10% penalty before 59½', () => {
     const young = runPath(broke({ assets: { traditionalCents: 1_000_000 } }), 'minimums-only').months[0]!;
     // No other income: 10% bracket + 10% penalty, so $1,000 takes $1,250.
@@ -426,6 +598,32 @@ describe('deterministic mode: shortfalls and missed payments', () => {
     expect(m0.events.missedPayments).toEqual(['loan']);
     expect(m0.debts.loan).toMatchObject({ paidCents: 0, balanceCents: 1_000_000 + 5_000 + 3_000 });
     expect(m1.debts.loan!.buckets[0]!.aprBps).toBe(2999);
+  });
+
+  it('charges a $30 late fee on a card with none entered, and none on a loan', () => {
+    // No credit limit, so the card can't be borrowed on to make the payments.
+    const inputs = broke({ spending: { essentialMonthlyCents: 0 }, debts: [card({ creditLimitCents: null }), loan()] });
+    const m0 = runPath(inputs, 'minimums-only').months[0]!;
+    expect(m0.events.missedPayments).toEqual(['card', 'loan']);
+    // Each balance plus a month's interest (2% and 0.5%), and the card's fee.
+    expect(m0.debts.card!.balanceCents).toBe(500_000 + 10_000 + 3_000);
+    expect(m0.debts.loan!.balanceCents).toBe(1_000_000 + 5_000);
+  });
+
+  it('pays the mortgage before other minimums when there is not enough for both', () => {
+    const mortgage = loan({
+      accountId: 'mortgage',
+      subtype: 'mortgage',
+      balanceCents: 10_000_000,
+      minimumPaymentCents: 80_000,
+      mortgage: { homeValueCents: 20_000_000, hasPmi: false, pmiMonthlyCents: 0, pmiDropLtvBps: null, escrowMonthlyCents: 0, escrowBalanceCents: null },
+    });
+    // $900 in cash: enough for the $800 mortgage payment or the $304.22 loan payment, not both.
+    const inputs = broke({ spending: { essentialMonthlyCents: 0 }, assets: { cashCents: 90_000 }, debts: [loan(), mortgage] });
+    const m0 = runPath(inputs, 'minimums-only').months[0]!;
+    expect(m0.events.missedPayments).toEqual(['loan']);
+    expect(m0.debts.mortgage!.paidCents).toBe(80_000);
+    expect(m0.debts.loan!.paidCents).toBe(10_000);
   });
 
   it('pays what it can toward a minimum it cannot cover in full, leaving nothing for the strategy', () => {
@@ -471,6 +669,32 @@ describe('deterministic mode: promo rates', () => {
     expect(split.months[0]!.debts.card!.interestCents).toBe(2_000);
     expect(split.months[0]!.debts.card!.buckets.map((b) => b.aprBps)).toEqual([0, 2400]);
     expect(split.months[3]!.debts.card!.buckets.map((b) => b.aprBps)).toEqual([2400, 2400]);
+  });
+
+  describe('with a balance still reported at the promo rate', () => {
+    // Simulated months start in January 2027, the month after `asOf`.
+    const transferCard = (promoEndDate: string) =>
+      promoCard({
+        promoEndDate,
+        aprs: [
+          { type: 'balance_transfer_apr', bps: 0, balanceSubjectCents: 300_000 },
+          { type: 'cash_apr', bps: 2900, balanceSubjectCents: 100_000 },
+          { type: 'purchase_apr', bps: 2400, balanceSubjectCents: 100_000 },
+        ],
+      });
+    const ratesByMonth = (promoEndDate: string) =>
+      runPath(makeInputs({ debts: [transferCard(promoEndDate)] }), 'minimums-only').months.map((m) => m.debts.card!.buckets.map((b) => b.aprBps));
+
+    it.each(['2026-12-31', '2026-06-30'])('charges it the regular APR from the first month when the promo ended on %s', (promoEndDate) => {
+      const path = runPath(makeInputs({ debts: [transferCard(promoEndDate)] }), 'minimums-only');
+      // 2% on the $3,000 transfer and the $1,000 of purchases; the cash advance keeps its own 29%.
+      expect(path.months[0]!.debts.card!.interestCents).toBe(6_000 + 2_417 + 2_000);
+      expect(ratesByMonth(promoEndDate)[0]).toEqual([2400, 2900, 2400]);
+    });
+
+    it('keeps it at the promo rate through a promo that ends in the first month', () => {
+      expect(ratesByMonth('2027-01-31').slice(0, 2)).toEqual([[0, 2900, 2400], [2400, 2900, 2400]]);
+    });
   });
 
   it('charges all the deferred interest since the start when a deferred-interest promo ends with a balance', () => {

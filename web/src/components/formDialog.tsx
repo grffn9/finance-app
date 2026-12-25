@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
+import { useModal } from './useModal';
 
 // Dialogs and labelled fields shared by the Spending and Bills pages. Dialogs are fixed overlays; a page
 // renders them first in its DOM so their labelled fields come before row controls whose labels repeat
@@ -6,11 +7,21 @@ import { type FormEvent, type ReactNode, useId, useState } from 'react';
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export function Dialog({ label, children }: { label: string; children: ReactNode }) {
+/** A modal overlay: Escape closes it and focus stays inside while it is open. */
+export function Modal({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const ref = useModal<HTMLDivElement>(onClose);
   return (
-    <div className="sim-edit-overlay" role="dialog" aria-modal="true" aria-label={label}>
-      <div className="profile-modal card">{children}</div>
+    <div ref={ref} className="sim-edit-overlay" role="dialog" aria-modal="true" aria-label={label}>
+      {children}
     </div>
+  );
+}
+
+export function Dialog({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <Modal label={label} onClose={onClose}>
+      <div className="profile-modal card">{children}</div>
+    </Modal>
   );
 }
 
@@ -40,14 +51,14 @@ export function FormDialog<T>({ label, title, submitLabel, validate, onSubmit, o
     }
   }
   return (
-    <Dialog label={label}>
-      <form className="terms-form" style={{ marginTop: 0, paddingTop: 0, borderTop: 0 }} onSubmit={submit} noValidate>
-        <h4>{title}</h4>
+    <Dialog label={label} onClose={() => !saving && onCancel()}>
+      <form className="terms-form" onSubmit={submit} noValidate>
+        <h4 className="dialog-title">{title}</h4>
         {error && (
           <p className="notice notice-bad" role="alert">{error}</p>
         )}
         {children}
-        <div className="row">
+        <div className="row dialog-actions">
           <button type="submit" className="primary" disabled={saving}>{saving ? 'Saving…' : submitLabel}</button>
           <button type="button" onClick={onCancel} disabled={saving}>Cancel</button>
         </div>

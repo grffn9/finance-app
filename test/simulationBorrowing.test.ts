@@ -112,6 +112,23 @@ describe('before a planned loan', () => {
     expect(paid(3)).toBe(paid(0));
   });
 
+  it('puts a bonus on cards first too, down to the same target, before the strategy gets the rest', () => {
+    // $100 a month nets $92.35 after 7.65% payroll tax: exactly the card's minimum, so only the bonus is left over.
+    const inputs = withLoan(
+      {},
+      {
+        earners: [earner({ grossSalaryCents: 120_000, bonusTargetCents: 1_000_000, bonusMonths: [1] })],
+        debts: [card({ balanceCents: 400_000, creditLimitCents: 1_000_000, aprBps: 0, minimumRule: 'fixed', minimumPaymentCents: 9_235 })],
+      },
+    );
+    const m0 = runPath(inputs, 'minimums-only').months[0]!;
+    // $10,000 less 22% federal and 7.65% payroll tax.
+    expect(m0).toMatchObject({ leftoverCents: 0, bonusNetCents: 703_500 });
+    // $4,000 falls to 9.99% of the $10,000 limit; minimums-only invests what the bonus has left.
+    expect(m0.debts.card).toMatchObject({ balanceCents: 99_900, paidCents: 300_100 });
+    expect(m0.taxableCents).toBe(703_500 - (300_100 - 9_235));
+  });
+
   it('leaves cards alone when the setting is 0', () => {
     expect(runPath(setup(0), 'minimums-only').months[2]!.utilizationBps).toBeGreaterThan(3000);
   });

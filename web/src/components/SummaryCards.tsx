@@ -15,6 +15,7 @@ export function SummaryCards({ summary }: { summary: Summary }) {
     <section aria-label="Summary" className="summary">
       <Stat label="Total owed" value={formatCents(summary.totalOwedCents)}>
         {summary.debtCount} {summary.debtCount === 1 ? 'debt' : 'debts'}
+        {summary.cosignedCents > 0 && `, plus ${formatCents(summary.cosignedCents)} cosigned`}
       </Stat>
       <Stat label="Minimum payments" value={formatCents(summary.minimumDueCents)}>
         {summary.minimumMissingCount > 0 ? `${summary.minimumMissingCount} unknown` : 'this cycle'}

@@ -1,7 +1,8 @@
 import type { Db } from '../db.js';
 import { API_KEY_VIEWER, type Viewer, visibleAccounts } from '../domain/ownership.js';
-import { DEBT_ACCOUNT_TYPES, type AccountType, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
-import type { DebtService, TermSource } from '../services/debtService.js';
+import { localIsoDay } from '../domain/spending.js';
+import { DEBT_ACCOUNT_TYPES, type AccountType, isSavingsSubtype, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
+import { type DebtService, paidByHousehold, type TermSource } from '../services/debtService.js';
 import {
   cardPaidInFull,
   classifyRetirement,
@@ -25,7 +26,7 @@ export interface DerivedHousehold {
   spending: SpendingSummary | null;
   debts: DerivedDebt[];
   assets: {
-    /** Checking, savings, money market and cash management. */
+    /** Checking, savings, money market, CDs and cash management. */
     cashCents: number;
     cashAccounts: Array<{ accountId: string; name: string; institutionName: string; balanceCents: number; apyBps: number | null }>;
     /** Balance-weighted APY across cash accounts that report one. */
@@ -67,7 +68,8 @@ export interface DerivedDebt {
   loanDetails: NormalizedLoanDetails | null;
 }
 
-const CASH_SUBTYPES = new Set(['checking', 'savings', 'money market', 'cash management']);
+const CHECKING_SUBTYPES = new Set(['checking', 'cash management']);
+const isCash = (subtype: string | null) => CHECKING_SUBTYPES.has(subtype?.toLowerCase() ?? '') || isSavingsSubtype(subtype);
 const dayOf = (date: string | null) => (date ? Number(date.slice(8, 10)) : null);
 
 function parseJson<T>(json: string | null | undefined, fallback: T): T {
@@ -96,14 +98,17 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     (u) => viewer.kind === 'apiKey' || u.id === viewer.userId || owners.has(u.id),
   );
 
-  const since = new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+  // The server's local day, as for debts, budgets and bills.
+  const asOf = localIsoDay(today);
+  const [year, month] = asOf.split('-').map(Number) as [number, number];
+  const since = new Date(Date.UTC(year - 1, month - 2, 1)).toISOString().slice(0, 10);
   // Only transactions on accounts the viewer sees whole: one shared on its own, from a private account,
   // would skew income and spending detection with a partial picture.
   const rows = await db.transaction.findMany({
     where: { date: { gte: since }, account: { AND: [visibleAccounts(viewer), { isClosed: false, type: { in: ['depository', 'credit'] } }] } },
     select: {
       id: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true,
-      category: true, categoryDetailed: true, pending: true,
+      category: true, categoryDetailed: true, pending: true, linkedDebtAccountId: true,
     },
   });
   const txns = rows.filter((t): t is typeof t & { accountId: string } => t.accountId !== null);
@@ -116,7 +121,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     })
   ).map((t) => t.paymentMatch!);
 
-  const incomeStreams = detectIncomeStreams(txns, today).map((s) => {
+  const incomeStreams = detectIncomeStreams(txns, asOf).map((s) => {
     const a = byId.get(s.accountId)!;
     return { ...s, ownerUserId: ownerOf(a), accountName: a.name, institutionName: a.connection.institutionName };
   });
@@ -127,6 +132,9 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const views = (await debts.listVisibleDebts(viewer, 'household', today)).sort(
     (a, b) => (userOrder.get(a.userId) ?? users.length) - (userOrder.get(b.userId) ?? users.length),
   );
+  // Debts somebody else pays aren't the household's to plan for. They stay in `credit`: a cosigned
+  // card's balance or a missed payment still shows on the cosigner's report.
+  const paidByOthers = new Set(views.filter((v) => !paidByHousehold(v)).map((v) => v.accountId));
   const derivedDebts: DerivedDebt[] = views.map((v) => {
     const a = byId.get(v.accountId);
     const p = a?.debtProfile ?? null;
@@ -153,13 +161,13 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
       dueDay: v.manualPaymentDueDay ?? dayOf(v.nextPaymentDueDate),
       isOverdue: v.isOverdue,
       paidInFull: v.type === 'credit' && p ? cardPaidInFull(p) : null,
-      remainingTermMonths: monthsUntil(maturity, today),
+      remainingTermMonths: monthsUntil(maturity, asOf),
       loanDetails,
     };
   });
 
   const cashAccounts = accounts
-    .filter((a) => a.type === 'depository' && CASH_SUBTYPES.has(a.subtype ?? ''))
+    .filter((a) => a.type === 'depository' && isCash(a.subtype))
     .map((a) => ({
       accountId: a.id, name: a.name, institutionName: a.connection.institutionName, balanceCents: a.currentBalanceCents ?? 0, apyBps: a.apyBps,
     }));
@@ -194,11 +202,11 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const limit = cards.reduce((s, d) => s + d.creditLimitCents!, 0);
 
   return {
-    asOf: today.toISOString().slice(0, 10),
+    asOf,
     users,
     incomeStreams,
-    spending: summarizeSpending(txns, today, paymentMatches),
-    debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type)),
+    spending: summarizeSpending(txns, asOf, paymentMatches),
+    debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type) && !paidByOthers.has(d.accountId)),
     assets: {
       cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0) + manualCashCents,
       cashAccounts,

@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ import { createServices } from '../src/container.js';
 import { buildApp } from '../src/http/app.js';
 import { runPath, timeline } from '../src/simulation/engine.js';
 import { drawPaths, mulberry32 } from '../src/simulation/random.js';
+import { estimateMonthlyAfterTaxCents } from '../src/simulation/tax.js';
 
 const db = new PrismaClient();
 const env = loadEnv({
@@ -150,6 +152,75 @@ describe('GET /api/simulation', () => {
     expect(body.saved).toBe(false);
     expect(defaults.simulation.runs).toBe(1000);
     expect(body.missing.map((m: any) => m.path)).toContain('taxes.state');
+  });
+
+  // Tests run in worker threads, where setting process.env.TZ does nothing, so this needs its own process.
+  it('uses the local day when UTC is already in the next month, or still in the last one', async () => {
+    const spend = (date: string) => ({ accountId: ids.checking, externalId: date, amountCents: 10_000, date, description: 'RENT', category: 'RENT_AND_UTILITIES' });
+    await db.transaction.createMany({ data: ['2025-12-10', '2026-01-10', '2026-12-10'].map(spend) });
+
+    const src = (path: string) => JSON.stringify(new URL(`../src/${path}`, import.meta.url).href);
+    const script = `
+      import { PrismaClient } from '@prisma/client';
+      const { DebtService } = await import(${src('services/debtService.ts')});
+      const { deriveHousehold } = await import(${src('simulation/household.ts')});
+      const { estimateMonthlyAfterTaxCents } = await import(${src('simulation/tax.ts')});
+      const db = new PrismaClient();
+      const { asOf, spending, debts } = await deriveHousehold(db, new DebtService(db), new Date(process.env.TEST_NOW));
+      await db.$disconnect();
+      globalThis.Date = class extends Date {
+        constructor(...args) { super(...(args.length ? args : [process.env.TEST_NOW])); }
+      };
+      console.log(JSON.stringify({
+        asOf,
+        firstMonth: spending.months[0].month,
+        lastMonth: spending.months.at(-1).month,
+        loanMonthsLeft: debts.find((d) => d.accountId === process.env.TEST_LOAN).remainingTermMonths,
+        takeHomeCents: estimateMonthlyAfterTaxCents(600_000, 0).monthlyNetCents,
+      }));
+    `;
+    const at = (TZ: string, now: string) =>
+      JSON.parse(
+        execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+          env: { ...process.env, TZ, TEST_NOW: now, TEST_LOAN: ids.loan },
+          encoding: 'utf8',
+        }),
+      );
+    const takeHome = (day: string) => estimateMonthlyAfterTaxCents(600_000, 0, day).monthlyNetCents;
+    expect(takeHome('2026-12-31')).not.toBe(takeHome('2027-01-01')); // or the tax year would go untested
+
+    // 8 pm on New Year's Eve in New York, already January in UTC.
+    expect(at('America/New_York', '2027-01-01T01:00:00Z')).toEqual({
+      asOf: '2026-12-31', firstMonth: '2025-12', lastMonth: '2026-11', loanMonthsLeft: 104, takeHomeCents: takeHome('2026-12-31'),
+    });
+    // 5 am on New Year's Day in Tokyo, still December in UTC.
+    expect(at('Asia/Tokyo', '2026-12-31T20:00:00Z')).toEqual({
+      asOf: '2027-01-01', firstMonth: '2026-01', lastMonth: '2026-12', loanMonthsLeft: 103, takeHomeCents: takeHome('2027-01-01'),
+    });
+  });
+
+  it('counts a bank CD as cash, and its rate toward the savings APY, but not an HSA', async () => {
+    const checking = await db.account.findUniqueOrThrow({ where: { id: ids.checking } });
+    const deposit = { connectionId: checking.connectionId, type: 'depository' };
+    await db.account.create({ data: { ...deposit, externalId: 'cd', name: '12-month CD', subtype: 'cd', currentBalanceCents: 1_200_000, apyBps: 500 } });
+    await db.account.create({ data: { ...deposit, externalId: 'hsa', name: 'HSA', subtype: 'hsa', currentBalanceCents: 300_000 } });
+
+    const { assets } = (await get()).derived;
+    expect(assets).toMatchObject({ cashCents: 3_200_000, savingsApyBps: 450, buckets: { hsa: 300_000 } });
+    expect(assets.cashAccounts.map((a: { name: string }) => a.name)).toContain('12-month CD');
+  });
+
+  it('does not count a payment linked to a debt as spending on top of the debt itself', async () => {
+    const before = (await get()).derived;
+    await db.transaction.create({
+      data: {
+        accountId: ids.checking, externalId: 'loanpay', amountCents: 40_000, date: '2026-10-28', description: 'ACH DEBIT 0042',
+        category: 'GENERAL_SERVICES', linkedDebtAccountId: ids.loan, debtLinkSource: 'user',
+      },
+    });
+    const { derived } = await get();
+    expect(derived.spending).toEqual(before.spending);
+    expect(derived.debts.find((d: any) => d.accountId === ids.loan)).toMatchObject({ minimumPaymentCents: 21_000 });
   });
 });
 

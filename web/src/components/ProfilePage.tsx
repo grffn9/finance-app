@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useId, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
 import type { AppConfig, Connection, PayFrequency, ProfileData, SessionUser } from '../types';
+import { PageHeader } from './chrome';
 import { AccountsManager } from './AccountsManager';
 import {
   bpsToInput,
@@ -29,7 +30,8 @@ export function ProfilePage({
   config: AppConfig | null;
   profileData: ProfileData;
   linkRevision?: number;
-  onProfileChanged: (next: ProfileData) => void;
+  /** Takes a change to the latest data, not a new copy: two requests can finish between renders. */
+  onProfileChanged: (change: (prev: ProfileData) => ProfileData) => void;
   onStartLink: () => Promise<boolean> | void;
   /** A debt was added, changed or removed here; bumps `linkRevision`, which reloads the list. */
   onDebtsChanged: () => Promise<unknown>;
@@ -100,7 +102,7 @@ export function ProfilePage({
         taxState: taxState || null,
         taxRateOverrideBps: parsedOverride.value,
       });
-      onProfileChanged(next);
+      onProfileChanged(() => next);
       setSavedNotice(true);
     } catch (err) {
       if (err instanceof UnauthorizedError) onError(err);
@@ -112,11 +114,12 @@ export function ProfilePage({
 
   return (
     <div className="profile-page">
-      <section aria-labelledby="profile-heading" aria-hidden={accountModalOpen || undefined} className="card">
-        <div className="section-head">
-          <h2 id="profile-heading">Financial profile</h2>
-          <p>Private to {user.displayName}. Pre-fills annual gross salary in Simulation and after-tax budget capacity on Spending.</p>
-        </div>
+      <section aria-labelledby="profile-heading" aria-hidden={accountModalOpen || undefined} >
+        <PageHeader
+          title="Financial profile"
+          id="profile-heading"
+          description={`Private to ${user.displayName}. Pre-fills annual gross salary in Simulation and after-tax budget capacity on Spending.`}
+        />
 
         {formError && (
           <div role="alert" className="notice notice-bad">
@@ -132,7 +135,7 @@ export function ProfilePage({
           </div>
         )}
 
-        <form className="profile-form" onSubmit={saveProfile} noValidate>
+        <form className="card profile-form" onSubmit={saveProfile} noValidate>
           <div className="terms-grid">
             <div className="field">
               <label htmlFor={incomeId}>Monthly gross income ($)</label>
@@ -229,7 +232,7 @@ export function ProfilePage({
           useModal
           onFormOpenChange={setAccountModalOpen}
           onConnect={() => void onStartLink()}
-          onAssetsChange={(change) => onProfileChanged({ ...profileData, accounts: change(accounts) })}
+          onAssetsChange={(change) => onProfileChanged((prev) => ({ ...prev, accounts: change(prev.accounts) }))}
           onDebtsChange={onDebtsChanged}
           onError={onError}
         />

@@ -93,6 +93,32 @@ describe('Can I buy this? on the mobile home', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/Logged Groceries: \$20\.00 in Groceries/);
   });
 
+  it('sends the phone\'s own day with the summary, the check and both ways of logging a purchase', async () => {
+    vi.setSystemTime(new Date(2026, 11, 19, 21, 0)); // Saturday 9 pm: already Sunday on a server in UTC
+    const server = setup();
+    const daysAsked = (path: string) =>
+      server.requests.filter((r) => r.path === path && r.authorization).map((r) => new URLSearchParams(r.url.split('?')[1]).get('asOf'));
+    await openCheck();
+    await ask('20');
+    const checked = daysAsked('/api/spending/can-i-buy');
+    expect(checked.length).toBeGreaterThan(0);
+    expect(new Set(checked)).toEqual(new Set(['2026-12-19']));
+    expect(daysAsked('/api/spending/summary')).toEqual(['2026-12-19']);
+    await userEvent.click(await screen.findByRole('button', { name: 'Log purchase' }));
+    await screen.findByText('Remaining $80.00');
+
+    // The phone passes midnight with the app open: what is sent from here on uses the new day.
+    vi.setSystemTime(new Date(2026, 11, 20, 0, 5));
+    await userEvent.click(screen.getByRole('button', { name: 'Log a purchase' }));
+    await userEvent.type(screen.getByLabelText('Description'), 'Milk');
+    await userEvent.type(screen.getByLabelText('Amount'), '5');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    // A new week: only the purchase from after midnight counts.
+    expect(await screen.findByText('Remaining $95.00')).toBeInTheDocument();
+    expect(daysAsked('/api/spending/summary')).toEqual(['2026-12-19', '2026-12-19', '2026-12-20']);
+    expect(server.requests.filter((r) => r.method === 'POST' && r.path === '/api/transactions').map((r) => (r.body as { date?: string }).date)).toEqual(['2026-12-19', '2026-12-20']);
+  });
+
   it('updates target totals while the payoff refresh is pending and keeps them after it fails', async () => {
     setup();
     await openCheck();
@@ -198,6 +224,96 @@ describe('Can I buy this? on the mobile home', () => {
     await ask('10');
     await userEvent.click(await screen.findByRole('button', { name: 'Log purchase' }));
     expect(await screen.findByText('Remaining $70.00')).toBeInTheDocument();
+    expect(screen.queryByText('Summary down')).not.toBeInTheDocument();
+  });
+});
+
+describe('the mobile home when the day changes', () => {
+  const SATURDAY_NIGHT = new Date(2026, 11, 19, 23, 59, 50); // ten seconds before a new week
+  const SUNDAY_MORNING = new Date(2026, 11, 20, 8, 0);
+  /** Every progress request the app itself made: the day of each summary, and the number of payoff plans. */
+  const loads = (server: ReturnType<typeof setup>) => {
+    const own = server.requests.filter((r) => r.authorization);
+    return {
+      days: own.filter((r) => r.path === '/api/spending/summary').map((r) => new URLSearchParams(r.url.split('?')[1]).get('asOf')),
+      payoffs: own.filter((r) => r.path === '/api/payoff-plan').length,
+    };
+  };
+  /** The phone brings the app back to the front. */
+  const comeBack = () => act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+
+  /** Saturday night with $20 of the week's $100 spent, and the check form open. */
+  async function openOnSaturdayNight() {
+    vi.setSystemTime(SATURDAY_NIGHT);
+    const server = setup();
+    await openCheck();
+    await ask('20');
+    await userEvent.click(await screen.findByRole('button', { name: 'Log purchase' }));
+    await screen.findByText('Remaining $80.00');
+    return server;
+  }
+
+  it('reloads the budget and debt progress when the app comes back on a new day', async () => {
+    const server = await openOnSaturdayNight();
+    const before = loads(server);
+    vi.setSystemTime(SUNDAY_MORNING);
+    await comeBack();
+    expect(await screen.findByText('Remaining $100.00')).toBeInTheDocument();
+    expect(loads(server)).toEqual({ days: [...before.days, '2026-12-20'], payoffs: before.payoffs + 1 });
+  });
+
+  it('reloads at midnight while the app stays open', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'], shouldAdvanceTime: true });
+    const server = await openOnSaturdayNight();
+    const before = loads(server);
+    await act(() => vi.advanceTimersByTimeAsync(new Date(2026, 11, 20).getTime() - Date.now() + 1));
+    expect(await screen.findByText('Remaining $100.00')).toBeInTheDocument();
+    expect(loads(server)).toEqual({ days: [...before.days, '2026-12-20'], payoffs: before.payoffs + 1 });
+  });
+
+  it('does not reload when the app comes back on the same day', async () => {
+    const server = setup();
+    await openCheck();
+    const before = loads(server);
+    vi.setSystemTime(new Date(2026, 10, 5, 18, 0));
+    await comeBack();
+    expect(loads(server)).toEqual(before);
+  });
+
+  it('keeps a purchase being typed while the new day loads', async () => {
+    await openOnSaturdayNight();
+    await userEvent.click(screen.getByRole('button', { name: 'Log a purchase' }));
+    await userEvent.type(screen.getByLabelText('Description'), 'Milk');
+    await userEvent.type(screen.getByLabelText('Amount'), '5');
+    vi.setSystemTime(SUNDAY_MORNING);
+    await comeBack();
+    expect(await screen.findByText('Remaining $100.00')).toBeInTheDocument();
+    expect(screen.getByLabelText('Description')).toHaveValue('Milk');
+    expect(screen.getByLabelText('Amount')).toHaveValue('5');
+  });
+
+  it('answers an open check again for the new day', async () => {
+    await openOnSaturdayNight();
+    await userEvent.click(screen.getByRole('button', { name: 'Can I buy this?' }));
+    await ask('90');
+    expect(await screen.findByText(/^No, this is over your remaining target/)).toBeInTheDocument();
+    vi.setSystemTime(SUNDAY_MORNING);
+    await comeBack();
+    expect(await screen.findByText('Target left after: $10.00')).toBeInTheDocument();
+  });
+
+  it('tries again on the next return when the new day could not load', async () => {
+    await openOnSaturdayNight();
+    const real = globalThis.fetch;
+    let offline = true;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
+      offline && url.includes('/api/spending/summary') ? Promise.resolve(new Response(JSON.stringify({ error: 'Summary down' }), { status: 500 })) : real(url, init));
+    vi.setSystemTime(SUNDAY_MORNING);
+    await comeBack();
+    expect(await screen.findByText('Summary down')).toBeInTheDocument();
+    offline = false;
+    await act(async () => void window.dispatchEvent(new Event('online')));
+    expect(await screen.findByText('Remaining $100.00')).toBeInTheDocument();
     expect(screen.queryByText('Summary down')).not.toBeInTheDocument();
   });
 });

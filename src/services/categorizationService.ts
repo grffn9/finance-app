@@ -6,6 +6,7 @@ import {
   pickRule,
   RULE_FIELDS,
   type RuleField,
+  scaleSplit,
   spendingExclusion,
   splitError,
 } from '../domain/categorization.js';
@@ -101,6 +102,14 @@ export async function debtPaymentMatches(db: DbLike, ownerIds: readonly string[]
   return byOwner;
 }
 
+/** One of `userId`'s active targets, or a 404 (not theirs / doesn't exist) or 400 (archived). */
+export async function ownActiveTarget(db: DbLike, userId: string, targetId: string): Promise<{ id: string; name: string }> {
+  const target = await db.categoryTarget.findUnique({ where: { id: targetId }, select: { id: true, userId: true, name: true, isArchived: true } });
+  if (!target || target.userId !== userId) throw new HttpError(404, 'Category target not found');
+  if (target.isArchived) throw new HttpError(400, 'That category target is archived; restore it first');
+  return { id: target.id, name: target.name };
+}
+
 export interface AutoCategory {
   ruleId: string;
   categoryTargetId: string;
@@ -129,6 +138,29 @@ export async function loadAutoCategorizer(
 }
 
 /**
+ * Keeps a split adding up when the bank changes its transaction's amount: every line is scaled in
+ * proportion. A split that can't be scaled (see `scaleSplit`) is cleared, and the transaction counts
+ * as never categorized, so rules may file it again. Does nothing to a transaction without a split.
+ */
+export async function changeSplitAmount(tx: Prisma.TransactionClient, transactionId: string, amountCents: number): Promise<void> {
+  const lines = await tx.transactionSplit.findMany({
+    where: { transactionId },
+    orderBy: [{ position: 'asc' }, { id: 'asc' }],
+    select: { id: true, amountCents: true },
+  });
+  if (lines.length === 0) return;
+  const scaled = scaleSplit(lines.map((l) => l.amountCents), amountCents);
+  if (!scaled) {
+    await tx.transactionSplit.deleteMany({ where: { transactionId } });
+    await tx.transaction.update({ where: { id: transactionId }, data: { categorySource: null } });
+    return;
+  }
+  for (const [i, line] of lines.entries()) {
+    await tx.transactionSplit.update({ where: { id: line.id }, data: { amountCents: scaled[i]! } });
+  }
+}
+
+/**
  * Categorizing transactions by hand (one category or a split) and each member's saved
  * merchant/description rules. Rules are private to their owner; only the owner of a transaction
  * categorizes it, and only into their own targets.
@@ -138,14 +170,6 @@ export class CategorizationService {
     private readonly db: Db,
     private readonly records: RecordsService,
   ) {}
-
-  /** One of `userId`'s active targets, or a 404 (not theirs / doesn't exist) or 400 (archived). */
-  private async ownActiveTarget(userId: string, targetId: string) {
-    const target = await this.db.categoryTarget.findUnique({ where: { id: targetId }, select: { id: true, userId: true, isArchived: true } });
-    if (!target || target.userId !== userId) throw new HttpError(404, 'Category target not found');
-    if (target.isArchived) throw new HttpError(400, 'That category target is archived; restore it first');
-    return target;
-  }
 
   /** The owner of a rule `viewer` may change, or a 404: rules are never visible to anyone else. */
   private async authorizeRule(viewer: Viewer, ruleId: string, claimedUserId?: string): Promise<string> {
@@ -177,7 +201,7 @@ export class CategorizationService {
   async createRule(userId: string, input: RuleCreateInput): Promise<CategorizationRuleView> {
     const parsed = ruleCreateSchema.parse(input);
     if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
-    await this.ownActiveTarget(userId, parsed.categoryTargetId);
+    await ownActiveTarget(this.db, userId, parsed.categoryTargetId);
     try {
       const row = await this.db.categorizationRule.create({
         data: { userId, field: parsed.field, pattern: parsed.pattern, patternKey: matchKey(parsed.pattern), categoryTargetId: parsed.categoryTargetId },
@@ -192,7 +216,7 @@ export class CategorizationService {
 
   async updateRule(viewer: Viewer, ruleId: string, changes: RuleUpdateInput, claimedUserId?: string): Promise<CategorizationRuleView> {
     const ownerId = await this.authorizeRule(viewer, ruleId, claimedUserId);
-    if (changes.categoryTargetId !== undefined) await this.ownActiveTarget(ownerId, changes.categoryTargetId);
+    if (changes.categoryTargetId !== undefined) await ownActiveTarget(this.db, ownerId, changes.categoryTargetId);
     const { pattern, ...rest } = changes;
     try {
       const row = await this.db.categorizationRule.update({
@@ -234,9 +258,9 @@ export class CategorizationService {
       const error = splitError(tx.amountCents, splits);
       if (error) throw new HttpError(400, error);
       if (new Set(splits.map((s) => s.categoryTargetId)).size !== splits.length) throw new HttpError(400, 'Use each category only once in a split');
-      for (const s of splits) await this.ownActiveTarget(ownerId, s.categoryTargetId);
+      for (const s of splits) await ownActiveTarget(this.db, ownerId, s.categoryTargetId);
     } else if (input.categoryTargetId) {
-      await this.ownActiveTarget(ownerId, input.categoryTargetId);
+      await ownActiveTarget(this.db, ownerId, input.categoryTargetId);
     }
 
     await this.db.$transaction([

@@ -23,6 +23,8 @@ On first launch, enter the self-hosted server's full URL and your member credent
 remembers the URL and bearer session, and **Log out** clears the session. A blank URL works
 when the web bundle is served from the same origin as the API. The Android debug APK supports
 HTTP for local development. Use HTTPS for access across an untrusted network.
+The Android app's data is left out of Google backup and phone-to-phone transfer, so enter the URL and
+log in again on a new phone or after reinstalling.
 The app can't connect to a server behind Cloudflare Access ([docs/hosting.md](../docs/hosting.md)); use the phone's browser for that.
 
 ## Set up the Android SDK

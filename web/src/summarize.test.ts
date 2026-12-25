@@ -57,6 +57,16 @@ describe('summarize', () => {
     expect(s.debtCount).toBe(3);
   });
 
+  it('leaves cosigned debts somebody else pays out of the totals, minimums and next payment', () => {
+    const s = summarize([], debtsResponse([
+      debt({ accountId: 'a', balanceOwedCents: 120000, minimumPaymentCents: 4000, nextPaymentDueDate: '2026-11-20' }),
+      debt({ accountId: 'b', balanceOwedCents: 900000, minimumPaymentCents: 30000, nextPaymentDueDate: '2026-11-10', responsibility: { paidBy: 'Sam' } }),
+      debt({ accountId: 'c', balanceOwedCents: 100000, minimumPaymentCents: null, nextPaymentDueDate: null, responsibility: { paidBy: 'Sam' } }),
+    ]));
+    expect(s).toMatchObject({ totalOwedCents: 120000, cosignedCents: 1000000, debtCount: 1, minimumDueCents: 4000, minimumMissingCount: 0 });
+    expect(s.nextDue?.date).toBe('2026-11-20');
+  });
+
   it('picks the earliest due date as the next payment', () => {
     const s = summarize([], debtsResponse([
       debt({ accountId: 'a', name: 'Venture', nextPaymentDueDate: '2026-11-20', minimumPaymentCents: 4000 }),
