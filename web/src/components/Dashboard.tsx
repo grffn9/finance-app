@@ -78,7 +78,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
   const refreshPlan = plan.refresh;
   /** Null while it isn't known yet whether to open on the plan: active members do, everyone else on the page they last used. */
   const tab: Tab | null = picked ?? (plan.openedActive === null ? null : plan.openedActive ? 'plan' : (validTab(me, local.get(KEYS.tab)) ?? 'accounts'));
-  const payoff = usePayoffPlans(baseApi);
+  const payoff = usePayoffPlans(baseApi, onUnauthorized);
   const refreshPlans = payoff.refresh;
   /** Every page gets an API whose plan-changing calls also refresh the Debt Payoff plans. */
   const api = useMemo(() => refreshingPlansAfterChanges(baseApi, () => refreshPlans()), [baseApi, refreshPlans]);
