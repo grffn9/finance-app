@@ -115,6 +115,43 @@ describe('Simulation tab', () => {
     expect(within(missing).queryByText('Alex: gross salary')).not.toBeInTheDocument();
   });
 
+  it('lists on the Review step what a refused run says is missing, in place of "Simulation Ready"', async () => {
+    await openSimulation(
+      {
+        'GET /api/simulation': simulationView({ missing: [] }),
+        'POST /api/simulation/runs': reply(422, { error: 'Some required answers are missing.', missing: [{ path: 'taxes.state', label: 'State' }] }),
+      },
+      { openEditMenu: false },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Review & Simulate' }));
+    const review = within(screen.getByRole('region', { name: 'Review & Simulate' }));
+    expect(review.getByRole('heading', { name: 'Simulation Ready' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(await review.findByText('State')).toBeInTheDocument();
+    expect(review.queryByText('Simulation Ready')).not.toBeInTheDocument();
+  });
+
+  it('says "Simulation Ready" on the Review step once a saved draft has nothing missing', async () => {
+    let missing = [{ path: 'taxes.state', label: 'State' }];
+    await openSimulation(
+      {
+        'GET /api/simulation': () => simulationView({ missing }),
+        'PUT /api/simulation/form': (req: { body: unknown }) => ({ form: req.body }),
+      },
+      { openEditMenu: false },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Review & Simulate' }));
+    const review = within(screen.getByRole('region', { name: 'Review & Simulate' }));
+    expect(review.getByText('State')).toBeInTheDocument();
+    expect(review.queryByText('Simulation Ready')).not.toBeInTheDocument();
+
+    missing = [];
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await review.findByRole('heading', { name: 'Simulation Ready' })).toBeInTheDocument();
+    expect(review.queryByText('State')).not.toBeInTheDocument();
+  });
+
   it('does not send anything while a field is invalid', async () => {
     const server = await openSimulation();
     await userEvent.type(group('Alex').getByLabelText(/^age$/i), 'fifty');

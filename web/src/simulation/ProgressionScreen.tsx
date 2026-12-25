@@ -31,11 +31,18 @@ export interface ProgressionScreenProps {
   onOpenEditMenu: () => void;
 }
 
+interface StepProps {
+  view: SimulationView;
+  form: SimulationForm;
+  update: Update;
+  missing: MissingInput[];
+}
+
 interface StepDefinition {
   id: string;
   title: string;
   shortTitle: string;
-  render: (props: { view: SimulationView; form: SimulationForm; update: Update }) => ReactNode;
+  render: (props: StepProps) => ReactNode;
   detectedNote?: string | null;
 }
 
@@ -53,7 +60,8 @@ export function ProgressionScreen({
 }: ProgressionScreenProps) {
   const [stepIndex, setStepIndex] = useState(0);
 
-  // Dynamic steps based on connected account info
+  // Dynamic steps based on connected account info. They are only rebuilt when `view` changes, so anything
+  // else a step shows has to reach it through `StepProps`.
   const steps: StepDefinition[] = useMemo(() => {
     const list: StepDefinition[] = [];
 
@@ -151,24 +159,31 @@ export function ProgressionScreen({
       id: 'review',
       title: 'Review & Simulate',
       shortTitle: 'Review',
-      render: () => (
+      render: ({ missing }) => (
         <section className="section" aria-labelledby="sim-review">
           <div className="section-head">
             <h2 id="sim-review">Review & Simulate</h2>
             <p>You have stepped through the questionnaire. Review the details or simulate below.</p>
           </div>
           <div className="card sim-progression-review">
-            <h3>Simulation Ready</h3>
-            <p>All steps have been reviewed. Click Simulate to run the debt-strategy model across your household.</p>
-            {missing.length > 0 && (
-              <div className="missing" role="region" aria-label="Still needed">
-                <h4>Still needed before you can simulate</h4>
-                <ul>
-                  {missing.map((m) => (
-                    <li key={m.path}>{m.label}</li>
-                  ))}
-                </ul>
-              </div>
+            {missing.length > 0 ? (
+              <>
+                <h3>Not ready to simulate yet</h3>
+                <p>Go back and complete the answers below, then click Simulate.</p>
+                <div className="missing" role="region" aria-label="Still needed">
+                  <h4>Still needed before you can simulate</h4>
+                  <ul>
+                    {missing.map((m) => (
+                      <li key={m.path}>{m.label}</li>
+                    ))}
+                  </ul>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3>Simulation Ready</h3>
+                <p>All steps have been reviewed. Click Simulate to run the debt-strategy model across your household.</p>
+              </>
             )}
           </div>
         </section>
@@ -190,7 +205,7 @@ export function ProgressionScreen({
     if (index !== currentStepIndex && mayLeaveStep()) setStepIndex(index);
   };
 
-  const sectionProps = { view, form, update };
+  const stepProps: StepProps = { view, form, update, missing };
 
   return (
     <div className="sim-progression">
@@ -247,7 +262,7 @@ export function ProgressionScreen({
       </header>
 
       <main className="sim-progression-body">
-        <FormFields>{currentStep.render(sectionProps)}</FormFields>
+        <FormFields>{currentStep.render(stepProps)}</FormFields>
       </main>
 
       <footer className="sim-progression-footer card">
