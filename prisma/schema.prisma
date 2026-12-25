@@ -20,8 +20,8 @@ generator client {
 }
 
 datasource db {
+  // The address is DATABASE_URL: see prisma.config.ts and src/db.ts.
   provider = "sqlite"
-  url      = env("DATABASE_URL")
 }
 
 model User {

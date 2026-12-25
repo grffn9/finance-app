@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NormalizedAccount, TransactionSyncResult } from '../src/domain/types.js';
 import { startSyncScheduler, type SyncAllRunner, type SyncScheduler } from '../src/jobs/syncScheduler.js';
@@ -7,7 +7,7 @@ import type { Providers } from '../src/providers/registry.js';
 import type { DataProvider } from '../src/providers/types.js';
 import { type SyncOutcome, SyncService } from '../src/services/syncService.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const cipher = new TokenCipher(Buffer.alloc(32, 1).toString('base64'));
 const silent = { info() {}, warn() {}, error() {} };
 const MINUTE = 60_000;

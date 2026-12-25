@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, UnsecuredJWT } from 'jose';
 import { METHODS, request } from 'node:http';
@@ -25,7 +25,7 @@ const accessVars = { CF_ACCESS_TEAM_DOMAIN: ISSUER, CF_ACCESS_AUD: AUDIENCE, ALL
 const HEADER = 'cf-access-jwt-assertion';
 const keyAuth = { authorization: `Bearer ${base.APP_API_KEY}` };
 
-const db = new PrismaClient();
+const db = createDb();
 const team = await generateKeyPair('RS256');
 const stranger = await generateKeyPair('RS256');
 const accessKeys = createLocalJWKSet({ keys: [{ ...(await exportJWK(team.publicKey)), kid: 'team-key' }] });

@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import { execFileSync } from 'node:child_process';
 import type { FastifyInstance } from 'fastify';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -25,7 +25,7 @@ const base = {
 const env = loadEnv({ ...base, SIGN_IN_WITH_ACCESS: 'true' });
 const silent = { info() {}, warn() {}, error() {} };
 
-const db = new PrismaClient();
+const db = createDb();
 const team = await generateKeyPair('RS256');
 const accessKeys = createLocalJWKSet({ keys: [{ ...(await exportJWK(team.publicKey)), kid: 'team-key' }] });
 const as = async (email: string) => ({

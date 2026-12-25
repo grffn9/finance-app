@@ -79,6 +79,10 @@ change touches.
 - The container runs `prisma db push` at every start, without `--accept-data-loss`. A change it warns about
   stops the live app from starting: a unique or required column on an existing table, or a removed one. Use a
   new table or an optional column, and try `db push` on a database that has rows in the old shape.
+- Open the database with `createDb` (`src/db.ts`), never `new PrismaClient`: it keeps dates readable next to existing
+  rows and stops requests from ending up in each other's transactions. Inside a `$transaction` callback use only the
+  `tx` it is given; awaiting the outer client there waits until the transaction times out.
+- `prisma` and `@prisma/client` stay on the same version.
 - Server tests never touch a real database: `vitest.config.ts` makes a fresh temp SQLite file per
   run and `test/globalSetup.ts` refuses anything else. Keep it that way.
 - Web tests use the fake API and fake Plaid in `web/src/test/`; tests sit next to the code.

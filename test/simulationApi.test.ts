@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { runPath, timeline } from '../src/simulation/engine.js';
 import { drawPaths, mulberry32 } from '../src/simulation/random.js';
 import { estimateMonthlyAfterTaxCents } from '../src/simulation/tax.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const env = loadEnv({
   NODE_ENV: 'test',
   DATABASE_URL: process.env.DATABASE_URL,
@@ -161,11 +161,11 @@ describe('GET /api/simulation', () => {
 
     const src = (path: string) => JSON.stringify(new URL(`../src/${path}`, import.meta.url).href);
     const script = `
-      import { PrismaClient } from '@prisma/client';
+      const { createDb } = await import(${src('db.ts')});
       const { DebtService } = await import(${src('services/debtService.ts')});
       const { deriveHousehold } = await import(${src('simulation/household.ts')});
       const { estimateMonthlyAfterTaxCents } = await import(${src('simulation/tax.ts')});
-      const db = new PrismaClient();
+      const db = createDb();
       const { asOf, spending, debts } = await deriveHousehold(db, new DebtService(db), new Date(process.env.TEST_NOW));
       await db.$disconnect();
       globalThis.Date = class extends Date {

@@ -41,7 +41,7 @@ export interface ServiceOverrides extends Partial<Pick<AppServices, 'db' | 'prov
 }
 
 export function createServices(env: Env, log: Logger, overrides: ServiceOverrides = {}): AppServices {
-  const db = overrides.db ?? createDb();
+  const db = overrides.db ?? createDb(env.DATABASE_URL);
   const providers = overrides.providers ?? createProviders(env);
   const cipher = new TokenCipher(env.TOKEN_ENCRYPTION_KEY);
   const sync = new SyncService(db, providers, cipher, log);

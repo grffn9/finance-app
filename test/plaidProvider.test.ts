@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import type { Providers } from '../src/providers/registry.js';
 import { ConnectionService } from '../src/services/connectionService.js';
 import { SyncService } from '../src/services/syncService.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const cipher = new TokenCipher(Buffer.alloc(32, 1).toString('base64'));
 const silent = { info() {}, warn() {}, error() {} };
 

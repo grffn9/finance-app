@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { tmpdir } from 'node:os';
@@ -17,7 +17,7 @@ const base = {
   TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
 };
 const PASSWORD = 'Alice-pass-123!';
-const db = new PrismaClient();
+const db = createDb();
 let clock = 0;
 let app: FastifyInstance;
 let passwordChecks: ReturnType<typeof vi.spyOn>;

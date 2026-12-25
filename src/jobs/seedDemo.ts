@@ -2,16 +2,16 @@
 //        npm run demo:seed -- --blank-form   (bank data only; fill the form in yourself)
 //
 // Always writes to prisma/demo.db, never to the database in .env. Run the app on it with `npm run dev:demo`.
-import { PrismaClient } from '@prisma/client';
 import { execSync } from 'node:child_process';
+import { createDb } from '../db.js';
 import { DEMO_DATABASE_URL, DEMO_PASSWORD, seedDemo } from '../demo/seed.js';
 
 const blankForm = process.argv.includes('--blank-form');
 
 // Creates prisma/demo.db, or brings its tables up to the current schema.
-execSync('npx prisma db push --skip-generate', { env: { ...process.env, DATABASE_URL: DEMO_DATABASE_URL }, stdio: 'inherit' });
+execSync('npx prisma db push', { env: { ...process.env, DATABASE_URL: DEMO_DATABASE_URL }, stdio: 'inherit' });
 
-const db = new PrismaClient({ datasources: { db: { url: DEMO_DATABASE_URL } } });
+const db = createDb(DEMO_DATABASE_URL);
 try {
   const s = await seedDemo(db, { blankForm });
   console.log(
