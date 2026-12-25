@@ -15,7 +15,7 @@ import type { Providers } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
 import { changeSplitAmount, loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
-import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
+import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkRemovedPayment } from './debtPaymentService.js';
 import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
 
 type Tx = Prisma.TransactionClient;
@@ -257,13 +257,13 @@ export class SyncService {
     }
 
     const scopeAccountIds = [...accountIds.values()];
-    // A removed payment no longer pays its debt: put back what it took off a manual balance.
+    // A removed payment no longer pays its debt: put back what it took off a manual balance (unless that was typed in since).
     for (let i = 0; i < txns.removedExternalIds.length; i += DELETE_CHUNK) {
       const gone = await tx.transaction.findMany({
         where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, linkedDebtAccountId: { not: null } },
         select: { id: true },
       });
-      for (const g of gone) await unlinkPayment(tx, g.id, now, null);
+      for (const g of gone) await unlinkRemovedPayment(tx, g.id, now);
       // A removed payment no longer pays its bill: that bill's last payment is worked out again below.
       const paidBills = await tx.transaction.findMany({
         where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, recurringSeriesId: { not: null } },

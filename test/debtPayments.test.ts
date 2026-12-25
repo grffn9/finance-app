@@ -556,6 +556,99 @@ describe('Payment rules and sync', () => {
     expect(await owed()).toBe(70_000);
   });
 
+  describe('after a new balance is typed in', () => {
+    const edit = async (accountId: string, changes: object) =>
+      expect((await call(alex, 'PATCH', `/api/accounts/${accountId}/manual-debt`, { userId: alex.id, ...changes })).statusCode).toBe(200);
+    const on = (month: number, day: number) => vi.setSystemTime(new Date(2026, month - 1, day, 12, 0, 0));
+
+    async function irsWithRule() {
+      const irs = await manualDebt(alex, 'IRS plan', 90_000, 10_000);
+      await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: irs.accountId, pattern: 'IRS' });
+      return { id: irs.accountId, owed: async () => (await debtOf(alex, irs.accountId)).balanceOwedCents };
+    }
+
+    it('links payments dated before that day without taking them off, even one that syncs late', async () => {
+      const irs = await irsWithRule();
+      on(12, 27);
+      await edit(irs.id, { balanceCents: 40_000 });
+      const conn = await linkBank(alex.id);
+      bank.txns.push(
+        bankTxn('i1', 'IRS USATAXPYMT', 10_000, { date: '2026-12-18' }),
+        bankTxn('i2', 'IRS USATAXPYMT', 10_000, { date: '2026-12-26' }), // the day before the correction
+        bankTxn('i3', 'IRS USATAXPYMT', 10_000, { date: '2026-12-27' }), // the day of the correction: counts
+      );
+      expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, linked: 3 });
+      expect(await txnByExternal('i1')).toMatchObject({ linkedDebtAccountId: irs.id, debtLinkAppliedCents: null });
+      expect(await txnByExternal('i2')).toMatchObject({ linkedDebtAccountId: irs.id, debtLinkAppliedCents: null });
+      expect(await txnByExternal('i3')).toMatchObject({ linkedDebtAccountId: irs.id, debtLinkAppliedCents: 10_000 });
+      expect(await irs.owed()).toBe(30_000);
+    });
+
+    it('counts the same balance typed in again as a new cutoff', async () => {
+      const irs = await irsWithRule();
+      on(12, 27);
+      await edit(irs.id, { balanceCents: 90_000 });
+      const conn = await linkBank(alex.id);
+      bank.txns.push(bankTxn('i1', 'IRS USATAXPYMT', 10_000, { date: '2026-12-18' }));
+      await services.sync.syncConnection(conn);
+      expect(await irs.owed()).toBe(90_000);
+    });
+
+    it('keeps the cutoff when only the name or limit changes, or a payment is linked', async () => {
+      const irs = await irsWithRule();
+      on(12, 27);
+      await edit(irs.id, { name: 'IRS payment plan' });
+      await edit(irs.id, { creditLimitCents: 100_000 });
+      await link(alex, (await purchase(alex, 'Check to the tax office', 5_000)).id, irs.id);
+      const conn = await linkBank(alex.id);
+      bank.txns.push(bankTxn('i1', 'IRS USATAXPYMT', 10_000, { date: '2026-12-18' }));
+      await services.sync.syncConnection(conn);
+      expect(await txnByExternal('i1')).toMatchObject({ debtLinkAppliedCents: 10_000 });
+      expect(await irs.owed()).toBe(75_000);
+    });
+
+    it('keeps the typed balance when the bank is added again or sends an earlier payment under a new id', async () => {
+      const irs = await irsWithRule();
+      on(12, 22);
+      let conn = await linkBank(alex.id);
+      bank.txns = [bankTxn('a1', 'IRS USATAXPYMT', 10_000, { date: '2026-12-20' })];
+      await services.sync.syncConnection(conn);
+      expect(await irs.owed()).toBe(80_000);
+      on(12, 27);
+      await edit(irs.id, { balanceCents: 40_000 });
+
+      await call(alex, 'DELETE', `/api/connections/${conn}`);
+      conn = await linkBank(alex.id);
+      bank.txns = [bankTxn('b1', 'IRS USATAXPYMT', 10_000, { date: '2026-12-20' })];
+      await services.sync.syncConnection(conn);
+      expect(await txnByExternal('b1')).toMatchObject({ linkedDebtAccountId: irs.id, debtLinkAppliedCents: 10_000 });
+      expect(await db.removedDebtPayment.count({ where: { debtAccountId: irs.id } })).toBe(0);
+      expect(await irs.owed()).toBe(40_000);
+
+      bank.txns.push(bankTxn('b2', 'IRS USATAXPYMT', 10_000, { date: '2026-12-20' }));
+      bank.removed = ['b1'];
+      expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, linked: 1, removed: 1 });
+      expect(await txnByExternal('b2')).toMatchObject({ linkedDebtAccountId: irs.id, debtLinkAppliedCents: null });
+      expect(await irs.owed()).toBe(40_000);
+    });
+
+    it('puts back an earlier payment linked by hand since then when the bank removes it', async () => {
+      const irs = await irsWithRule();
+      on(12, 27);
+      await edit(irs.id, { balanceCents: 40_000 });
+      const conn = await linkBank(alex.id);
+      bank.txns.push(bankTxn('i1', 'IRS USATAXPYMT', 10_000, { date: '2026-12-26' }));
+      await services.sync.syncConnection(conn);
+      const payment = await txnByExternal('i1');
+      await link(alex, payment.id, null);
+      await link(alex, payment.id, irs.id);
+      expect(await irs.owed()).toBe(30_000);
+      bank.removed = ['i1'];
+      await services.sync.syncConnection(conn);
+      expect(await irs.owed()).toBe(40_000);
+    });
+  });
+
   it('refuses rules for debts that are not the owner’s', async () => {
     const blairDebt = await manualDebt(blair, 'Blair Loan', 50_000, 5_000, { isShared: true });
     expect((await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: blairDebt.accountId, pattern: 'LOAN' })).statusCode).toBe(404);

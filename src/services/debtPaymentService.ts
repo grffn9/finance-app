@@ -101,17 +101,20 @@ export interface LinkableDebt {
   id: string;
   /** Added by hand: linking a payment lowers its balance (a bank reports its own debts' balances). */
   isManual: boolean;
-  /** The day it was added (YYYY-MM-DD): a balance typed in then already reflects earlier payments. */
-  addedOn: string;
+  /** The day its balance was last typed in (YYYY-MM-DD): that balance already reflects earlier payments. */
+  balanceTypedOn: string;
 }
+
+/** The day a manual debt's balance was last typed in: when it was corrected, or else when it was added. */
+const balanceTypedOn = (a: { createdAt: Date; balanceTypedAt: Date | null }) => localIsoDay(a.balanceTypedAt ?? a.createdAt);
 
 /** One of `ownerId`'s open debts, or null. */
 export async function ownOpenDebt(db: DbLike, ownerId: string, debtAccountId: string): Promise<LinkableDebt | null> {
   const row = await db.account.findFirst({
     where: { AND: [{ id: debtAccountId }, ownedAccount(ownerId), { isClosed: false, type: { in: [...DEBT_ACCOUNT_TYPES] } }] },
-    select: { id: true, createdAt: true, connection: { select: { provider: true } } },
+    select: { id: true, createdAt: true, balanceTypedAt: true, connection: { select: { provider: true } } },
   });
-  return row ? { id: row.id, isManual: row.connection.provider === MANUAL_PROVIDER, addedOn: localIsoDay(row.createdAt) } : null;
+  return row ? { id: row.id, isManual: row.connection.provider === MANUAL_PROVIDER, balanceTypedOn: balanceTypedOn(row) } : null;
 }
 
 /**
@@ -141,9 +144,9 @@ async function adjustManualBalance(tx: Tx, accountId: string, deltaCents: number
  * Links a payment to a debt (it must not be linked yet). On a debt added by hand the payment comes
  * off the balance, never below 0, and the amount taken off is kept on the transaction so unlinking
  * can put it back. A rule leaves the balance alone when it already reflects the payment: one dated
- * before the debt was added (`debtLinkAppliedCents` null), or one that came off it before its bank was
- * removed and added again (`debtLinkAppliedCents` as it was). False when it isn't a payment toward
- * that debt or something linked it first.
+ * before the day the balance was last typed in (`debtLinkAppliedCents` null), or one that came off it
+ * before its bank was removed and added again (`debtLinkAppliedCents` as it was). False when it isn't
+ * a payment toward that debt or something linked it first.
  */
 export async function linkPayment(
   tx: Tx,
@@ -163,7 +166,7 @@ export async function linkPayment(
   if (debt.isManual) {
     if (source === 'rule') {
       const counted = await takeRemovedPayment(tx, debt.id, payment);
-      if (counted || payment.date < debt.addedOn) {
+      if (counted || payment.date < debt.balanceTypedOn) {
         await tx.transaction.update({ where: { id: payment.id }, data: { debtLinkAppliedCents: counted?.appliedCents ?? null } });
         return true;
       }
@@ -224,6 +227,28 @@ export async function unlinkPayment(tx: Tx, transactionId: string, now: Date, so
 }
 
 /**
+ * Unlinks a payment its bank no longer reports, before it is deleted. What it took off goes back on,
+ * unless a balance typed in since already reflects it: that balance stands, and if the bank sends the
+ * payment again under a new id, a rule takes nothing off for it. One linked by hand after the balance
+ * was typed in did come off it, and a pending one may post with a later date and then count, so both
+ * go back on.
+ */
+export async function unlinkRemovedPayment(tx: Tx, transactionId: string, now: Date): Promise<void> {
+  const row = await tx.transaction.findUnique({
+    where: { id: transactionId },
+    select: { date: true, pending: true, debtLinkSource: true, debtLinkedAt: true, linkedDebt: { select: { createdAt: true, balanceTypedAt: true } } },
+  });
+  const debt = row?.linkedDebt;
+  const typedAt = debt?.balanceTypedAt;
+  if (row && debt && typedAt && !row.pending && row.date < balanceTypedOn(debt)) {
+    // A rule never takes such a payment off the balance typed in; a link by hand does if it came later.
+    const reflected = row.debtLinkSource === 'rule' || (row.debtLinkedAt !== null && row.debtLinkedAt < typedAt);
+    if (reflected) await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkAppliedCents: null } });
+  }
+  await unlinkPayment(tx, transactionId, now, null);
+}
+
+/**
  * Moves a linked payment to a new amount, keeping its link: on a debt added by hand, the difference
  * comes off the balance or goes back on (never below 0). It is unlinked when the new amount is no
  * longer a payment. A payment linked without counting toward the balance (null applied) still doesn't.
@@ -264,15 +289,16 @@ export async function loadAutoLinker(
     where: { userId, debtAccount: { AND: [ownedAccount(userId), { isClosed: false }] } },
     select: {
       id: true, field: true, patternKey: true, amountCents: true, amountToleranceCents: true, createdAt: true, debtAccountId: true,
-      debtAccount: { select: { createdAt: true, connection: { select: { provider: true } } } },
+      debtAccount: { select: { createdAt: true, balanceTypedAt: true, connection: { select: { provider: true } } } },
     },
   });
   if (rules.length === 0) return () => null;
   return (tx) => {
     const rule = pickDebtLinkRule(rules, tx);
     if (!rule) return null;
-    const { createdAt, connection } = rule.debtAccount;
-    return { ruleId: rule.id, debt: { id: rule.debtAccountId, isManual: connection.provider === MANUAL_PROVIDER, addedOn: localIsoDay(createdAt) } };
+    const { debtAccount } = rule;
+    const isManual = debtAccount.connection.provider === MANUAL_PROVIDER;
+    return { ruleId: rule.id, debt: { id: rule.debtAccountId, isManual, balanceTypedOn: balanceTypedOn(debtAccount) } };
   };
 }
 
