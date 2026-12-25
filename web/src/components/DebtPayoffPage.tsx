@@ -19,6 +19,8 @@ interface DebtPayoffPageProps {
   /** Re-reads the plan when the profile (income, tax location) changes. */
   profileData: ProfileData | null;
   refreshKey?: number;
+  /** After a debt is shared or unshared, which Accounts shows too. */
+  onDebtsChanged: () => void;
   onError: (err: unknown) => void;
 }
 
@@ -41,7 +43,7 @@ const monthsText = (n: number | null) => (n === null ? 'Not paid off within 50 y
  * this month. The server rebuilds the plan from current balances on every read, so this page only
  * has to read it again: on open, after a change, when the window regains focus, and every minute.
  */
-export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, refreshKey = 0, onError }: DebtPayoffPageProps) {
+export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, refreshKey = 0, onDebtsChanged, onError }: DebtPayoffPageProps) {
   const [scope, setScope] = useState<Scope>('personal');
   const [busy, setBusy] = useState(false);
 
@@ -140,7 +142,12 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
           <PlanTable
             plan={current}
             meId={me.id}
-            onShare={(d, isShared) => change(() => api.setAccountSharing(d.accountId, isShared))}
+            onShare={(d, isShared) =>
+              change(async () => {
+                await api.setAccountSharing(d.accountId, isShared);
+                onDebtsChanged();
+              })
+            }
           />
         </>
       )}
