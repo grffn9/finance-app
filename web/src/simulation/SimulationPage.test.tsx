@@ -152,6 +152,20 @@ describe('Simulation tab', () => {
     expect(review.queryByText('State')).not.toBeInTheDocument();
   });
 
+  it('lists the missing answers once on every step, inside the card on the Review step', async () => {
+    await openSimulation({}, { openEditMenu: false });
+    const steps = within(screen.getByRole('navigation', { name: 'Question steps' })).getAllByRole('button');
+    for (const step of steps) {
+      await userEvent.click(step);
+      expect(step).toHaveAttribute('aria-current', 'step');
+      // getByRole fails when there are two.
+      const missing = screen.getByRole('region', { name: 'Still needed' });
+      expect(within(missing).getByText('Alex: gross salary')).toBeInTheDocument();
+    }
+    const review = screen.getByRole('region', { name: 'Review & Simulate' });
+    expect(within(review).getByRole('region', { name: 'Still needed' })).toBeInTheDocument();
+  });
+
   it('does not send anything while a field is invalid', async () => {
     const server = await openSimulation();
     await userEvent.type(group('Alex').getByLabelText(/^age$/i), 'fifty');
