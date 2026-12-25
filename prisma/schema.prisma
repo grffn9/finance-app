@@ -184,7 +184,7 @@ model BalanceSnapshot {
 /// Debt payments: `linkedDebtAccountId` names one of the owner's debts this payment went to (linked by
 /// hand, or by a DebtLinkRule during sync). A linked payment never counts toward a category. On a debt
 /// added by hand it also lowered the balance by `debtLinkAppliedCents` (through a new BalanceSnapshot);
-/// unlinking puts that amount back the same way. A bank's debts report their own balance, so 0 there.
+/// unlinking puts that amount back the same way, unless a balance typed in since already reflects it. A bank's debts report their own balance, so 0 there.
 model Transaction {
   id                   String              @id @default(cuid())
   accountId            String?

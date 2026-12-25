@@ -296,6 +296,24 @@ describe('deterministic mode: bonuses', () => {
     expect(months[2]!.bonusNetCents).toBe(1_200_000 - tax);
   });
 
+  it('takes retirement deferrals out of a bonus, matching them only when the plan matches bonuses', () => {
+    // 10% deferred, all Traditional; the employer adds 50% of deferrals up to 6% of pay.
+    const deferring = (matchOnBonus: boolean) =>
+      makeInputs({
+        earners: [earner({ bonusTargetCents: 1_200_000, bonusMonths: [3], contributionBps: 1000, matchBps: 5000, matchCapBps: 600, matchOnBonus })],
+        taxes: { stateTaxBps: 500 },
+      });
+    const [, feb, mar] = runPath(deferring(true), 'minimums-only').months as [MonthRecord, MonthRecord, MonthRecord];
+    // Deferred: $1,000 of salary and $1,200 of the bonus. Match: 50% of $600, and 50% of $720.
+    expect(mar).toMatchObject({ contributionsCents: 220_000, matchCents: 66_000 });
+    expect(mar.traditionalCents - feb.traditionalCents).toBe(286_000);
+    // $12,000 − $1,200 deferred − 22% federal and 5% state on the other $10,800 − 7.65% payroll tax on all of it.
+    expect(mar.bonusNetCents).toBe(1_200_000 - 120_000 - 237_600 - 54_000 - 91_800);
+
+    const unmatched = runPath(deferring(false), 'minimums-only').months[2]!;
+    expect(unmatched).toMatchObject({ contributionsCents: 220_000, matchCents: 30_000, bonusNetCents: mar.bonusNetCents });
+  });
+
   it('raises the target bonus with pay each January', () => {
     const inputs = makeInputs({ earners: [earner({ annualRaiseBps: 300, bonusTargetCents: 1_200_000, bonusMonths: [3] })] });
     const months = runPath(inputs, 'minimums-only').months;
@@ -341,6 +359,16 @@ describe('deterministic mode: assets and net worth', () => {
     expect(m.netWorthCents).toBe(Object.values(expected).reduce((s, x) => s + x, 0) - 1_000_000);
   });
 
+  it('grows an invested HSA with the market instead of the savings APY', () => {
+    const inputs = makeInputs({
+      earners: [earner({ grossSalaryCents: 0 })],
+      assets: { savingsApyBps: 400, hsaCents: 100_000, hsaInvested: true },
+      simulation: { returnMeanBps: 1200 },
+    });
+    // 12% a year is 1.12^(1/12) − 1 = 0.9489% a month. The 4% APY would make it $1,003.33.
+    expect(runPath(inputs, 'minimums-only').months[0]!.hsaCents).toBe(100_949);
+  });
+
   it('records required obligations, card utilization, the cash buffer in months, and open debts', () => {
     const inputs = makeInputs({ debts: [card(), loan()], spending: { essentialMonthlyCents: 100_000 }, assets: { cashCents: 300_000 } });
     const m = runPath(inputs, 'minimums-only').months[0]!;
@@ -367,6 +395,14 @@ describe('job loss and retirement', () => {
     // Severance: 4 weeks of $120,000. Benefits: $500 a week (52/12 weeks a month) until 8 weeks are used.
     expect(months.map((m) => m.grossPayCents)).toEqual([1_000_000, 923_077 + 216_667, 183_333, 0, 1_000_000]);
     expect(months.map((m) => m.spendingCents)).toEqual([100_000, 50_000, 50_000, 50_000, 100_000]);
+  });
+
+  it('takes supplemental income tax and payroll tax out of severance', () => {
+    const inputs = makeInputs({ earners: [earner({ severanceWeeks: 26 })], taxes: { stateTaxBps: 500 } });
+    const m = runPath(inputs, 'minimums-only', outIn(inputs, [1])).months[1]!;
+    // Half of $120,000, less 22% federal, 5% state and 7.65% payroll tax.
+    const tax = 1_320_000 + 300_000 + 459_000;
+    expect(m).toMatchObject({ grossPayCents: 6_000_000, taxCents: tax, netPayCents: 6_000_000 - tax });
   });
 
   it('ends a contract on schedule in deterministic mode, unless an extension is more likely than not', () => {
@@ -399,6 +435,19 @@ describe('job loss and retirement', () => {
     const months = runPath(inputs, 'minimums-only').months;
     expect(months.length).toBe(36);
     expect([months[11]!.grossPayCents, months[12]!.grossPayCents]).toEqual([2_000_000, 1_000_000 + 200_000]);
+  });
+
+  it('pays nothing between retiring before 62 and Social Security starting at 62', () => {
+    const inputs = makeInputs({
+      earners: [
+        earner({ userId: 'u_older', age: 60, retirementAge: 61, socialSecurityMonthlyCents: 200_000 }),
+        // Unpaid, but working three years, so the horizon reaches the older earner's 62nd birthday.
+        earner({ userId: 'u_younger', grossSalaryCents: 0, age: 40, retirementAge: 43 }),
+      ],
+    });
+    const pay = runPath(inputs, 'minimums-only').months.map((m) => m.grossPayCents);
+    // Retires after 12 months, and turns 62 after 24.
+    expect([pay[11], pay[12], pay[23], pay[24]]).toEqual([1_000_000, 0, 0, 200_000]);
   });
 
   it('raises Social Security with inflation each January, from the amount entered in today’s dollars', () => {
@@ -456,6 +505,39 @@ describe('deterministic mode: shortfalls and missed payments', () => {
     // The loan is still part of the account: the balance counts it until it's repaid.
     expect(m0.traditionalCents).toBe(1_000_000);
     expect(m1.retirementLoanCents).toBeGreaterThan(100_000);
+  });
+
+  it('returns each 401(k) loan payment, interest included, to the account', () => {
+    // Out of work for the first month, when a $1,000 expense takes a loan; paid from salary after that.
+    const inputs = makeInputs({
+      earners: [earner({ planOffersLoans: true, jobEnd: { month: '2026-12', extensionChanceBps: 0 }, jobLossMonths: 1 })],
+      assets: { traditionalCents: 1_000_000 },
+      spending: { plannedExpenses: [{ label: 'Repair', month: '2027-01', amountCents: 100_000 }] },
+    });
+    const [m0, m1] = runPath(inputs, 'minimums-only').months as [MonthRecord, MonthRecord];
+    expect(m0).toMatchObject({ retirementLoanCents: 100_000, traditionalCents: 1_000_000 });
+    // $1,000 at 8.5% over 60 months is $20.52 a month, $7.08 of it interest at first. The account
+    // gets all $20.52 back and is owed $13.44 less, so it's ahead by the interest.
+    expect(m1).toMatchObject({ retirementLoanCents: 100_000 + 708 - 2_052, traditionalCents: 1_000_708 });
+  });
+
+  it('returns a partial 401(k) loan payment to the account too', () => {
+    const inputs = makeInputs({
+      earners: [earner({ grossSalaryCents: 0, planOffersLoans: true })],
+      assets: { traditionalCents: 20_000 },
+      spending: {
+        plannedExpenses: [
+          { label: 'Repair', month: '2027-01', amountCents: 10_000 },
+          { label: 'Repair', month: '2027-02', amountCents: 7_900 },
+        ],
+      },
+    });
+    const [m0, m1] = runPath(inputs, 'minimums-only').months as [MonthRecord, MonthRecord];
+    expect(m0).toMatchObject({ retirementLoanCents: 10_000, traditionalCents: 20_000 });
+    // The $100 not lent is withdrawn and nets $80 after 10% tax and the 10% penalty. $79 is spent, and
+    // the last $1 goes toward the $2.06 loan payment: owed $100 + $0.71 interest − $1, plus the $1 returned.
+    expect(m1.events.missedPayments).toEqual(['401k-loan']);
+    expect(m1).toMatchObject({ retirementLoanCents: 9_971, traditionalCents: 10_071 });
   });
 
   it('withdraws from the 401(k) last, grossed up for income tax and the 10% penalty before 59½', () => {
