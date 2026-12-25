@@ -205,7 +205,8 @@ and a fake Plaid. The dashboard lives in `web/src/`: `api.ts` is the typed API c
 and `format.ts` are pure helpers, `plaid.ts` wraps Link, and tests sit next to the code.
 
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests and typecheck,
-and builds the Android debug APK, on every pull request and every push to `main`. It needs no secrets.
+and builds the Android debug APK, on every pull request and every push to `main`. Once the tests pass it
+builds the Docker image and tries it out, and on `main` it publishes that image. It needs no secrets.
 
 ## License
 
