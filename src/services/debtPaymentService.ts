@@ -330,8 +330,14 @@ export class DebtPaymentService {
         if (rule && debt) await tx.debtLinkRule.create({ data: ruleData(ownerId, debt.id, rule) });
         await tx.transaction.update({ where: { id: transactionId }, data: { userId: ownerId } });
         if (debt && payment.linkedDebtAccountId === debt.id) {
-          // Already linked there: it is now the owner's choice, so rules leave it alone.
-          await tx.transaction.update({ where: { id: transactionId }, data: { debtLinkSource: 'user', debtLinkRuleId: null } });
+          // Already linked there: it is now the owner's choice, so rules leave it alone. If the balance
+          // was typed in since and reflects the payment, record that it doesn't count it: the source and
+          // link date no longer tell once a rule's link becomes the owner's.
+          const row = await tx.transaction.findUniqueOrThrow({ where: { id: transactionId }, select: linkSelect });
+          await tx.transaction.update({
+            where: { id: transactionId },
+            data: { debtLinkSource: 'user', debtLinkRuleId: null, ...(typedBalanceReflects(row) ? { debtLinkAppliedCents: null } : {}) },
+          });
           return;
         }
         await unlinkPayment(tx, transactionId, now, 'user');
