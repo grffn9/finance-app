@@ -101,6 +101,95 @@ describe('linking a bank through Plaid', () => {
   });
 });
 
+describe('a bank whose name could not be looked up while linking', () => {
+  const PLACEHOLDER = { institutionId: null, institutionName: 'Unknown institution' };
+  const down = async (): Promise<never> => {
+    throw plaidError('INSTITUTION_ERROR', 'INSTITUTION_DOWN');
+  };
+
+  /** Links a bank while Plaid can't say which one it is. `itemGet` then answers what the test sets. */
+  async function linkUnnamed() {
+    const itemGet = vi.fn(down as () => Promise<unknown>);
+    const service = connectionService(fakeClient({ itemGet }));
+    const user = await db.user.create({ data: { displayName: 'Test User' } });
+    const { connectionId } = await service.plaidExchange(user.id, 'public-1');
+    expect(await stored()).toMatchObject(PLACEHOLDER);
+    itemGet.mockClear();
+    return { itemGet, connectionId, reconnect: () => service.reauthComplete(user.id, connectionId) };
+  }
+  const stored = () => db.connection.findFirstOrThrow();
+  const sync = (client: PlaidApi, connectionId: string) => {
+    const plaid = new PlaidProvider(client, {} as Env);
+    return new SyncService(db, { plaid, get: () => plaid } as Providers, cipher, silent).syncConnection(connectionId);
+  };
+
+  it('gets its real name and ID from a later sync', async () => {
+    const { connectionId } = await linkUnnamed();
+
+    expect(await sync(fakeClient(), connectionId)).toMatchObject({ ok: true });
+
+    expect(await stored()).toMatchObject({ institutionId: 'ins_1', institutionName: 'Looked Up Bank' });
+  });
+
+  it('gets its real name and ID from Reconnect', async () => {
+    const { itemGet, reconnect } = await linkUnnamed();
+    itemGet.mockResolvedValue({ data: { item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } } });
+
+    expect(await reconnect()).toMatchObject({ ok: true });
+
+    expect(await stored()).toMatchObject({ institutionId: 'ins_1', institutionName: 'Looked Up Bank' });
+  });
+
+  it('is linked under its real name when the first sync can look it up', async () => {
+    const itemGet = vi.fn(async (): Promise<unknown> => ({ data: { item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } } }));
+    itemGet.mockImplementationOnce(down);
+    const user = await db.user.create({ data: { displayName: 'Test User' } });
+
+    const res = await connectionService(fakeClient({ itemGet })).plaidExchange(user.id, 'public-1');
+
+    expect(res.institutionName).toBe('Looked Up Bank');
+  });
+
+  it('keeps the placeholder, and the synced data, when the lookup fails again', async () => {
+    const { connectionId } = await linkUnnamed();
+    const itemGet = vi.fn(down);
+    const transactionsSync = async () => ({ data: { added: [], modified: [], removed: [], next_cursor: 'c2', has_more: false } });
+
+    expect(await sync(fakeClient({ itemGet, transactionsSync }), connectionId)).toMatchObject({ ok: true, status: 'active' });
+
+    expect(itemGet).toHaveBeenCalledTimes(1);
+    expect(await stored()).toMatchObject({ ...PLACEHOLDER, status: 'active', lastSyncError: null, transactionsCursor: 'c2' });
+  });
+
+  it('is looked up only after the synced data is stored, and without a long wait', async () => {
+    const { connectionId } = await linkUnnamed();
+    let cursorAtLookup: string | null = null;
+    const itemGet = vi.fn(async (_request?: unknown, _options?: { timeout?: number }) => {
+      cursorAtLookup = (await stored()).transactionsCursor;
+      return down();
+    });
+    const transactionsSync = async () => ({ data: { added: [], modified: [], removed: [], next_cursor: 'c2', has_more: false } });
+
+    await sync(fakeClient({ itemGet, transactionsSync }), connectionId);
+
+    expect(cursorAtLookup).toBe('c2');
+    expect(itemGet.mock.calls[0]![1]?.timeout).toBeLessThanOrEqual(5_000);
+  });
+
+  it('is not looked up again once it has a name', async () => {
+    const { connectionId } = await linkUnnamed();
+    await sync(fakeClient(), connectionId);
+    const itemGet = vi.fn(down);
+    const institutionsGetById = vi.fn(down);
+
+    expect(await sync(fakeClient({ itemGet, institutionsGetById }), connectionId)).toMatchObject({ ok: true });
+
+    expect(itemGet).not.toHaveBeenCalled();
+    expect(institutionsGetById).not.toHaveBeenCalled();
+    expect(await stored()).toMatchObject({ institutionId: 'ins_1', institutionName: 'Looked Up Bank' });
+  });
+});
+
 describe('the webhook address given to Plaid', () => {
   const webhookFor = async (PUBLIC_BASE_URL: string) => {
     const env = loadEnv({

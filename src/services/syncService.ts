@@ -8,11 +8,12 @@ import {
   type NormalizedDebtProfile,
   type ProviderName,
   type TransactionSyncResult,
+  UNKNOWN_INSTITUTION_NAME,
 } from '../domain/types.js';
 import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
-import { ProviderError } from '../providers/types.js';
+import { type DataProvider, ProviderError, type ProviderCredentials } from '../providers/types.js';
 import { changeSplitAmount, loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
 import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
@@ -134,9 +135,25 @@ export class SyncService {
       });
 
       this.log.info({ connectionId, provider: conn.provider, ...stats }, 'sync ok');
+      if (conn.institutionName === UNKNOWN_INSTITUTION_NAME) await this.fillInstitution(connectionId, provider, creds);
       return { connectionId, ok: true, status: 'active', accounts: accounts.length, ...stats };
     } catch (err) {
       return this.handleFailure(conn, err);
+    }
+  }
+
+  /** Runs once the sync's data is stored, and never throws: a missing name must not turn a good sync into a failed one. */
+  private async fillInstitution(connectionId: string, provider: DataProvider, creds: ProviderCredentials): Promise<void> {
+    try {
+      const found = await provider.lookUpInstitution?.(creds);
+      if (!found?.institutionName) return;
+      // updateMany: the connection may have been removed, or named by a re-link, meanwhile.
+      await this.db.connection.updateMany({
+        where: { id: connectionId, institutionName: UNKNOWN_INSTITUTION_NAME },
+        data: { institutionId: found.institutionId ?? undefined, institutionName: found.institutionName },
+      });
+    } catch (err) {
+      this.log.warn({ connectionId, err: err instanceof Error ? err.message : String(err) }, 'could not fill in the bank name');
     }
   }
 
