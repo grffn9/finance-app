@@ -772,7 +772,7 @@ async function capacityFor(
   const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId && d.responsibility === null).reduce((s, d) => s + (d.minimumPaymentCents ?? 0), 0);
   const activeTargetsMonthlyCents = targets.filter((t) => t.userId === userId && !t.isArchived).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
   // Taxed for the summary's own day, like the server: a new year can change take-home.
-  const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, new Date(`${asOf}T12:00:00Z`)).monthlyNetCents;
+  const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, asOf).monthlyNetCents;
   return {
     userId, monthlyGrossIncomeCents: profile.incomeCents, estimatedMonthlyTakeHomeCents: takeHome, minimumDebtPaymentsCents,
     activeTargetsMonthlyCents, ...debtPaydownCapacity(takeHome, minimumDebtPaymentsCents, activeTargetsMonthlyCents),

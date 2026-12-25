@@ -1,5 +1,6 @@
 import type { Db } from '../db.js';
 import { API_KEY_VIEWER, type Viewer, visibleAccounts } from '../domain/ownership.js';
+import { localIsoDay } from '../domain/spending.js';
 import { DEBT_ACCOUNT_TYPES, type AccountType, isSavingsSubtype, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
 import { type DebtService, paidByHousehold, type TermSource } from '../services/debtService.js';
 import {
@@ -97,7 +98,10 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     (u) => viewer.kind === 'apiKey' || u.id === viewer.userId || owners.has(u.id),
   );
 
-  const since = new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+  // The server's local day, as for debts, budgets and bills.
+  const asOf = localIsoDay(today);
+  const [year, month] = asOf.split('-').map(Number) as [number, number];
+  const since = new Date(Date.UTC(year - 1, month - 2, 1)).toISOString().slice(0, 10);
   // Only transactions on accounts the viewer sees whole: one shared on its own, from a private account,
   // would skew income and spending detection with a partial picture.
   const rows = await db.transaction.findMany({
@@ -117,7 +121,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     })
   ).map((t) => t.paymentMatch!);
 
-  const incomeStreams = detectIncomeStreams(txns, today).map((s) => {
+  const incomeStreams = detectIncomeStreams(txns, asOf).map((s) => {
     const a = byId.get(s.accountId)!;
     return { ...s, ownerUserId: ownerOf(a), accountName: a.name, institutionName: a.connection.institutionName };
   });
@@ -157,7 +161,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
       dueDay: v.manualPaymentDueDay ?? dayOf(v.nextPaymentDueDate),
       isOverdue: v.isOverdue,
       paidInFull: v.type === 'credit' && p ? cardPaidInFull(p) : null,
-      remainingTermMonths: monthsUntil(maturity, today),
+      remainingTermMonths: monthsUntil(maturity, asOf),
       loanDetails,
     };
   });
@@ -198,10 +202,10 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const limit = cards.reduce((s, d) => s + d.creditLimitCents!, 0);
 
   return {
-    asOf: today.toISOString().slice(0, 10),
+    asOf,
     users,
     incomeStreams,
-    spending: summarizeSpending(txns, today, paymentMatches),
+    spending: summarizeSpending(txns, asOf, paymentMatches),
     debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type) && !paidByOthers.has(d.accountId)),
     assets: {
       cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0) + manualCashCents,

@@ -88,9 +88,9 @@ function frequencyOf(dates: string[]): PayFrequency {
   return 'UNKNOWN';
 }
 
-/** Recurring paychecks over the last 12 months, grouped by account and payer, largest monthly pay first. */
-export function detectIncomeStreams(txns: DeriveTxn[], today: Date): IncomeStream[] {
-  const since = isoDay(new Date(today.getTime() - 365 * DAY_MS));
+/** Recurring paychecks over the 12 months before `today` (YYYY-MM-DD), grouped by account and payer, largest monthly pay first. */
+export function detectIncomeStreams(txns: DeriveTxn[], today: string): IncomeStream[] {
+  const since = isoDay(new Date((dayNumber(today) - 365) * DAY_MS));
   const groups = new Map<string, DeriveTxn[]>();
   for (const t of txns) {
     if (!isWageDeposit(t) || t.date < since) continue;
@@ -163,7 +163,7 @@ const SEASONAL_FACTOR = 1.25;
 const monthKey = (year: number, monthIndex: number) => isoDay(new Date(Date.UTC(year, monthIndex, 1))).slice(0, 7);
 
 /**
- * Average monthly spending over the last 12 full calendar months, split into essential and
+ * Average monthly spending over the 12 full calendar months before `today`'s (YYYY-MM-DD), split into essential and
  * discretionary. Refunds net against spending; income is left out, and so are transfers and debt
  * payments (`spendingExclusion`; debts are modelled separately).
  *
@@ -171,10 +171,9 @@ const monthKey = (year: number, monthIndex: number) => isoDay(new Date(Date.UTC(
  * payments (an IRS installment plan shows up as a tax payment). A transaction whose description or
  * merchant contains one, ignoring case, is a debt payment, so it isn't counted again as spending.
  */
-export function summarizeSpending(txns: DeriveTxn[], today: Date, paymentMatches: string[] = []): SpendingSummary | null {
-  const y = today.getUTCFullYear();
-  const m = today.getUTCMonth();
-  const window = Array.from({ length: 12 }, (_, i) => monthKey(y, m - 12 + i));
+export function summarizeSpending(txns: DeriveTxn[], today: string, paymentMatches: string[] = []): SpendingSummary | null {
+  const [y, m] = today.split('-').map(Number) as [number, number];
+  const window = Array.from({ length: 12 }, (_, i) => monthKey(y, m - 13 + i));
   const totals = new Map(window.map((k) => [k, { month: k, essentialCents: 0, discretionaryCents: 0 }]));
   const matches = paymentMatches.map(matchKey);
 
@@ -267,10 +266,11 @@ export function classifyRetirement(type: string, subtype: string | null): Retire
   return null;
 }
 
-/** Monthly payments left through a maturity date (a payment on the maturity day's date each month). */
-export function monthsUntil(date: string | null, today: Date): number | null {
+/** Monthly payments left from `today` through a maturity date, both YYYY-MM-DD (a payment on the maturity day's date each month). */
+export function monthsUntil(date: string | null, today: string): number | null {
   if (!date) return null;
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
-  const diff = (y - today.getUTCFullYear()) * 12 + (m - 1 - today.getUTCMonth()) + (d > today.getUTCDate() ? 1 : 0);
+  const [ty, tm, td] = today.split('-').map(Number) as [number, number, number];
+  const diff = (y - ty) * 12 + (m - tm) + (d > td ? 1 : 0);
   return Math.max(0, diff);
 }

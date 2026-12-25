@@ -237,7 +237,7 @@ describe('Category targets CRUD & period summaries', () => {
     const dining = await newTarget(alex, 'Dining Out', 'monthly', 20_000);
     await newTarget(alex, 'Groceries', 'weekly', 10_000); // monthly equivalent = Math.round(10000 * 52 / 12) = 43333
 
-    const expectedTakeHome = estimateMonthlyAfterTaxCents(600_000, 0, new Date('2026-12-17T12:00:00Z')).monthlyNetCents;
+    const expectedTakeHome = estimateMonthlyAfterTaxCents(600_000, 0, '2026-12-17').monthlyNetCents;
     expect((await summary(alex)).capacity).toMatchObject({
       userId: alex.id,
       monthlyGrossIncomeCents: 600_000,

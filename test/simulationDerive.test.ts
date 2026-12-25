@@ -8,7 +8,7 @@ import {
   summarizeSpending,
 } from '../src/simulation/derive.js';
 
-const today = new Date('2026-11-07T12:00:00Z');
+const today = '2026-11-07';
 
 let seq = 0;
 const tx = (over: Partial<DeriveTxn>): DeriveTxn => ({
