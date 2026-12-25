@@ -84,12 +84,21 @@ export function pickRule<R extends RuleLike>(rules: readonly R[], tx: TextFields
 }
 
 /**
+ * A `*` with no merchant after it, and the rest of the line: the next word has a digit in it (a
+ * reference code, "AMZN Mktp US*2K4AB1CD3") or there is none. A short number before another word is
+ * read as a name ("TST* 5 GUYS").
+ */
+const STAR_CODE = /\s*\*[\s*]*(?:$|(?![\s*]|\d[^\s*]{0,2}\s+[a-z])[^\s*]*\d.*$)/i;
+
+/**
  * A starting point for a rule's text from a bank description: drops store numbers and reference codes
- * at the end ("TRADER JOES #123" → "TRADER JOES"). The user can always change it.
+ * at the end ("TRADER JOES #123" → "TRADER JOES") and keeps a merchant billed through a payment service
+ * ("PAYPAL *NETFLIX"). What is left is still text from the description, so a rule or bill made from it
+ * matches. The user can always change it.
  */
 export function suggestRulePattern(tx: TextFields): string {
   if (tx.merchantName?.trim()) return tx.merchantName.trim();
-  const cut = tx.description.replace(/\s*[#*].*$/, '').replace(/(\s+[\w-]*\d[\w-]*)+$/, '').trim();
+  const cut = tx.description.replace(/\s*#.*$/, '').replace(STAR_CODE, '').replace(/(\s+[\w-]*\d[\w-]*)+$/, '').trim();
   return cut || tx.description.trim();
 }
 
