@@ -191,3 +191,48 @@ describe('Paid off and the Debt Payoff plan', () => {
     expect(screen.getByText(/minimums freed by paid-off debts/i).nextElementSibling).toHaveTextContent('$100.00');
   });
 });
+
+describe('Accounts after a linked payment changes', () => {
+  /** What Accounts shows as owed: in total and on the dental debt. */
+  const expectOwed = async (total: string, dentalOwed: string) => {
+    await user.click(screen.getByRole('tab', { name: 'Accounts' }));
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Total owed' })).toHaveTextContent(total));
+    expect(within(cardOf('Dental Plan')).getByText('Owed').nextElementSibling).toHaveTextContent(dentalOwed);
+  };
+  const backToSpending = async (description: string) => {
+    await user.click(screen.getByRole('tab', { name: 'Spending' }));
+    return waitFor(() => rowOf(description));
+  };
+  async function linkToDental(description: string) {
+    const dialog = await openLink(description);
+    await user.selectOptions(within(dialog).getByLabelText(/^debt$/i), 'acc_dental');
+    await user.click(within(dialog).getByRole('button', { name: /^link payment$/i }));
+    await waitFor(() => expect(rowOf(description)).toHaveTextContent('Paid to Dental Plan'));
+  }
+
+  it('shows the new balance after linking, and the old one again after unlinking', async () => {
+    const { server } = setup();
+    server.transactions.push(bankTxn('tx_pmt', 'DENTAL OFFICE PMT 0423', 5_000));
+    await openSpending(user, 'Health');
+    await linkToDental('DENTAL OFFICE PMT 0423');
+    await expectOwed('$2,250.00', '$250.00');
+
+    const row = await backToSpending('DENTAL OFFICE PMT 0423');
+    await user.click(within(row).getByRole('button', { name: /^unlink$/i }));
+    await waitFor(() => expect(rowOf('DENTAL OFFICE PMT 0423')).toHaveTextContent(/debt payment · not spending/i));
+    await expectOwed('$2,300.00', '$300.00');
+  });
+
+  it('puts the balance back after a linked purchase is deleted', async () => {
+    setup();
+    await openSpending(user, 'Health');
+    await savePurchase(await fillPurchase('Check to Dental Office', '100.00', 'ct_health', user), user);
+    await linkToDental('Check to Dental Office');
+    await expectOwed('$2,200.00', '$200.00');
+
+    const row = await backToSpending('Check to Dental Office');
+    await user.click(within(row).getByRole('button', { name: /^delete$/i }));
+    await waitFor(() => expect(screen.queryByText('Check to Dental Office')).not.toBeInTheDocument());
+    await expectOwed('$2,300.00', '$300.00');
+  });
+});

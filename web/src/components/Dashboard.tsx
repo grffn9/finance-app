@@ -410,6 +410,11 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             me={me}
             profileData={profileData}
             refreshKey={linkRevision}
+            onDebtsChanged={() => {
+              // The view may have changed while the payment was being saved.
+              const id = activeUser.current;
+              if (id) void run(() => reload(id));
+            }}
             onError={handleError}
           />
         )}

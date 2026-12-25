@@ -56,11 +56,16 @@ export function usePayoffPlans(api: Api) {
   return { plans, errors, ready, refresh };
 }
 
-/** API calls that can change a payment plan: balances, debts, sharing, income, targets, the plan itself. */
+/**
+ * API calls that can change the signed-in member's payment plans: balances (linked payments too), debts, sharing,
+ * income, targets, the plan itself. Their paychecks in the household plan count as income only while they are a
+ * member of it, so joining and leaving are here; approving somebody else is not.
+ */
 const PLAN_CHANGES = [
   'setConnectionSharing', 'setAccountSharing', 'saveDebtTerms', 'setDebtResponsibility', 'addManualDebt', 'updateManualDebt', 'deleteManualDebt', 'syncConnection',
   'removeConnection', 'exchangePublicToken', 'completeReauth', 'updateProfile', 'saveProfile', 'createCategoryTarget', 'updateCategoryTarget',
   'archiveCategoryTarget', 'unarchiveCategoryTarget', 'setCategoryTargetSharing', 'activatePayoffStrategy', 'setExtraOverride',
+  'linkTransactionToDebt', 'deleteManualTransaction', 'createPlanIncome', 'updatePlanIncome', 'deletePlanIncome', 'joinHouseholdPlan', 'removePlanMember',
 ] as const satisfies ReadonlyArray<keyof Api>;
 
 /**

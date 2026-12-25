@@ -21,6 +21,8 @@ interface SpendingPageProps {
   /** Reloads the summary when the profile (income, tax location) changes. */
   profileData: ProfileData | null;
   refreshKey?: number;
+  /** After a payment is linked, unlinked or deleted, which can change a debt's balance. */
+  onDebtsChanged: () => void;
   onError: (err: unknown) => void;
 }
 
@@ -153,7 +155,7 @@ interface LoadedSpending {
   debts: Debt[] | null;
 }
 
-export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: SpendingPageProps) {
+export function SpendingPage({ api, me, profileData, refreshKey = 0, onDebtsChanged, onError }: SpendingPageProps) {
   const [scope, setScope] = useState<Scope>('household');
   const [loaded, setLoaded] = useState<LoadedSpending | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -240,6 +242,17 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
     }
   };
 
+  const unlink = (tx: Transaction) =>
+    change(async () => {
+      await api.linkTransactionToDebt(tx.id, null);
+      onDebtsChanged();
+    });
+  const deletePurchase = (tx: Transaction) =>
+    change(async () => {
+      await api.deleteManualTransaction(tx.id);
+      if (tx.linkedDebtAccountId !== null) onDebtsChanged();
+    });
+
   const logPurchaseButton = (
     <button type="button" onClick={() => setPurchaseModalOpen(true)}>Log purchase</button>
   );
@@ -325,6 +338,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           onSubmit={async ({ debtAccountId, rule }) => {
             // One request: the rule and the link are saved together, or (say, a duplicate rule) neither is.
             await api.linkTransactionToDebt(linking.id, debtAccountId, rule ?? undefined);
+            onDebtsChanged();
             setLinking(null);
             await reload();
           }}
@@ -444,10 +458,10 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                               <IconButton icon="repeat" label="Mark recurring" onClick={() => setMarkingRecurring(tx)} />
                             )}
                             {mine && tx.linkedDebtAccountId !== null && (
-                              <IconButton icon="unlink" label="Unlink" onClick={() => void change(() => api.linkTransactionToDebt(tx.id, null))} />
+                              <IconButton icon="unlink" label="Unlink" onClick={() => void unlink(tx)} />
                             )}
                             {mine && tx.isManual && (
-                              <IconButton icon="trash" label="Delete" danger onClick={() => void change(() => api.deleteManualTransaction(tx.id))} />
+                              <IconButton icon="trash" label="Delete" danger onClick={() => void deletePurchase(tx)} />
                             )}
                           </span>
                         </td>
