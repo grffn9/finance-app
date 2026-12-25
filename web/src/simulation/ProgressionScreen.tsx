@@ -24,6 +24,8 @@ export interface ProgressionScreenProps {
   busy?: boolean;
   /** The saved answers are still loading, so they can't be sent yet. */
   locked?: boolean;
+  /** Asked before the step's fields go off screen; false keeps them there (one of them is invalid). */
+  mayLeaveStep?: () => boolean;
   onSimulate: (e: FormEvent) => void;
   onSaveDraft: () => void;
   onOpenEditMenu: () => void;
@@ -44,6 +46,7 @@ export function ProgressionScreen({
   missing = [],
   busy = false,
   locked = false,
+  mayLeaveStep = () => true,
   onSimulate,
   onSaveDraft,
   onOpenEditMenu,
@@ -183,16 +186,8 @@ export function ProgressionScreen({
   const isLastStep = currentStepIndex === totalSteps - 1;
   const progressPercent = Math.round(((currentStepIndex + 1) / totalSteps) * 100);
 
-  const handleNext = () => {
-    if (!isLastStep) {
-      setStepIndex((i) => Math.min(i + 1, totalSteps - 1));
-    }
-  };
-
-  const handleBack = () => {
-    if (!isFirstStep) {
-      setStepIndex((i) => Math.max(i - 1, 0));
-    }
+  const goToStep = (index: number) => {
+    if (index !== currentStepIndex && mayLeaveStep()) setStepIndex(index);
   };
 
   const sectionProps = { view, form, update };
@@ -207,7 +202,7 @@ export function ProgressionScreen({
             </span>
             <span className="sim-step-title">{currentStep.title}</span>
           </div>
-          <button type="button" className="sim-btn-edit-all" onClick={onOpenEditMenu}>
+          <button type="button" className="sim-btn-edit-all" onClick={() => mayLeaveStep() && onOpenEditMenu()}>
             Edit all inputs
           </button>
         </div>
@@ -232,7 +227,7 @@ export function ProgressionScreen({
                 key={s.id}
                 type="button"
                 className={`sim-step-dot ${isCurrent ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
-                onClick={() => setStepIndex(idx)}
+                onClick={() => goToStep(idx)}
                 aria-label={`Go to ${s.title}`}
                 aria-current={isCurrent ? 'step' : undefined}
               >
@@ -257,14 +252,14 @@ export function ProgressionScreen({
 
       <footer className="sim-progression-footer card">
         <div className="sim-progression-nav-buttons">
-          <button type="button" onClick={handleBack} disabled={isFirstStep}>
+          <button type="button" onClick={() => goToStep(currentStepIndex - 1)} disabled={isFirstStep}>
             Back
           </button>
           <button type="button" onClick={onSaveDraft} disabled={busy || locked}>
             Save draft
           </button>
           {!isLastStep ? (
-            <button type="button" className="primary" onClick={handleNext}>
+            <button type="button" className="primary" onClick={() => goToStep(currentStepIndex + 1)}>
               Next
             </button>
           ) : (

@@ -39,6 +39,9 @@ export function SimulationPage({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [invalid, setInvalid] = useState(false);
+  /** Times something was refused because of an invalid field; each one moves focus to the first of them. */
+  const [refusals, setRefusals] = useState(0);
+  const page = useRef<HTMLDivElement>(null);
   const [run, setRun] = useState<RunView | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [editMenuOpen, setEditMenuOpen] = useState(defaultEditMenuOpen);
@@ -140,15 +143,34 @@ export function SimulationPage({
     });
   }, []);
 
+  /**
+   * True when every field on screen is valid. Otherwise shows what to fix and returns false. Asked before
+   * sending, and before anything that takes fields off the screen: a field's rejected text and error go
+   * with it, which would leave the last value it accepted (25% of a typed 250%) looking like the answer.
+   */
+  function checkFields(): boolean {
+    const ok = Object.keys(errors).length === 0;
+    setInvalid(!ok);
+    if (!ok) {
+      setSubmitted(true);
+      setRefusals((n) => n + 1);
+    }
+    return ok;
+  }
+
+  useEffect(() => {
+    if (refusals > 0) page.current?.querySelector<HTMLElement>('.sim-fields [aria-invalid="true"]')?.focus();
+  }, [refusals]);
+
+  const closeEditMenu = () => {
+    if (checkFields()) setEditMenuOpen(false);
+  };
+
   /** Shared by both buttons: refuses to send while any field is invalid. */
   async function send(action: (form: SimulationForm) => Promise<void>) {
     setSubmitted(true);
     setNotice(null);
-    if (Object.keys(errors).length) {
-      setInvalid(true);
-      return;
-    }
-    setInvalid(false);
+    if (!checkFields()) return;
     setBusy(true);
     try {
       await action(form!);
@@ -187,7 +209,7 @@ export function SimulationPage({
 
   return (
     <FormCtx.Provider value={ctx}>
-      <div className="sim-page">
+      <div className="sim-page" ref={page}>
         <PageHeader title="Simulation" description="Compare strategies for debt, savings and investing across many random futures." />
         {!editMenuOpen ? (
           <ProgressionScreen
@@ -199,10 +221,11 @@ export function SimulationPage({
             locked={locked}
             onSimulate={simulate}
             onSaveDraft={() => void saveDraft()}
+            mayLeaveStep={checkFields}
             onOpenEditMenu={() => setEditMenuOpen(true)}
           />
         ) : (
-          <Modal label="Edit simulation inputs" onClose={() => setEditMenuOpen(false)}>
+          <Modal label="Edit simulation inputs" onClose={closeEditMenu}>
             <div className="sim-edit-overlay-content">
               <header className="sim-edit-overlay-header">
                 <div>
@@ -212,7 +235,7 @@ export function SimulationPage({
                 <button
                   type="button"
                   className="sim-btn-close-edit"
-                  onClick={() => setEditMenuOpen(false)}
+                  onClick={closeEditMenu}
                   aria-label="Close edit menu"
                 >
                   Close
@@ -263,7 +286,7 @@ export function SimulationPage({
                   )}
                   <div className="sim-footer-actions">
                     <span className="muted">Simulate saves your answers too.</span>
-                    <button type="button" onClick={() => setEditMenuOpen(false)}>
+                    <button type="button" onClick={closeEditMenu}>
                       Close
                     </button>
                     <button type="button" onClick={() => void saveDraft()} disabled={busy || locked}>
