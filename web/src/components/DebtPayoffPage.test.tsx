@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { App } from '../App';
 import { formatCents } from '../format';
-import { SAM, deferred, fakeServer, reply, ALEX } from '../test/fakeServer';
+import { SAM, deferred, fakeServer, reply, ALEX, type FakeRequest } from '../test/fakeServer';
 import { debt, debtsResponse } from '../test/fixtures';
 import { addTarget, intercept, setMomIncome, target } from '../test/spending';
 import type { Debt } from '../types';
@@ -150,6 +150,33 @@ describe('DebtPayoffPage', () => {
     await openPayoff();
     await userEvent.click(within(rowOf('High Rate Card')).getByRole('checkbox', { name: /share high rate card/i }));
     await waitFor(() => expect(server.mutations().at(-1)).toMatchObject({ method: 'PATCH', path: '/api/accounts/acc_high/sharing', body: { isShared: true } }));
+  });
+
+  it('shows the new sharing state in Accounts after a debt is shared, and again after it is unshared', async () => {
+    const { server, mine } = setup();
+    server.routes['PATCH /api/accounts/acc_high/sharing'] = (req: FakeRequest) => {
+      const isShared = req.body?.isShared === true;
+      mine[0] = { ...mine[0]!, isShared };
+      return { id: 'acc_high', kind: 'account', userId: ALEX.id, isShared };
+    };
+    const shareSwitch = () => within(rowOf('High Rate Card')).getByRole('checkbox', { name: /share high rate card/i });
+    const accountsSwitch = async () => {
+      await userEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+      const debts = await screen.findByRole('region', { name: /debts/i });
+      return () => within(debts).getByRole('checkbox', { name: /share high rate card/i });
+    };
+    await openPayoff();
+
+    await userEvent.click(shareSwitch());
+    await waitFor(() => expect(shareSwitch()).toBeChecked());
+    const afterSharing = await accountsSwitch();
+    await waitFor(() => expect(afterSharing()).toBeChecked());
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Debt Payoff' }));
+    await userEvent.click(shareSwitch());
+    await waitFor(() => expect(shareSwitch()).not.toBeChecked());
+    const afterUnsharing = await accountsSwitch();
+    await waitFor(() => expect(afterUnsharing()).not.toBeChecked());
   });
 
   it('opens with the plan already updated by a change made on another page', async () => {
