@@ -103,7 +103,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     where: { date: { gte: since }, account: { AND: [visibleAccounts(viewer), { isClosed: false, type: { in: ['depository', 'credit'] } }] } },
     select: {
       id: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true,
-      category: true, categoryDetailed: true, pending: true,
+      category: true, categoryDetailed: true, pending: true, linkedDebtAccountId: true,
     },
   });
   const txns = rows.filter((t): t is typeof t & { accountId: string } => t.accountId !== null);
