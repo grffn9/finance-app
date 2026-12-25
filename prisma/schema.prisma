@@ -241,6 +241,7 @@ model Transaction {
 /// One line of a purchase split across categories: `amountCents` of the transaction counts toward
 /// `categoryTargetId` (one of the transaction owner's targets). A split has two or more lines, and they
 /// add up to the transaction's `amountCents` exactly, with the same sign. Replaced as a whole on every save.
+/// When the bank changes the amount, sync scales the lines in proportion, or deletes them if it can't.
 model TransactionSplit {
   id               String         @id @default(cuid())
   transactionId    String

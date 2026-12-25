@@ -11,7 +11,6 @@ import { buildApp } from '../src/http/app.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
 import type { DataProvider } from '../src/providers/types.js';
-import { changeLinkedAmount } from '../src/services/debtPaymentService.js';
 
 const db = new PrismaClient();
 const apiKey = 'k'.repeat(32);
@@ -418,6 +417,27 @@ describe('Payment rules and sync', () => {
     expect(await owed()).toBe(26_000); // unlinking puts back what the posted payment took off
   });
 
+  it('moves the balance when the bank changes the amount of a linked payment, keeping the link', async () => {
+    const dental = await manualDebt(alex, 'Dental Plan', 100_000, 10_000);
+    const conn = await linkBank(alex.id);
+    const rule = await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: dental.accountId, pattern: 'DENTAL' });
+    bank.txns.push(bankTxn('d1', 'DENTAL PMT', 10_000));
+    await services.sync.syncConnection(conn);
+    const before = await txnByExternal('d1');
+
+    // Raised, sent again unchanged (no new snapshot), then lowered.
+    for (const [amountCents, owed, snapshotCount] of [[15_000, 85_000, 3], [15_000, 85_000, 3], [4_000, 96_000, 4]] as const) {
+      bank.txns.push(bankTxn('d1', 'DENTAL PMT', amountCents));
+      expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, linked: 0 });
+      expect((await debtOf(alex, dental.accountId)).balanceOwedCents).toBe(owed);
+      expect(await snapshots(dental.accountId)).toHaveLength(snapshotCount);
+      expect(await txnByExternal('d1')).toMatchObject({
+        id: before.id, amountCents, linkedDebtAccountId: dental.accountId, debtLinkSource: 'rule', debtLinkRuleId: rule.json().id,
+        debtLinkAppliedCents: amountCents, debtLinkedAt: before.debtLinkedAt,
+      });
+    }
+  });
+
   it('never takes a manual balance below 0 when a linked payment posts for more', async () => {
     const dental = await manualDebt(alex, 'Dental Plan', 11_000, 10_000);
     const conn = await linkBank(alex.id);
@@ -494,9 +514,9 @@ describe('Payment rules and sync', () => {
     await services.sync.syncConnection(conn);
 
     for (const amountCents of [15_000, 5_000]) {
-      const { id } = await txnByExternal('i1');
-      await db.$transaction((tx) => changeLinkedAmount(tx, id, amountCents, new Date()));
-      expect(await txnByExternal('i1')).toMatchObject({ linkedDebtAccountId: irs.accountId, debtLinkAppliedCents: null });
+      bank.txns.push(bankTxn('i1', 'IRS USATAXPYMT', amountCents, { date: '2025-01-15' }));
+      await services.sync.syncConnection(conn);
+      expect(await txnByExternal('i1')).toMatchObject({ amountCents, linkedDebtAccountId: irs.accountId, debtLinkAppliedCents: null });
       expect((await debtOf(alex, irs.accountId)).balanceOwedCents).toBe(90_000);
     }
   });

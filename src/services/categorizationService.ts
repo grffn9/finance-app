@@ -6,6 +6,7 @@ import {
   pickRule,
   RULE_FIELDS,
   type RuleField,
+  scaleSplit,
   spendingExclusion,
   splitError,
 } from '../domain/categorization.js';
@@ -126,6 +127,29 @@ export async function loadAutoCategorizer(
     const rule = pickRule(rules, tx);
     return rule ? { ruleId: rule.id, categoryTargetId: rule.categoryTargetId } : null;
   };
+}
+
+/**
+ * Keeps a split adding up when the bank changes its transaction's amount: every line is scaled in
+ * proportion. A split that can't be scaled (see `scaleSplit`) is cleared, and the transaction counts
+ * as never categorized, so rules may file it again. Does nothing to a transaction without a split.
+ */
+export async function changeSplitAmount(tx: Prisma.TransactionClient, transactionId: string, amountCents: number): Promise<void> {
+  const lines = await tx.transactionSplit.findMany({
+    where: { transactionId },
+    orderBy: [{ position: 'asc' }, { id: 'asc' }],
+    select: { id: true, amountCents: true },
+  });
+  if (lines.length === 0) return;
+  const scaled = scaleSplit(lines.map((l) => l.amountCents), amountCents);
+  if (!scaled) {
+    await tx.transactionSplit.deleteMany({ where: { transactionId } });
+    await tx.transaction.update({ where: { id: transactionId }, data: { categorySource: null } });
+    return;
+  }
+  for (const [i, line] of lines.entries()) {
+    await tx.transactionSplit.update({ where: { id: line.id }, data: { amountCents: scaled[i]! } });
+  }
 }
 
 /**

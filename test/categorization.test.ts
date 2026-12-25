@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
-import { pickRule, ruleMatches, spendingExclusion, splitError, suggestRulePattern } from '../src/domain/categorization.js';
+import { pickRule, ruleMatches, scaleSplit, spendingExclusion, splitError, suggestRulePattern } from '../src/domain/categorization.js';
 import { buildApp } from '../src/http/app.js';
 import type { Providers } from '../src/providers/registry.js';
 
@@ -116,6 +116,17 @@ describe('Categorization rules and exclusions (pure)', () => {
     expect(suggestRulePattern(tx('TRADER JOES #123'))).toBe('TRADER JOES');
     expect(suggestRulePattern(tx('TARGET T-0911'))).toBe('TARGET');
     expect(suggestRulePattern(tx('POS 4411 0012', 'Costco'))).toBe('Costco');
+  });
+
+  it('scales split amounts in proportion to exactly the new total, or gives up', () => {
+    expect(scaleSplit([4_000, 6_000], 12_000)).toEqual([4_800, 7_200]);
+    expect(scaleSplit([-4_000, -6_000], -5_000)).toEqual([-2_000, -3_000]);
+    expect(scaleSplit([1, 1, 1], 100)).toEqual([33, 34, 33]);
+    // As large as the database stores: no cent lost to rounding.
+    expect(scaleSplit([1_000_000_000, 1_000_000_001], 2_147_483_647)!.reduce((a, b) => a + b)).toBe(2_147_483_647);
+    expect(scaleSplit([4_000, 6_000], -10_000)).toBeNull(); // a purchase that became a refund
+    expect(scaleSplit([4_000, 6_000], 0)).toBeNull();
+    expect(scaleSplit([1, 9_999], 100)).toBeNull(); // a line would be left with $0.00
   });
 });
 
