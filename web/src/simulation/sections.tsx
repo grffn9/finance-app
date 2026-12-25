@@ -1,5 +1,6 @@
-import { memo, type ReactNode } from 'react';
+import { memo, type ReactNode, useState } from 'react';
 import { summarizeStrategies } from '../../../src/simulation/strategies';
+import { profileTaxRateApplies, stateTaxRateBps } from '../../../src/simulation/taxTables';
 import { formatCents } from '../format';
 import { BoolField, ChoiceField, fallback, Group, ListEditor, Subgroup, TextField } from './controls';
 import { capitalize, SCORE_BANDS } from './display';
@@ -629,6 +630,21 @@ function TaxesSectionImpl({ view, form, update }: SectionProps) {
     value: t[key],
     onChange: (v: SimulationForm['taxes'][K] | null) => update((f) => void (f.taxes[key] = v as SimulationForm['taxes'][K])),
   });
+  // Remounts the rate field, which holds its own text, when choosing a state changes the rate.
+  const [rateRevision, setRateRevision] = useState(0);
+  /** The profile's rate goes with the profile's state: it leaves when another is chosen, and comes back with it. */
+  const chooseState = (state: string | null) => {
+    const profileBps = view.profile?.effectiveStateTaxBps ?? null;
+    const applies = profileTaxRateApplies(state, view.profile?.taxState ?? null);
+    let rate = t.stateTaxBps;
+    if (applies) rate ??= profileBps;
+    else if (rate === profileBps) rate = null;
+    update((f) => {
+      f.taxes.state = state;
+      f.taxes.stateTaxBps = rate;
+    });
+    if (rate !== t.stateTaxBps) setRateRevision((r) => r + 1);
+  };
   return (
     <section className="section" aria-labelledby="sim-taxes">
       <SectionHead id="sim-taxes" title="Taxes">
@@ -647,13 +663,14 @@ function TaxesSectionImpl({ view, form, update }: SectionProps) {
               ['head_of_household', 'Head of household'],
             ]}
           />
-          <TextField {...field('state')} label="State" kind="state" needed hint="Two-letter code, e.g. OH." />
+          <TextField {...field('state')} onChange={chooseState} label="State" kind="state" needed hint="Two-letter code, e.g. OH." />
           <TextField {...field('dependents')} label="Dependents" kind="int" range={{ min: 0, max: 20 }} fallback={fallback('default', 'int', d.dependents)} />
           <TextField
+            key={rateRevision}
             {...field('stateTaxBps')}
             label="State income tax (%)"
             kind="percent"
-            fallback={fallback('default', 'percent', d.stateTaxBps)}
+            fallback={fallback('default', 'percent', stateTaxRateBps(t.state) ?? d.stateTaxBps)}
             hint="Your state's rate on most of your income."
           />
           <TextField {...field('localTaxBps')} label="Local income tax (%)" kind="percent" fallback={fallback('default', 'percent', d.localTaxBps)} />
