@@ -142,8 +142,8 @@ describe('cosigned debts somebody else pays', () => {
 
 describe('take-home from household-plan paychecks', () => {
   const estimated = () => estimateMonthlyAfterTaxCents(600_000, 0, new Date(Date.UTC(2026, 11, 17, 12))).monthlyNetCents;
-  const paycheck = (payFrequency: string, netCents: number, endsOn: string | null = null, userId = alex.id) =>
-    db.planIncome.create({ data: { userId, label: payFrequency, netCents, payFrequency, anchorPayday: '2026-12-04', endsOn } });
+  const paycheck = (payFrequency: string, netCents: number, endsOn: string | null = null, userId = alex.id, anchorPayday = '2026-12-04') =>
+    db.planIncome.create({ data: { userId, label: payFrequency, netCents, payFrequency, anchorPayday, endsOn } });
   const joinPlan = (who: Member, status: string) => db.planMember.create({ data: { userId: who.id, status } });
 
   it('sums monthly equivalents, skipping paychecks that ended before the day', async () => {
@@ -158,6 +158,44 @@ describe('take-home from household-plan paychecks', () => {
       monthlyGrossIncomeCents: 600_000, estimatedMonthlyTakeHomeCents: takeHome, remainingDebtPaydownCapacityCents: takeHome - 45_000,
     });
     expect((await get(alex, '/api/payoff-plan?scope=personal')).extra.derivedCents).toBe(takeHome - 45_000);
+  });
+
+  it('leaves out a job that has not started, by the household plan\'s rule', async () => {
+    expect((await call(alex, 'POST', '/api/household-plan/join')).statusCode).toBeLessThan(300);
+    await paycheck('MONTHLY', 200_000);
+    await paycheck('MONTHLY', 500_000, null, alex.id, '2027-09-01');
+    // One pay cycle ahead is the next payday of a job already paying; a day more is a job to come.
+    await paycheck('BIWEEKLY', 60_000, null, alex.id, '2026-12-31');
+    await paycheck('BIWEEKLY', 600_000, null, alex.id, '2027-01-01');
+    const takeHome = 200_000 + 130_000;
+    expect((await capacityOf(alex)).estimatedMonthlyTakeHomeCents).toBe(takeHome);
+    expect((await get(alex, '/api/payoff-plan?scope=personal')).extra.derivedCents).toBe(takeHome - 45_000);
+    expect((await get(alex, '/api/household-plan')).plan.monthly.incomeCents).toBe(takeHome);
+  });
+
+  it('is 0, not the gross estimate, while the only paycheck is still to come', async () => {
+    await joinPlan(alex, 'active');
+    await paycheck('MONTHLY', 500_000, null, alex.id, '2027-09-01');
+    expect(await capacityOf(alex)).toMatchObject({ monthlyGrossIncomeCents: 600_000, estimatedMonthlyTakeHomeCents: 0, remainingDebtPaydownCapacityCents: 0 });
+    expect((await get(alex, '/api/payoff-plan?scope=personal')).extra.derivedCents).toBe(0);
+  });
+
+  it('counts a future job from its start, and keeps today\'s jobs when looking back', async () => {
+    await joinPlan(alex, 'active');
+    await paycheck('MONTHLY', 200_000);
+    await paycheck('MONTHLY', 500_000, null, alex.id, '2027-09-01');
+    const takeHomeOn = async (asOf: string) => (await get(alex, `/api/spending/summary?scope=personal&asOf=${asOf}`)).capacity.estimatedMonthlyTakeHomeCents;
+    expect(await takeHomeOn('2027-09-01')).toBe(700_000);
+    // The anchor is any payday, not a start date, so it can't say the job was missing back then.
+    expect(await takeHomeOn('2026-06-15')).toBe(200_000);
+  });
+
+  it('uses the local day just before and after midnight', async () => {
+    await joinPlan(alex, 'active');
+    await paycheck('MONTHLY', 7_000, '2026-12-17');
+    for (const [time, takeHome] of [[new Date(2026, 11, 17, 0, 5), 7_000], [new Date(2026, 11, 17, 23, 55), 7_000], [new Date(2026, 11, 18, 0, 5), 0]] as const) {
+      expect((await services.spending.debtCapacity(alex.id, time)).estimatedMonthlyTakeHomeCents).toBe(takeHome);
+    }
   });
 
   it('still estimates from gross without paychecks, for a pending member, and beside another member\'s paychecks', async () => {
