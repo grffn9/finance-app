@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -139,6 +139,162 @@ describe('Financial profile setup and Profile page', () => {
     expect(banks.getByRole('button', { name: 'Connect a bank' })).toBeInTheDocument();
   });
 
+  describe('editing accounts by hand during setup, where the list stays usable beside the form', () => {
+    const asset = { userId: 'u_alex', subtype: null, createdAt: '2026-11-05T12:00:00.000Z', updatedAt: '2026-11-05T12:00:00.000Z' };
+    const first = { ...asset, id: 'a1', name: 'First', kind: 'savings' as const, balanceCents: 100_000 };
+    const second = { ...asset, id: 'a2', name: 'Second', kind: 'retirement' as const, subtype: 'roth' as const, balanceCents: 200_000 };
+    const loan = account({ id: 'd1', name: 'Family loan', mask: null, type: 'loan', subtype: 'personal', currentBalanceCents: 300_000 });
+
+    async function openAccountsStep() {
+      const server = fakeServer(
+        { 'GET /api/users/u_alex/connections': [connection({ id: 'man', provider: 'manual', institutionName: 'Added by hand', accounts: [loan] })] },
+        { setupCompleted: false },
+      );
+      const profile = {
+        userId: 'u_alex', incomeCents: 500_000, payFrequency: 'MONTHLY' as const, bonusCents: null, bonusMonths: [], taxState: null,
+        taxRateOverrideBps: null, builtinStateTaxBps: null, effectiveStateTaxBps: null, setupStep: 2, setupCompletedAt: null,
+      };
+      server.profiles.set('u_alex', { profile, accounts: [first, second] });
+      render(<App />);
+      await screen.findByRole('button', { name: 'Edit Family loan' });
+      return server;
+    }
+    const edit = (name: string) => userEvent.click(screen.getByRole('button', { name: `Edit ${name}` }));
+    const form = (name: string) => within(screen.getByRole('form', { name }));
+
+    it('shows and saves the values of the account chosen last', async () => {
+      const server = await openAccountsStep();
+      await edit('First');
+      await edit('Second');
+
+      const chosen = form('Edit Second');
+      expect(chosen.getByLabelText('Account name')).toHaveValue('Second');
+      expect(chosen.getByLabelText('Account type')).toHaveValue('retirement');
+      expect(chosen.getByLabelText('Tax bucket')).toHaveValue('roth');
+      await userEvent.click(chosen.getByRole('button', { name: 'Save account' }));
+
+      await waitFor(() => expect(screen.queryByRole('form')).not.toBeInTheDocument());
+      expect(server.profiles.get('u_alex')?.accounts).toMatchObject([
+        { id: 'a1', name: 'First', balanceCents: 100_000 },
+        { id: 'a2', name: 'Second', kind: 'retirement', subtype: 'roth', balanceCents: 200_000 },
+      ]);
+    });
+
+    it('replaces a half-typed new account with the chosen account, money or debt', async () => {
+      await openAccountsStep();
+      await userEvent.click(screen.getByRole('button', { name: 'Add account by hand' }));
+      await userEvent.type(form('Add account by hand').getByLabelText('Account name'), 'Draft');
+
+      await edit('First');
+      expect(form('Edit First').getByLabelText('Account name')).toHaveValue('First');
+      expect(form('Edit First').getByLabelText('Account type')).toHaveValue('savings');
+
+      await edit('Family loan');
+      expect(form('Edit Family loan').getByLabelText('Account name')).toHaveValue('Family loan');
+      expect(form('Edit Family loan').getByLabelText(/balance owed/i)).toHaveValue('3000');
+    });
+
+    it('keeps the form on its account while a save is pending, so a failure is still shown', async () => {
+      const server = await openAccountsStep();
+      let failSave!: () => void;
+      const pending = new Promise<void>((resolve) => { failSave = resolve; });
+      server.routes['PATCH /api/profile/accounts/:accountId'] = async () => {
+        await pending;
+        return reply(503, { error: 'Could not save the account.' });
+      };
+      await edit('First');
+      await userEvent.click(form('Edit First').getByRole('button', { name: 'Save account' }));
+      expect(screen.getByRole('button', { name: 'Edit Second' })).toBeDisabled();
+
+      failSave();
+      expect(await form('Edit First').findByRole('alert')).toHaveTextContent('Could not save the account.');
+      expect(screen.getByRole('button', { name: 'Edit Second' })).toBeEnabled();
+    });
+  });
+
+  describe('removing two accounts before the first request returns', () => {
+    const asset = { userId: 'u_alex', kind: 'savings' as const, subtype: null, createdAt: '2026-11-05T12:00:00.000Z', updatedAt: '2026-11-05T12:00:00.000Z' };
+    const accounts = [
+      { ...asset, id: 'a1', name: 'First', balanceCents: 100_000 },
+      { ...asset, id: 'a2', name: 'Second', balanceCents: 200_000 },
+    ];
+    const profile = {
+      userId: 'u_alex', incomeCents: null, payFrequency: null, bonusCents: null, bonusMonths: [], taxState: null, taxRateOverrideBps: null,
+      builtinStateTaxBps: null, effectiveStateTaxBps: null, setupStep: 2, setupCompletedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const removeButton = (name: string) => screen.queryByRole('button', { name: `Remove ${name}` });
+
+    it.each([
+      ['First', 'Second'],
+      ['Second', 'First'],
+    ])('drops both on Profile when %s finishes before %s, each disabled until its own request is done', async (early, late) => {
+      const server = fakeServer();
+      server.profiles.set('u_alex', { profile, accounts: [...accounts] });
+      const finish: Record<string, () => void> = {};
+      const removeOnServer = server.routes['DELETE /api/profile/accounts/:accountId'] as (req: FakeRequest) => unknown;
+      server.routes['DELETE /api/profile/accounts/:accountId'] = async (req: FakeRequest) => {
+        const { name } = accounts.find((a) => req.path.endsWith(a.id))!;
+        await new Promise<void>((resolve) => { finish[name] = resolve; });
+        return removeOnServer(req);
+      };
+      render(<App />);
+      await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Remove First' }));
+      expect(removeButton('Second')).toBeEnabled();
+      await userEvent.click(removeButton('Second')!);
+      expect(removeButton('First')).toBeDisabled();
+      expect(removeButton('Second')).toBeDisabled();
+
+      finish[early]!();
+      await waitFor(() => expect(removeButton(early)).not.toBeInTheDocument());
+      expect(removeButton(late)).toBeDisabled();
+      finish[late]!();
+      await waitFor(() => expect(removeButton(late)).not.toBeInTheDocument());
+      expect(removeButton(early)).not.toBeInTheDocument();
+      expect(server.profiles.get('u_alex')?.accounts).toEqual([]);
+    });
+
+    it('drops both debts during setup when the first reload of the list arrives last', async () => {
+      const loan = (id: string, name: string) => account({ id, name, mask: null, type: 'loan', subtype: 'personal', currentBalanceCents: 100_000 });
+      let debts = [loan('d1', 'First'), loan('d2', 'Second')];
+      const reloads: Array<() => void> = [];
+      let hold = false;
+      const remove = (id: string) => () => ((debts = debts.filter((d) => d.id !== id)), reply(204));
+      const server = fakeServer(
+        {
+          'GET /api/users/u_alex/connections': async () => {
+            const list = [connection({ id: 'man', provider: 'manual', institutionName: 'Added by hand', accounts: debts })];
+            if (hold) await new Promise<void>((resolve) => { reloads.push(resolve); });
+            return list;
+          },
+          'DELETE /api/accounts/d1': remove('d1'),
+          'DELETE /api/accounts/d2': remove('d2'),
+        },
+        { setupCompleted: false },
+      );
+      server.profiles.set('u_alex', { profile: { ...profile, setupCompletedAt: null }, accounts: [] });
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      render(<App />);
+      await screen.findByRole('button', { name: 'Remove First' });
+
+      hold = true;
+      await userEvent.click(removeButton('First')!);
+      await waitFor(() => expect(reloads).toHaveLength(1));
+      await userEvent.click(removeButton('Second')!);
+      await waitFor(() => expect(reloads).toHaveLength(2));
+
+      reloads[1]!();
+      await waitFor(() => expect(removeButton('Second')).not.toBeInTheDocument());
+      await act(async () => {
+        reloads[0]!();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(removeButton('First')).not.toBeInTheDocument();
+      expect(removeButton('Second')).not.toBeInTheDocument();
+    });
+  });
+
   it('edits profile data, adds accounts by hand, and feeds Spending and Simulation', async () => {
     const form = blankForm();
     form.earners[0]!.grossSalaryCents = 8_520_000;
@@ -277,6 +433,28 @@ describe('Financial profile setup and Profile page', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Remove Family loan' }));
     await waitFor(() => expect(screen.queryByText('Family loan')).not.toBeInTheDocument());
+  });
+
+  it('sends a debt’s balance only when it was changed', async () => {
+    const debt = account({ id: 'd1', name: 'Family loan', mask: null, type: 'loan', subtype: 'personal', currentBalanceCents: 200_000 });
+    const server = fakeServer({
+      'GET /api/users/u_alex/connections': [connection({ id: 'man', provider: 'manual', institutionName: 'Added by hand', accounts: [debt] })],
+      'PATCH /api/accounts/d1/manual-debt': {},
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+    const edit = async (label: RegExp, value: string) => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit Family loan' }));
+      const dialog = within(screen.getByRole('dialog', { name: 'Edit Family loan' }));
+      await userEvent.clear(dialog.getByLabelText(label));
+      await userEvent.type(dialog.getByLabelText(label), value);
+      await userEvent.click(dialog.getByRole('button', { name: 'Save account' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    };
+    await edit(/account name/i, 'Loan from Sam');
+    await edit(/balance owed/i, '1500');
+    const bodies = server.mutations().filter((r) => r.path === '/api/accounts/d1/manual-debt').map((r) => r.body);
+    expect(bodies).toEqual([{ userId: 'u_alex', name: 'Loan from Sam' }, { userId: 'u_alex', name: 'Family loan', balanceCents: 150_000 }]);
   });
 
   it('counts accounts added by hand in the Summary and lists them on Accounts', async () => {

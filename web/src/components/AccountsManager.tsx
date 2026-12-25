@@ -22,6 +22,7 @@ import {
 } from '../types';
 import { DEBT_KINDS, type DebtField, parseManualDebt } from './AddDebtForm';
 import { FormInput } from './EditTermsForm';
+import { Dialog } from './formDialog';
 import { centsToInput, parseDollarsInput } from './profileForm';
 
 const ASSET_KINDS: ReadonlyArray<readonly [AssetKind, string]> = [
@@ -107,7 +108,10 @@ export function AccountsManager({
   useModal?: boolean;
 }) {
   const [editing, setEditing] = useState<Editing | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  /** Accounts being removed. There can be several, since the other rows stay usable. */
+  const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
+  /** The form is saving. No other account can be opened until it is done, or its result would land on that one's form. */
+  const [saving, setSaving] = useState(false);
   const banksId = useId();
   const manualId = useId();
 
@@ -121,13 +125,13 @@ export function AccountsManager({
   };
 
   async function remove(id: string, action: () => Promise<unknown>) {
-    setBusyId(id);
+    setRemoving((prev) => new Set(prev).add(id));
     try {
       await action();
     } catch (err) {
       onError(err);
     } finally {
-      setBusyId(null);
+      setRemoving((prev) => new Set([...prev].filter((x) => x !== id)));
     }
   }
 
@@ -174,7 +178,18 @@ export function AccountsManager({
   ];
 
   const form = editing && (
-    <ManualAccountForm api={api} user={user} editing={editing} linked={linked} onSaved={saved} onUnauthorized={onError} onCancel={() => open(null)} />
+    <ManualAccountForm
+      key={formKey(editing)}
+      api={api}
+      user={user}
+      editing={editing}
+      linked={linked}
+      saving={saving}
+      onSavingChange={setSaving}
+      onSaved={saved}
+      onUnauthorized={onError}
+      onCancel={() => open(null)}
+    />
   );
 
   return (
@@ -216,7 +231,7 @@ export function AccountsManager({
             </p>
           </div>
           {!editing && (
-            <button type="button" onClick={() => open({ what: 'new' })}>
+            <button type="button" onClick={() => open({ what: 'new' })} disabled={saving}>
               Add account by hand
             </button>
           )}
@@ -224,9 +239,9 @@ export function AccountsManager({
 
         {form && !useModal && form}
         {form && useModal && (
-          <div className="sim-edit-overlay" role="dialog" aria-modal="true" aria-label={formTitle(editing)}>
-            <div className="profile-modal card">{form}</div>
-          </div>
+          <Dialog label={formTitle(editing)} onClose={() => open(null)}>
+            {form}
+          </Dialog>
         )}
 
         {rows.length > 0 && (
@@ -241,10 +256,10 @@ export function AccountsManager({
                   </div>
                   <div className="row">
                     <span className="num profile-account-balance">{formatCents(r.balanceCents)}</span>
-                    <button type="button" className="compact" aria-label={`Edit ${r.name}`} onClick={() => open(r.edit)} disabled={busyId === r.id}>
+                    <button type="button" className="compact" aria-label={`Edit ${r.name}`} onClick={() => open(r.edit)} disabled={saving || removing.has(r.id)}>
                       Edit
                     </button>
-                    <button type="button" className="compact danger" aria-label={`Remove ${r.name}`} onClick={r.remove} disabled={busyId === r.id}>
+                    <button type="button" className="compact danger" aria-label={`Remove ${r.name}`} onClick={r.remove} disabled={removing.has(r.id)}>
                       Remove
                     </button>
                   </div>
@@ -294,6 +309,9 @@ function LinkedBank({ bank }: { bank: Connection }) {
 const formTitle = (e: Editing | null) =>
   e?.what === 'asset' ? `Edit ${e.asset.name}` : e?.what === 'debt' ? `Edit ${e.debt.name}` : 'Add account by hand';
 
+/** One per account, so choosing another account starts the form again with that account's values. */
+const formKey = (e: Editing) => (e.what === 'asset' ? `asset:${e.asset.id}` : e.what === 'debt' ? `debt:${e.debt.id}` : 'new');
+
 const BLANK: Record<DebtField, string> = { name: '', balance: '', limit: '', apr: '', minimum: '', dueDay: '', paymentMatch: '' };
 const DEBT_PREFIX = 'debt:';
 
@@ -315,6 +333,8 @@ function ManualAccountForm({
   user,
   editing,
   linked,
+  saving,
+  onSavingChange,
   onSaved,
   onUnauthorized,
   onCancel,
@@ -323,6 +343,8 @@ function ManualAccountForm({
   user: SessionUser;
   editing: Editing;
   linked: LinkedAccount[];
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
   /** The saved money account, or null when a debt was saved. */
   onSaved: (asset: ManualAssetAccount | null) => Promise<void>;
   onUnauthorized: (err: UnauthorizedError) => void;
@@ -334,7 +356,6 @@ function ManualAccountForm({
   const [values, setValues] = useState(() => initialValues(editing));
   const [errors, setErrors] = useState<Partial<Record<DebtField, string>>>({});
   const [failure, setFailure] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const id = useId();
 
   const debtKind = type.startsWith(DEBT_PREFIX) ? type.slice(DEBT_PREFIX.length) : null;
@@ -350,10 +371,12 @@ function ManualAccountForm({
       const { debt, errors: found } = parseManualDebt(values, isCard ? 'credit card' : debtKind);
       setErrors(found);
       if (!debt) return undefined;
-      setSaving(true);
+      onSavingChange(true);
       if (editing.what === 'debt') {
         const limit = isCard ? { creditLimitCents: debt.creditLimitCents ?? null } : {};
-        await api.updateManualDebt(editing.debt.id, user.id, { name: debt.name, balanceCents: debt.balanceCents, ...limit });
+        // Sending a balance says it is right as of today, so a rename leaves it out.
+        const balance = debt.balanceCents === editing.debt.currentBalanceCents ? {} : { balanceCents: debt.balanceCents };
+        await api.updateManualDebt(editing.debt.id, user.id, { name: debt.name, ...balance, ...limit });
       } else {
         await api.addManualDebt(user.id, debt);
       }
@@ -367,7 +390,7 @@ function ManualAccountForm({
     else if (balance.value === null) found.balance = 'Enter the current balance.';
     setErrors(found);
     if (Object.keys(found).length) return undefined;
-    setSaving(true);
+    onSavingChange(true);
     const input = { ...assetInput, balanceCents: balance.value! };
     return editing.what === 'asset' ? api.updateProfileAccount(editing.asset.id, input) : api.addProfileAccount(input);
   }
@@ -381,7 +404,8 @@ function ManualAccountForm({
     } catch (err) {
       if (err instanceof UnauthorizedError) return onUnauthorized(err);
       setFailure(err instanceof Error ? err.message : String(err));
-      setSaving(false);
+    } finally {
+      onSavingChange(false);
     }
   }
 
@@ -399,7 +423,7 @@ function ManualAccountForm({
 
   return (
     <form aria-label={formTitle(editing)} className="terms-form" onSubmit={submit} noValidate>
-      <h4>{formTitle(editing)}</h4>
+      <h4 className="dialog-title">{formTitle(editing)}</h4>
       {failure && (
         <p className="notice notice-bad" role="alert">
           {failure}
@@ -460,7 +484,7 @@ function ManualAccountForm({
           This looks like {describeLinked(twin)}, which is already linked. Adding it by hand too would count it twice.
         </p>
       )}
-      <div className="row">
+      <div className="row dialog-actions">
         <button type="submit" className="primary" disabled={saving}>
           {saving ? 'Saving…' : 'Save account'}
         </button>

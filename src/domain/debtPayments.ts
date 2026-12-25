@@ -83,11 +83,14 @@ const parseDay = (iso: string) => {
   const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
   return { y, m: m - 1, d };
 };
-/** The same day of the month `months` away, clamped to short months (Jan 31 → Feb 28). */
-function addMonths(iso: string, months: number): string {
-  const { y, m, d } = parseDay(iso);
+/**
+ * A debt's due date `months` away from `due`, clamped to short months (Jan 31 → Feb 28). `dueDay` is its "due on
+ * the Nth" rule: a clamped `due` has lost that day (31st: Feb 28 → Jan 31, not Jan 28). Without one, `due`'s own day.
+ */
+export function shiftDueDate(due: string, months: number, dueDay: number | null): string {
+  const { y, m, d } = parseDay(due);
   const last = new Date(Date.UTC(y, m + months + 1, 0)).getUTCDate();
-  return toDay(Date.UTC(y, m + months, Math.min(d, last)));
+  return toDay(Date.UTC(y, m + months, Math.min(dueDay ?? d, last)));
 }
 const addDays = (iso: string, days: number) => {
   const { y, m, d } = parseDay(iso);
@@ -104,15 +107,16 @@ export interface PaymentCycle {
 /**
  * The payment cycle `today` falls in. With a due date, it is the month leading up to that date (the
  * day after the previous due date through the due date); a due date already past starts the next
- * cycle the day after it. Without one, it is the calendar month.
+ * cycle the day after it. Without one, it is the calendar month. `dueDay` is the "due on the Nth" rule
+ * the date comes from, if it does.
  */
-export function paymentCycle(nextDueDate: string | null, today: string): PaymentCycle {
+export function paymentCycle(nextDueDate: string | null, today: string, dueDay: number | null = null): PaymentCycle {
   if (nextDueDate === null) {
     const { y, m } = parseDay(today);
     return { start: toDay(Date.UTC(y, m, 1)), end: toDay(Date.UTC(y, m + 1, 0)) };
   }
-  if (nextDueDate < today) return { start: addDays(nextDueDate, 1), end: addMonths(nextDueDate, 1) };
-  return { start: addDays(addMonths(nextDueDate, -1), 1), end: nextDueDate };
+  if (nextDueDate < today) return { start: addDays(nextDueDate, 1), end: shiftDueDate(nextDueDate, 1, dueDay) };
+  return { start: addDays(shiftDueDate(nextDueDate, -1, dueDay), 1), end: nextDueDate };
 }
 
 export interface CycleStatus extends PaymentCycle {
@@ -127,11 +131,11 @@ export interface CycleStatus extends PaymentCycle {
  * dates; only those within the cycle count.
  */
 export function cycleStatus(
-  debt: { nextPaymentDueDate: string | null; minimumPaymentCents: number | null; balanceOwedCents: number | null },
+  debt: { nextPaymentDueDate: string | null; manualPaymentDueDay: number | null; minimumPaymentCents: number | null; balanceOwedCents: number | null },
   payments: ReadonlyArray<{ date: string; cents: number }>,
   today: string,
 ): CycleStatus {
-  const cycle = paymentCycle(debt.nextPaymentDueDate, today);
+  const cycle = paymentCycle(debt.nextPaymentDueDate, today, debt.manualPaymentDueDay);
   const paid = payments.filter((p) => p.date >= cycle.start && p.date <= cycle.end).reduce((s, p) => s + p.cents, 0);
   const minimum = debt.minimumPaymentCents ?? 0;
   const paidThisCycle = paid > 0 && (paid >= minimum || (debt.balanceOwedCents ?? 0) <= 0);

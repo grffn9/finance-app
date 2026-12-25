@@ -1,3 +1,4 @@
+import { localIsoDay } from '../domain/spending.js';
 import { type Bracket, type FilingStatus, SALT_CAP, TAX_TABLES, type TaxTable } from './taxTables.js';
 
 /**
@@ -90,16 +91,16 @@ export function deferralLimitCents(age: number, t: TaxTable): number {
 /**
  * Estimates monthly after-tax take-home pay from monthly gross income and an optional flat state
  * income tax rate (basis points). Uses single-filer standard deduction federal brackets and FICA
- * from `taxYear` so Spending capacity and Simulation share consistent tax assumptions.
+ * from `taxYear`, for the year of `today` (YYYY-MM-DD), so Spending capacity and Simulation share consistent tax assumptions.
  */
 export function estimateMonthlyAfterTaxCents(
   monthlyGrossCents: number,
   stateTaxBps: number | null | undefined,
-  today: Date = new Date(),
+  today: string = localIsoDay(),
 ): { monthlyNetCents: number; annualTaxCents: number } {
   if (monthlyGrossCents <= 0) return { monthlyNetCents: 0, annualTaxCents: 0 };
   const annualGrossCents = monthlyGrossCents * 12;
-  const table = taxYear(today.getUTCFullYear(), 250);
+  const table = taxYear(Number(today.slice(0, 4)), 250);
   const { taxCents: federalCents } = federalTax(annualGrossCents, 'single', table);
   const ficaCents = payrollTax(annualGrossCents, 0, table);
   const stateBps = stateTaxBps ?? 500;

@@ -1,6 +1,6 @@
-import { type FormEvent, useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useId, useState } from 'react';
 import { formatApr, formatCents, formatDueDate } from '../format';
-import { type Debt, type DebtTermsInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
+import { type Debt, type DebtEditInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
 import { AddDebtForm } from './AddDebtForm';
 import { EditTermsForm, FormInput, TOO_LARGE } from './EditTermsForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
@@ -23,7 +23,7 @@ export function DebtsList({
   /** The signed-in member: only their own debts can be edited, deleted or shared. */
   meId: string;
   onShare: (debt: Debt, isShared: boolean) => Promise<unknown>;
-  onSaveTerms: (debt: Debt, terms: DebtTermsInput) => Promise<boolean>;
+  onSaveTerms: (debt: Debt, terms: DebtEditInput) => Promise<boolean>;
   onAddDebt: (debt: ManualDebtInput) => Promise<boolean>;
   onUpdateBalance: (debt: Debt, balanceCents: number) => Promise<boolean>;
   onDelete: (debt: Debt) => Promise<boolean>;
@@ -81,22 +81,23 @@ export function DebtsList({
                   <div className="flags">
                     {d.isOverdue && <span className="pill pill-bad">Overdue</span>}
                     <DebtPaymentStatus debt={d} />
+                    {d.responsibility && <span className="pill">Cosigned, paid by {d.responsibility.paidBy}</span>}
                     {!mine && <SharedBy name={d.ownerDisplayName} />}
                     {mine && (
                       <ShareToggle name={d.name} shared={d.isShared} inherited={d.connectionShared} onChange={(next) => onShare(d, next)} />
                     )}
                     {mine && d.isManual && !isOpen(d, 'balance') && (
-                      <button type="button" onClick={() => setOpen({ accountId: d.accountId, form: 'balance' })}>
+                      <button type="button" className="compact" onClick={() => setOpen({ accountId: d.accountId, form: 'balance' })}>
                         Update balance
                       </button>
                     )}
                     {mine && !isOpen(d, 'terms') && (
-                      <button type="button" onClick={() => setOpen({ accountId: d.accountId, form: 'terms' })}>
+                      <button type="button" className="compact" onClick={() => setOpen({ accountId: d.accountId, form: 'terms' })}>
                         {d.missing.length ? 'Add details' : 'Edit'}
                       </button>
                     )}
                     {mine && d.isManual && (
-                      <button type="button" className="danger" onClick={() => remove(d)}>
+                      <button type="button" className="compact danger" onClick={() => remove(d)}>
                         Delete
                       </button>
                     )}
@@ -107,7 +108,7 @@ export function DebtsList({
                   <Term label="Owed" value={formatCents(d.balanceOwedCents)} />
                   <Term label="APR" value={formatApr(d.aprBps)} source={d.aprSource} />
                   <Term label="Minimum" value={formatCents(d.minimumPaymentCents)} source={d.minimumPaymentSource} />
-                  <Term label="Due" value={formatDueDate(d.nextPaymentDueDate)} source={d.dueDateSource} />
+                  <Term label="Due" value={<DueDate date={d.nextPaymentDueDate} />} source={d.dueDateSource} />
                 </dl>
 
                 {mine && d.missing.length > 0 && (
@@ -191,13 +192,29 @@ function BalanceForm({ debt, onSave, onCancel }: { debt: Debt; onSave: (cents: n
   );
 }
 
-function Term({ label, value, source }: { label: string; value: string; source?: TermSource }) {
+/** The date, with how far off it is on the line below. */
+function DueDate({ date }: { date: string | null }) {
+  const [day, relative] = formatDueDate(date).split(' · ');
+  return (
+    <>
+      {day}
+      {relative && (
+        <>
+          <span className="sr-only"> · </span>
+          <span className="term-source">{relative}</span>
+        </>
+      )}
+    </>
+  );
+}
+
+function Term({ label, value, source }: { label: string; value: ReactNode; source?: TermSource }) {
   return (
     <div>
       <dt className="muted small">{label}</dt>
       <dd>
         {value}
-        {source === 'manual' && <span className="muted small"> (entered by you)</span>}
+        {source === 'manual' && <span className="term-source">entered by you</span>}
       </dd>
     </div>
   );

@@ -13,6 +13,8 @@ and works out what to pay on each debt this month.
 
 What it does:
 
+- **Our plan**: one plan a household shares. It shows what is safe to spend until payday, what to pay from this
+  paycheck, money set aside for taxes and trips, and any card that is filling back up.
 - **Debt payoff plans**: compares avalanche, snowball and minimums-only with each one's debt-free
   date and total interest, then recommends a payment per debt from current balances. When a debt
   reaches $0, its minimum moves to the next one.
@@ -61,7 +63,7 @@ its own `prisma/demo.db`, so it never touches your real database. See
 
 You need a running Docker Linux engine, such as Docker Desktop on Windows or macOS, or Docker Engine on Linux. Check it with `docker info`: it must print a **Server** section with `OSType: linux`. If it can't connect, start Docker and run it again.
 
-1. Copy `.env.example` to `.env`, run `npm run keys:generate`, and paste `APP_API_KEY` and `TOKEN_ENCRYPTION_KEY` into `.env`. Optionally set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 8 characters) to create the initial admin user on first start, and `APP_PORT` (defaults to `3000`).
+1. Copy `.env.example` to `.env`, run `npm run keys:generate`, and paste `APP_API_KEY` and `TOKEN_ENCRYPTION_KEY` into `.env`. Optionally set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (at least 8 characters) to create the initial admin user on first start, and `APP_PORT` (defaults to `3000`). Set `TZ` to your time zone, such as `America/New_York`: the container uses UTC otherwise, so its day, and with it due dates, can change in your evening.
 2. Start the server, built dashboard, and persistent SQLite volume with one command:
    ```bash
    docker compose up -d --build
@@ -151,6 +153,8 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
 | **Integer cents. Calendar dates stored as `YYYY-MM-DD` strings.** | No float drift. Due dates don't shift with time zones. |
 | **Access tokens encrypted with AES-256-GCM, bound to their connection (AAD).** | A database leak doesn't expose bank access. A ciphertext copied to another row won't decrypt. |
 | **The `/transactions/sync` cursor moves forward in the same DB transaction as the data.** | If a sync crashes, the next run replays the same delta, so nothing is lost or duplicated. |
+| **A pending purchase that posts under a new id keeps its row.** | Its category, sharing, splits and debt link stay, and a debt added by hand is lowered by the posted amount. |
+| **When the bank changes an amount, what depends on it follows in the same DB transaction.** | A linked payment's debt added by hand moves by the difference, unless a balance typed in since already reflects the payment. Split lines are scaled in proportion and still add up to the cent; a split that can't be scaled (the sign flipped, or a line would reach $0.00) is cleared. |
 | **Webhooks only trigger the same idempotent sync.** | Duplicate, out-of-order or missed webhooks do no harm. The scheduled sync remains the source of truth. |
 | **`DebtProfile` (from Plaid Liabilities) and `ManualDebtTerms` (typed by the user) are stored separately and merged per field when read.** | Liabilities doesn't cover every institution or account. You fill in any gaps once, and later syncs never overwrite them. |
 | **Append-only `BalanceSnapshot`.** | Supports "you paid down $X this month" without extra work. |
@@ -159,6 +163,7 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
 | Doc | What's in it |
 |---|---|
 | [docs/dashboard.md](docs/dashboard.md) | What each page does |
+| [docs/household-plan.md](docs/household-plan.md) | How Our plan works out its figures, and who sees it |
 | [docs/api.md](docs/api.md) | Every route, with its auth and privacy rules |
 | [docs/simulation-engine.md](docs/simulation-engine.md) | The strategies, the monthly loop and what the engine leaves out |
 | [docs/moving-an-older-database.md](docs/moving-an-older-database.md) | Moving a database to a new server, including one from before logins |

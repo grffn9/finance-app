@@ -280,3 +280,54 @@ describe('adding a debt when the refresh afterwards fails', () => {
     expect(server.mutations()).toEqual([]);
   });
 });
+
+describe('cosigned debts somebody else pays', () => {
+  const summary = () => screen.getByRole('region', { name: 'Summary' });
+  const stat = (name: string) => within(summary()).getByRole('group', { name });
+  const debts = () => debtsResponse([debt(), debt({ accountId: 'acc_student', name: 'Student loan', balanceOwedCents: 900000, minimumPaymentCents: 30000, nextPaymentDueDate: '2026-11-10' })]);
+  const edit = async () => {
+    await userEvent.click(within(row(/student loan/i)).getByRole('button', { name: /edit/i }));
+    return screen.getByRole('form', { name: /student loan/i });
+  };
+
+  it('tags the debt and takes it out of the summary, and unticking puts it back', async () => {
+    const server = await renderApp({
+      'PUT /api/accounts/acc_student/debt-terms': {},
+      'GET /api/users/u_alex/debts': debts(),
+    });
+    expect(stat('Total owed')).toHaveTextContent('$10,200.00');
+    expect(stat('Total owed')).not.toHaveTextContent(/cosigned/);
+
+    let form = await edit();
+    expect(within(form).queryByLabelText('Name of who pays')).not.toBeInTheDocument();
+    await userEvent.click(within(form).getByRole('checkbox', { name: 'Someone else pays this' }));
+    await userEvent.type(within(form).getByLabelText(/name of who pays/i), ' Sam ');
+    await userEvent.click(within(form).getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(row(/student loan/i)).toHaveTextContent('Cosigned, paid by Sam'));
+    expect(server.mutations().at(-1)).toMatchObject({ method: 'PUT', path: '/api/accounts/acc_student/responsibility', body: { userId: 'u_alex', paidBy: 'Sam' } });
+    expect(stat('Total owed')).toHaveTextContent('$1,200.00');
+    expect(stat('Total owed')).toHaveTextContent('1 debt, plus $9,000.00 cosigned');
+    expect(stat('Minimum payments')).toHaveTextContent('$40.00');
+    expect(stat('Next payment')).toHaveTextContent('Nov 20');
+
+    form = await edit();
+    expect(within(form).getByLabelText(/name of who pays/i)).toHaveValue('Sam');
+    await userEvent.click(within(form).getByRole('checkbox', { name: 'Someone else pays this' }));
+    await userEvent.click(within(form).getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(row(/student loan/i)).not.toHaveTextContent(/cosigned/i));
+    expect(server.mutations().at(-1)!.body).toEqual({ userId: 'u_alex', paidBy: null });
+    expect(stat('Total owed')).toHaveTextContent('$10,200.00');
+    expect(stat('Next payment')).toHaveTextContent('Nov 10');
+  });
+
+  it('asks for a name before saving', async () => {
+    const server = await renderApp({ 'GET /api/users/u_alex/debts': debts() });
+    const form = await edit();
+    await userEvent.click(within(form).getByRole('checkbox', { name: 'Someone else pays this' }));
+    await userEvent.click(within(form).getByRole('button', { name: /save/i }));
+    expect(within(form).getByText('Enter who pays it.')).toBeInTheDocument();
+    expect(server.mutations()).toEqual([]);
+  });
+});

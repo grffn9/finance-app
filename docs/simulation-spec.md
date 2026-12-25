@@ -75,7 +75,7 @@ Each input is tagged with where it comes from:
 
 | Input | Source | Why |
 |---|---|---|
-| Checking and savings balances | P | Starting cash |
+| Checking and savings balances (money market and CDs included) | P | Starting cash |
 | Minimum checking balance (working-cash floor) | A | The emergency fund isn't all spendable |
 | Savings rate (APY) | M | Cash growth |
 | Retirement balances, split into Traditional, Roth, and taxable | P (totals) + M (split) | After-tax value |

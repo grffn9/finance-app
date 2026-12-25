@@ -4,6 +4,7 @@ import type { Api } from '../api';
 import { formatCents } from '../format';
 import type { RecurringBill, RecurringSuggestion, Scope, SessionUser } from '../types';
 import { BillDialog, CADENCE_LABELS, formatDay } from './BillDialog';
+import { PageHeader } from './chrome';
 import { SharedBy, ShareToggle } from './ShareToggle';
 
 interface BillsPageProps {
@@ -80,6 +81,13 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
     }
   }, [api, scope, onError]);
 
+  // A change can finish after a view switch. Reload the view now on screen.
+  const loadCurrent = useRef(load);
+  useEffect(() => {
+    loadCurrent.current = load;
+  }, [load]);
+  const reload = useCallback(() => loadCurrent.current(), []);
+
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
@@ -87,12 +95,12 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
   // Drop any response still in flight when the page goes away.
   useEffect(() => () => void (latestLoad.current += 1), []);
 
-  /** Runs a change, then reloads; failures go to `onError`. */
+  /** Runs a change, then reloads what is on screen; failures go to `onError`. */
   const change = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
     try {
       await fn();
-      await load();
+      await reload();
     } catch (err) {
       onError(err);
     } finally {
@@ -134,35 +142,30 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
             if (editing.bill) await api.updateRecurringBill(editing.bill.id, values);
             else await api.createRecurringBill({ ...values, isShared });
             setEditing(null);
-            await load();
+            await reload();
           }}
         />
       )}
 
-      <section className="card">
-        <div className="section-title-row">
-          <div>
-            <h2>Bills</h2>
-            <p className="muted small">Recurring bills and subscriptions: when each is next due, and whether this cycle’s payment has come through.</p>
-          </div>
-          <div className="row">
-            <div className="tabs" role="tablist" aria-label="Bills scope">
-              {(['personal', 'household'] as const).map((s) => (
-                <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
-                  {s === 'personal' ? 'Personal' : 'Household'}
-                </button>
-              ))}
-            </div>
-            <button type="button" className="primary" onClick={() => setEditing({ bill: null })}>Add bill</button>
-          </div>
+      <PageHeader title="Bills" description="Recurring bills and subscriptions: when each is next due, and whether this cycle’s payment has come through.">
+        <div className="tabs" role="tablist" aria-label="Bills scope">
+          {(['personal', 'household'] as const).map((s) => (
+            <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
+              {s === 'personal' ? 'Personal' : 'Household'}
+            </button>
+          ))}
         </div>
+        <button type="button" className="primary" onClick={() => setEditing({ bill: null })}>Add bill</button>
+      </PageHeader>
+
+      <section>
         {loadError !== null ? (
           <div className="notice notice-bad" role="alert">
             <p style={{ margin: 0 }}>Couldn't load your bills: {loadError}</p>
             <button type="button" className="compact" style={{ marginTop: 8 }} onClick={() => void load()}>Retry</button>
           </div>
         ) : (
-          <p className="muted" style={{ margin: 0 }} role="status">
+          <p className="callout" role="status">
             {loading
               ? 'Loading your bills…'
               : dueSoon.length === 0
@@ -172,10 +175,10 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
         )}
       </section>
 
-      <section className="card" aria-labelledby="upcoming-bills-heading">
+      <section className="group" aria-labelledby="upcoming-bills-heading">
         <h3 id="upcoming-bills-heading">Upcoming bills</h3>
         {bills.length === 0 ? (
-          <p className="muted small" style={{ margin: 0 }}>
+          <p className="card muted small empty">
             {loading ? 'Loading…' : 'No bills tracked yet. Confirm a probable bill below, use “Mark recurring” on a purchase in Spending, or “Add bill”.'}
           </p>
         ) : (
@@ -188,8 +191,8 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
                   <header className="debt-head">
                     <p className="target-title-block">
                       <strong id={titleId} className="debt-name">{b.payee}</strong>
-                      <span className="muted small">
-                        {' · '}
+                      <span className="debt-meta muted small">
+                        <span className="sr-only"> · </span>
                         {CADENCE_LABELS[b.cadence]} · {formatCents(b.expectedAmountCents)}
                         {b.amountToleranceCents > 0 && ` ± ${formatCents(b.amountToleranceCents)}`}
                       </span>
@@ -200,15 +203,15 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
                       {mine && (
                         <>
                           <ShareToggle name={b.payee} shared={b.isShared} onChange={(next) => change(b.id, () => api.setRecurringBillSharing(b.id, next))} />
-                          <button type="button" onClick={() => setEditing({ bill: b })}>Edit</button>
-                          <button type="button" className="danger" disabled={busy === b.id} onClick={() => void change(b.id, () => api.deleteRecurringBill(b.id))}>
+                          <button type="button" className="compact" onClick={() => setEditing({ bill: b })}>Edit</button>
+                          <button type="button" className="compact danger" disabled={busy === b.id} onClick={() => void change(b.id, () => api.deleteRecurringBill(b.id))}>
                             Stop tracking
                           </button>
                         </>
                       )}
                     </span>
                   </header>
-                  <dl className="debt-stats">
+                  <dl className="debt-stats bill-stats">
                     <div>
                       <dt className="muted small">Next due</dt>
                       <dd>{whenDue(b)}</dd>
@@ -235,11 +238,11 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
           Found in your own payments by matching rules: the same merchant, amounts within a small difference, and a regular weekly, monthly or yearly gap. Confirm one to track it; a dismissed one isn’t suggested again. Only you see these.
         </p>
         {suggestions.length === 0 ? (
-          <p className="muted small" style={{ margin: 0 }}>{loading ? 'Looking through your payments…' : 'No probable bills right now.'}</p>
+          <p className="muted small empty-note">{loading ? 'Looking through your payments…' : 'No probable bills right now.'}</p>
         ) : (
           <ul className="rule-list">
             {suggestions.map((s) => (
-              <li key={s.key} className="row" style={{ justifyContent: 'space-between' }}>
+              <li key={s.key}>
                 <span>
                   <strong>{s.payee}</strong>
                   <span className="muted small">
@@ -268,7 +271,7 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
             {showDismissed && (
               <ul className="rule-list" style={{ marginTop: 8 }}>
                 {dismissed.map((b) => (
-                  <li key={b.id} className="row" style={{ justifyContent: 'space-between' }}>
+                  <li key={b.id}>
                     <span className="muted">
                       {b.payee} · {CADENCE_LABELS[b.cadence]} · {formatCents(b.expectedAmountCents)}
                     </span>
