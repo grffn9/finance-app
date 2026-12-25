@@ -124,6 +124,63 @@ describe('Simulation tab', () => {
     expect(server.mutations()).toEqual([]);
   });
 
+  it.each(['Next', 'Back', 'Go to Review & Simulate', 'Edit all inputs'])('stays on a step with an invalid answer when "%s" is clicked', async (button) => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) }, { openEditMenu: false });
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Taxes' }));
+    const field = screen.getByLabelText(/state income tax/i);
+    await userEvent.type(field, '250');
+    await userEvent.click(screen.getByRole('button', { name: button }));
+
+    // The same field, so what was typed is still there to correct.
+    expect(screen.getByLabelText(/state income tax/i)).toBe(field);
+    expect(field).toHaveValue('250');
+    expect(field).toHaveFocus();
+    expect(screen.getByText('Must be between 0% and 100%.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/fix the highlighted fields/i);
+
+    await userEvent.clear(field);
+    await userEvent.type(field, '7.15');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: button }));
+    expect(field).not.toBeInTheDocument();
+    if (button !== 'Go to Review & Simulate') return;
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByText(/simulation started/i);
+    expect(sentForm(server, '/api/simulation/runs')!.taxes.stateTaxBps).toBe(715);
+  });
+
+  it('stays on a step with a blank required list cell, and points at it', async () => {
+    await openSimulation({}, { openEditMenu: false });
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Spending' }));
+    const list = group(/large expenses/i);
+    await userEvent.click(list.getByRole('button', { name: 'Add' }));
+    expect(list.queryByText('Required.')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(list.getAllByText('Required.').length).toBeGreaterThan(0);
+    expect(document.activeElement).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it.each([
+    ['Close edit menu', () => userEvent.click(screen.getByRole('button', { name: 'Close edit menu' }))],
+    ['Close', () => userEvent.click(screen.getByRole('button', { name: 'Close' }))],
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+  ])('keeps the edit menu open on an invalid answer (%s)', async (_way, close) => {
+    await openSimulation();
+    const age = group('Alex').getByLabelText(/^age$/i);
+    await userEvent.type(age, '520');
+    await close();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(age).toHaveValue('520');
+    expect(age).toHaveFocus();
+    expect(screen.getByRole('alert')).toHaveTextContent(/fix the highlighted fields/i);
+
+    await userEvent.clear(age);
+    await userEvent.type(age, '52');
+    await close();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(group('Alex').getByLabelText(/^age$/i)).toHaveValue('52');
+  });
+
   it('prefills saved answers and saves a draft', async () => {
     const form = blankForm();
     form.earners[0]!.age = 52;
