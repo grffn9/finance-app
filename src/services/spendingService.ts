@@ -3,6 +3,8 @@ import type { CategoryTarget } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { spendingExclusion } from '../domain/categorization.js';
+import { hasStarted } from '../domain/householdPlan.js';
+import type { PlanPayFrequency } from '../domain/householdPlanTypes.js';
 import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleAccounts, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
 import {
   canIBuy,
@@ -376,36 +378,40 @@ export class SpendingService {
     const capacityUserId = viewer.kind === 'user' ? viewer.userId : (opts.userId ?? null);
     // The capacity user's active targets are in the displayed snapshot in either scope.
     const capacityTargets = targets.filter((t) => t.userId === capacityUserId);
-    const capacity = await this.computeCapacity(capacityUserId, viewer, isoDayToUtcDate(asOf, 12), capacityTargets);
+    const capacity = await this.computeCapacity(capacityUserId, viewer, asOf, localIsoDay(today), capacityTargets);
     return { asOf, scope, ...bounds, targets, archivedTargets: all.filter((t) => t.isArchived), totals: spendingTotals(targets), capacity };
   }
 
   /**
    * `userId`'s monthly money left for debt, as the Spending page shows it: their household-plan
-   * paychecks (or, without any, profile income after its estimated taxes) minus their active category targets' monthly equivalents minus their debts'
+   * paychecks already paying (or, with none entered, profile income after its estimated taxes) minus their active category targets' monthly equivalents minus their debts'
    * minimum payments (not those of cosigned debts somebody else pays), floored at 0. Read fresh on every call.
    */
   async debtCapacity(userId: string, today: Date = new Date()): Promise<SpendingCapacitySummary> {
     const active = await this.db.categoryTarget.findMany({ where: { userId, isArchived: false }, select: { cadence: true, amountCents: true } });
     const targets = active.map((t) => ({ monthlyEquivalentCents: monthlyEquivalentCents(t.cadence as TargetCadence, t.amountCents) }));
-    return this.computeCapacity(userId, userViewer(userId), isoDayToUtcDate(localIsoDay(today), 12), targets);
+    const day = localIsoDay(today);
+    return this.computeCapacity(userId, userViewer(userId), day, day, targets);
   }
 
+  /** `asOf` is the day asked about and `today` the current one, both local calendar days. */
   private async computeCapacity(
     userId: string | null,
     viewer: Viewer,
-    asOfDate: Date,
+    asOf: string,
+    today: string,
     activeTargets: ReadonlyArray<{ monthlyEquivalentCents: number }>,
   ): Promise<SpendingCapacitySummary> {
     if (!userId) {
       return { userId: null, monthlyGrossIncomeCents: null, estimatedMonthlyTakeHomeCents: null, minimumDebtPaymentsCents: 0, activeTargetsMonthlyCents: 0, ...debtPaydownCapacity(null, 0, 0) };
     }
+    const asOfDate = isoDayToUtcDate(asOf, 12);
     const [profile, userDebts, paychecks] = await Promise.all([
       this.db.financialProfile.findUnique({ where: { userId } }),
       this.debts.listDebts(userId, asOfDate, viewer),
       this.db.planIncome.findMany({
         where: { userId, user: { planMembership: { is: { status: 'active' } } } },
-        select: { netCents: true, payFrequency: true, endsOn: true },
+        select: { netCents: true, payFrequency: true, anchorPayday: true, endsOn: true },
       }),
     ]);
     const monthlyGrossIncomeCents = profile?.incomeCents ?? null;
@@ -413,11 +419,15 @@ export class SpendingService {
     const estimatedFromGross = () =>
       monthlyGrossIncomeCents === null ? null : estimateMonthlyAfterTaxCents(monthlyGrossIncomeCents, taxBps, asOfDate).monthlyNetCents;
     // Paychecks entered in the household plan are what really lands in the bank, so they beat the tax estimate.
-    const asOf = asOfDate.toISOString().slice(0, 10);
+    // With paychecks entered but none paying yet, take-home is 0 rather than that estimate: nobody earns the money yet.
+    // The anchor is any payday, not a start date, so a day in the past counts the jobs that have started by today.
+    const startedBy = asOf > today ? asOf : today;
+    const isPaying = (p: (typeof paychecks)[number]) =>
+      (p.endsOn === null || p.endsOn >= asOf) && hasStarted({ ...p, payFrequency: p.payFrequency as PlanPayFrequency }, startedBy);
     const estimatedMonthlyTakeHomeCents =
       paychecks.length === 0
         ? estimatedFromGross()
-        : paychecks.reduce((sum, p) => (p.endsOn !== null && p.endsOn < asOf ? sum : sum + paycheckMonthlyCents(p.payFrequency, p.netCents)), 0);
+        : paychecks.filter(isPaying).reduce((sum, p) => sum + paycheckMonthlyCents(p.payFrequency, p.netCents), 0);
     const minimumDebtPaymentsCents = userDebts.filter(paidByHousehold).reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0);
     const activeTargetsMonthlyCents = activeTargets.reduce((sum, t) => sum + t.monthlyEquivalentCents, 0);
     return {
