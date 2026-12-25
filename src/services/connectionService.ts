@@ -42,14 +42,15 @@ export class ConnectionService {
         provider: 'plaid',
         externalId: r.itemId,
         institutionId: r.institutionId,
-        institutionName: r.institutionName,
+        institutionName: r.institutionName ?? 'Unknown institution',
         accessTokenCiphertext,
       },
       // Re-linking the same Item: keep history, refresh the token, clear error state.
+      // Prisma leaves undefined fields alone, so a failed lookup doesn't erase a name we have.
       update: {
         userId,
-        institutionId: r.institutionId,
-        institutionName: r.institutionName,
+        institutionId: r.institutionId ?? undefined,
+        institutionName: r.institutionName ?? undefined,
         accessTokenCiphertext,
         status: 'active',
         statusReason: null,
@@ -61,7 +62,7 @@ export class ConnectionService {
     await this.db.account.updateMany({ where: { connectionId: conn.id, ...notTheirs }, data: { userId } });
     await this.db.transaction.updateMany({ where: { account: { connectionId: conn.id }, ...notTheirs }, data: { userId } });
     const sync = await this.sync.syncConnection(conn.id);
-    return { connectionId: conn.id, institutionName: r.institutionName, sync };
+    return { connectionId: conn.id, institutionName: conn.institutionName, sync };
   }
 
   /** Call after the user finishes Plaid Link update mode. */
