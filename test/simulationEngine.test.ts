@@ -473,6 +473,32 @@ describe('deterministic mode: promo rates', () => {
     expect(split.months[3]!.debts.card!.buckets.map((b) => b.aprBps)).toEqual([2400, 2400]);
   });
 
+  describe('with a balance still reported at the promo rate', () => {
+    // Simulated months start in January 2027, the month after `asOf`.
+    const transferCard = (promoEndDate: string) =>
+      promoCard({
+        promoEndDate,
+        aprs: [
+          { type: 'balance_transfer_apr', bps: 0, balanceSubjectCents: 300_000 },
+          { type: 'cash_apr', bps: 2900, balanceSubjectCents: 100_000 },
+          { type: 'purchase_apr', bps: 2400, balanceSubjectCents: 100_000 },
+        ],
+      });
+    const ratesByMonth = (promoEndDate: string) =>
+      runPath(makeInputs({ debts: [transferCard(promoEndDate)] }), 'minimums-only').months.map((m) => m.debts.card!.buckets.map((b) => b.aprBps));
+
+    it.each(['2026-12-31', '2026-06-30'])('charges it the regular APR from the first month when the promo ended on %s', (promoEndDate) => {
+      const path = runPath(makeInputs({ debts: [transferCard(promoEndDate)] }), 'minimums-only');
+      // 2% on the $3,000 transfer and the $1,000 of purchases; the cash advance keeps its own 29%.
+      expect(path.months[0]!.debts.card!.interestCents).toBe(6_000 + 2_417 + 2_000);
+      expect(ratesByMonth(promoEndDate)[0]).toEqual([2400, 2900, 2400]);
+    });
+
+    it('keeps it at the promo rate through a promo that ends in the first month', () => {
+      expect(ratesByMonth('2027-01-31').slice(0, 2)).toEqual([[0, 2900, 2400], [2400, 2900, 2400]]);
+    });
+  });
+
   it('charges all the deferred interest since the start when a deferred-interest promo ends with a balance', () => {
     const path = runPath(makeInputs({ debts: [promoCard({ deferredInterest: true })] }), 'minimums-only');
     // Balances $5,000 → $4,950 → $4,900.50 → $4,851.49 under 1%-of-balance minimums. Back interest

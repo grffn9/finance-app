@@ -64,13 +64,18 @@ export type MonthIndexOf = (date: string) => number;
 export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtState {
   const aprBps = input.aprBps ?? 0;
   const buckets = splitBalance(input.balanceCents, aprBps, input.aprs);
-  const promoLast = input.promoAprBps !== null && input.promoEndDate ? monthIndexOf(input.promoEndDate) : -1;
   let promo: DebtState['promo'] = null;
-  if (promoLast >= 0) {
+  if (input.promoAprBps !== null && input.promoEndDate) {
+    const lastMonth = monthIndexOf(input.promoEndDate);
     // The promo covers the balance reported at the promo rate (a 0% transfer), or else all of it.
     const atPromoRate = buckets.filter((b) => b.aprBps === input.promoAprBps);
-    for (const b of atPromoRate.length ? atPromoRate : buckets) Object.assign(b, { promo: true, aprBps });
-    promo = { aprBps: input.promoAprBps!, lastMonth: promoLast, deferredInterest: input.deferredInterest };
+    if (lastMonth >= 0) {
+      for (const b of atPromoRate.length ? atPromoRate : buckets) Object.assign(b, { promo: true, aprBps });
+      promo = { aprBps: input.promoAprBps, lastMonth, deferredInterest: input.deferredInterest };
+    } else {
+      // Over before the first simulated month: the reported promo rate no longer applies.
+      for (const b of atPromoRate) b.aprBps = aprBps;
+    }
   }
   const escrowCents = input.mortgage?.escrowMonthlyCents ?? 0;
   const pmiCents = input.mortgage?.pmiMonthlyCents ?? 0;
