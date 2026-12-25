@@ -286,6 +286,8 @@ interface Pay {
    * bonuses, severance, benefits, taxable Social Security. The match step lowers it as it defers more.
    */
   agiByEarnerCents: number[];
+  /** The bonuses and severance in `agiByEarnerCents`: paid once, so never annualized. */
+  oneOffByEarnerCents: number[];
   /** Each earner's taxable Social Security this month: part of AGI, but left out of state and local tax. */
   socialSecurityByEarnerCents: number[];
   bonusGrossCents: number;
@@ -571,10 +573,11 @@ class Household {
   private recordDeductions(year: number, interest: Map<string, number>, paid: Map<string, number>) {
     const joint = this.inputs.taxes.filingStatus === 'married_joint';
     const agi = this.pay.agiByEarnerCents;
+    const oneOff = this.pay.oneOffByEarnerCents;
     const ss = this.pay.socialSecurityByEarnerCents;
     const returns: DeductionReturn[] = joint
-      ? [{ agiCents: sum(agi), socialSecurityCents: sum(ss), studentInterestCents: 0, mortgageInterestCents: 0 }]
-      : agi.map((agiCents, i) => ({ agiCents, socialSecurityCents: ss[i]!, studentInterestCents: 0, mortgageInterestCents: 0 }));
+      ? [{ agiCents: sum(agi), oneOffCents: sum(oneOff), socialSecurityCents: sum(ss), studentInterestCents: 0, mortgageInterestCents: 0 }]
+      : agi.map((agiCents, i) => ({ agiCents, oneOffCents: oneOff[i]!, socialSecurityCents: ss[i]!, studentInterestCents: 0, mortgageInterestCents: 0 }));
     for (const d of this.debts) {
       if (!d.deduction) continue;
       d.unpaidInterestCents += interest.get(d.id) ?? 0;
@@ -1022,6 +1025,7 @@ class Household {
       wagesCents,
       marginalBps: federalMarginalBps + tx.stateTaxBps + tx.localTaxBps,
       agiByEarnerCents: ordinary.map((o, i) => o + supplementalIncome[i]!),
+      oneOffByEarnerCents: supplementalIncome,
       socialSecurityByEarnerCents: socialSecurity,
     };
   }

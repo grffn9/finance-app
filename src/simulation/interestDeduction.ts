@@ -27,6 +27,8 @@ export interface DeductionReturn {
   mortgageInterestCents: number;
   /** The return's income this month before the deduction (AGI). */
   agiCents: number;
+  /** The bonuses and severance in `agiCents`: paid once, so never annualized. */
+  oneOffCents: number;
   /** The taxable Social Security in `agiCents`, which state and local tax leave out. */
   socialSecurityCents: number;
 }
@@ -53,11 +55,12 @@ export interface YearTax {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const NONE: DeductionReturn = { studentInterestCents: 0, mortgageInterestCents: 0, agiCents: 0, socialSecurityCents: 0 };
+const NONE: DeductionReturn = { studentInterestCents: 0, mortgageInterestCents: 0, agiCents: 0, oneOffCents: 0, socialSecurityCents: 0 };
 
 /**
  * One calendar year's income tax, from that year's months. A year the horizon only partly covers
- * is judged at its full-year pace, then scaled back to the months it has.
+ * is judged at its full-year pace, then scaled back to the months it has. One-off income (bonuses,
+ * severance) isn't part of that pace: it counts once, and adds all the tax it causes on top of it.
  */
 export function yearIncomeTax(rows: DeductionMonth[], taxes: DeductionSettings, inflationBps: number): YearTax {
   if (!rows.length) return { taxCents: 0, savingCents: 0 };
@@ -73,11 +76,14 @@ export function yearIncomeTax(rows: DeductionMonth[], taxes: DeductionSettings, 
   const tax = (income: number, deduction: number) => federalTax(Math.round(income - (deduction - std)), status, t).taxCents;
 
   let without = 0;
+  /** The part of `without` that one-off income adds: owed in full, however few months the year has. */
+  let oneOffTax = 0;
   let saving = 0;
   const returnCount = Math.max(...rows.map((m) => m.returns.length));
   for (let r = 0; r < returnCount; r++) {
     const annual = (f: (x: DeductionReturn) => number) => rows.reduce((s, m) => s + f(m.returns[r] ?? NONE), 0) * toYear;
-    const agi = annual((x) => x.agiCents);
+    const oneOff = rows.reduce((s, m) => s + (m.returns[r] ?? NONE).oneOffCents, 0);
+    const agi = annual((x) => x.agiCents - x.oneOffCents) + oneOff;
     const stateIncome = agi - annual((x) => x.socialSecurityCents);
     const stateTax = (stateIncome * localBps) / 10_000;
     const student = annual((x) => x.studentInterestCents);
@@ -85,6 +91,12 @@ export function yearIncomeTax(rows: DeductionMonth[], taxes: DeductionSettings, 
     const salt = Math.min(saltCapCents(year, status, agi), stateTax);
     const federal = tax(agi, deductionTaken(salt));
     without += federal + stateTax;
+    if (oneOff) {
+      const paceAgi = agi - oneOff;
+      const paceStateTax = ((stateIncome - oneOff) * localBps) / 10_000;
+      const paceSalt = Math.min(saltCapCents(year, status, paceAgi), paceStateTax);
+      oneOffTax += federal + stateTax - tax(paceAgi, deductionTaken(paceSalt)) - paceStateTax;
+    }
     if (!student && !mortgage) continue;
 
     const range = t.studentLoanInterest.phaseOut[status];
@@ -95,7 +107,9 @@ export function yearIncomeTax(rows: DeductionMonth[], taxes: DeductionSettings, 
     saving += federal - tax(agi - studentDeduction, deductionTaken(salt + mortgage)) + stateSaving;
   }
   const savingCents = Math.max(0, Math.round(saving / toYear));
-  return { taxCents: Math.round(without / toYear) - savingCents, savingCents };
+  // The pace's tax for the months there are, plus all of the one-off income's (nothing to add in a twelve-month year).
+  const owed = without / toYear + oneOffTax * (1 - rows.length / 12);
+  return { taxCents: Math.round(owed) - savingCents, savingCents };
 }
 
 /** The tax saved by deducting interest in each month, in cents: each year's saving, spread by its months' deductible interest. */
