@@ -7,6 +7,7 @@ import { CategorizationService } from './services/categorizationService.js';
 import { ConnectionService } from './services/connectionService.js';
 import { DebtPaymentService } from './services/debtPaymentService.js';
 import { DebtService } from './services/debtService.js';
+import { HouseholdPlanService } from './services/householdPlanService.js';
 import { PayoffService } from './services/payoffService.js';
 import { ProfileService } from './services/profileService.js';
 import { RecordsService } from './services/recordsService.js';
@@ -28,6 +29,7 @@ export interface AppServices {
   debtPayments: DebtPaymentService;
   recurring: RecurringService;
   payoff: PayoffService;
+  householdPlan: HouseholdPlanService;
   simulation: SimulationService;
   auth: AuthService;
 }
@@ -60,6 +62,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
     debtPayments: new DebtPaymentService(db, records),
     recurring: new RecurringService(db),
     payoff: new PayoffService(db, debts, spending),
+    householdPlan: new HouseholdPlanService(db, debts),
     auth: new AuthService(db),
     simulation: new SimulationService(db, debts, log, overrides.simulationEngine, profile),
   };

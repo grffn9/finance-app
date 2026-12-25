@@ -1,6 +1,8 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { Api } from '../api';
 import type { Member } from '../types';
+import { PageHeader } from './chrome';
+import { Icon } from './icons';
 
 /** The member list, and (for admins only: the server enforces it too) a form to add someone. */
 export function MembersPage({ api, onError, onChanged }: { api: Api; onError: (err: unknown) => void; onChanged: () => void }) {
@@ -27,14 +29,14 @@ export function MembersPage({ api, onError, onChanged }: { api: Api; onError: (e
 
   return (
     <section aria-labelledby="members-heading" className="members">
-      <div className="section-head">
-        <h2 id="members-heading">Household members</h2>
+      <PageHeader title="Household members" id="members-heading" description="People who can log in. Each one’s records stay private until they share them.">
         {!adding && (
           <button type="button" className="primary" onClick={() => setAdding(true)}>
+            <Icon name="plus" size={16} />
             Add a member
           </button>
         )}
-      </div>
+      </PageHeader>
 
       {adding && <AddMemberForm api={api} onCreated={created} onCancel={() => setAdding(false)} />}
 
@@ -44,6 +46,7 @@ export function MembersPage({ api, onError, onChanged }: { api: Api; onError: (e
         <ul className="card member-list">
           {members.map((m) => (
             <li key={m.id} className="member">
+              <span className="avatar" aria-hidden="true">{m.displayName.slice(0, 1).toUpperCase()}</span>
               <span className="member-name">{m.displayName}</span>
               {m.username ? <span className="muted">{m.username}</span> : <span className="muted">no login</span>}
               {m.isAdmin && <span className="pill">Admin</span>}

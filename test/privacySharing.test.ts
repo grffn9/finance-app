@@ -171,7 +171,7 @@ describe('private by default', () => {
       expect(r.statusCode).toBe(200);
       expectNoSecrets(r.body);
     }
-    expect(responses[1]!.json()).toEqual({ totalOwedCents: 0, debts: [] });
+    expect(responses[1]!.json()).toEqual({ totalOwedCents: 0, cosignedCents: 0, debts: [] });
     expect(responses[2]!.json()).toEqual([]);
     expect(responses[4]!.json()).toEqual([]);
     const derived = responses[5]!.json().derived;

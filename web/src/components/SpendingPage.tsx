@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { suggestRulePattern } from '../../../src/domain/categorization';
 import { payeeOf } from '../../../src/domain/recurring';
 import { isIsoCalendarDay, isoDayToUtcDate, localIsoDay } from '../../../src/domain/spending';
 import type { Api } from '../api';
-import { formatCents } from '../format';
+import { formatCategory, formatCents } from '../format';
 import {
   type CategorizationInput, type CategorizationRule, type CategorizationRuleInput, type CategoryTargetChanges, type CategoryTargetSummary,
   type Debt, type DebtLinkRule, type DebtLinkRuleFromLink, MAX_STORED_CENTS, type ProfileData, type RuleField, type Scope, type SessionUser, type SpendingSummaryResponse, type TargetCadence, type Transaction,
 } from '../types';
+import { PageHeader } from './chrome';
+import { IconButton } from './icons';
 import { BillDialog, CADENCE_LABELS } from './BillDialog';
 import { Dialog, Field, FormDialog, ShareCheck } from './formDialog';
 import { centsToInput, parseDollarsInput } from './profileForm';
 import { SharedBy, ShareToggle } from './ShareToggle';
+import { useLocalDay } from './useLocalDay';
 
 interface SpendingPageProps {
   api: Api;
@@ -19,10 +22,14 @@ interface SpendingPageProps {
   /** Reloads the summary when the profile (income, tax location) changes. */
   profileData: ProfileData | null;
   refreshKey?: number;
+  /** After a payment is linked, unlinked or deleted, which can change a debt's balance. */
+  onDebtsChanged: () => void;
   onError: (err: unknown) => void;
 }
 
 const fmtDay = (iso: string) => isoDayToUtcDate(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+/** "Dec 19", with the year once it isn't this one. */
+const fmtTxDay = (iso: string) => (iso.startsWith(String(new Date().getFullYear())) ? fmtDay(iso) : `${fmtDay(iso)}, ${iso.slice(0, 4)}`);
 const formatRange = (start: string, end: string) => `${fmtDay(start)} – ${fmtDay(end)}`;
 const cadenceLabel = (c: TargetCadence) => (c === 'weekly' ? 'Weekly' : 'Monthly');
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -57,7 +64,7 @@ function CategoryCell({ tx }: { tx: Transaction }) {
       </span>
     );
   }
-  const category = tx.categoryTargetName ?? tx.category;
+  const category = tx.categoryTargetName ?? (tx.category && formatCategory(tx.category));
   if (!category) return <span className="muted">—</span>;
   return (
     <span>
@@ -80,62 +87,6 @@ function Stats({ rows }: { rows: ReadonlyArray<readonly [string, number]> }) {
   );
 }
 
-/**
- * Tracks the local calendar day. The day is recomputed at local midnight, once a minute (a
- * visible tab can sleep without a resume event) and on every resume. `refresh` runs after a resume
- * that left the day unchanged (a changed day reloads through the returned `day`): `returned` is
- * true when the page became visible or the window gained focus, which always reloads, so a
- * `visibilitychange` reload never stands in for a later `focus` one.
- */
-function useLocalDay(refresh: (returned: boolean) => void) {
-  const [day, setDay] = useState(localIsoDay);
-  const latestDay = useRef(day);
-  const refreshOnResume = useEffectEvent(refresh);
-
-  const record = useCallback((next: string) => {
-    if (next === latestDay.current) return false;
-    latestDay.current = next;
-    setDay(next);
-    return true;
-  }, []);
-
-  useEffect(() => {
-    let midnight: ReturnType<typeof setTimeout> | undefined;
-    const check = () => {
-      const now = new Date();
-      const changed = record(localIsoDay(now));
-      const next = new Date(now);
-      next.setHours(24, 0, 0, 0);
-      // Recalculate the deadline after a clock change or a resume within the same day.
-      clearTimeout(midnight);
-      midnight = setTimeout(check, next.getTime() - now.getTime());
-      return changed;
-    };
-    check();
-    const interval = setInterval(check, 60_000); // visible tabs can sleep without a resume event
-    const resume = (returned: boolean) => {
-      // The day effect already reloads if this check changed it.
-      if (!check()) refreshOnResume(returned);
-    };
-    const wake = () => resume(false);
-    const listeners: Array<[EventTarget, string, () => void]> = [
-      [document, 'visibilitychange', () => document.visibilityState === 'visible' && resume(true)],
-      [window, 'focus', () => resume(true)],
-      [document, 'resume', wake],
-      [window, 'pageshow', wake],
-      [window, 'online', wake],
-    ];
-    for (const [target, type, fn] of listeners) target.addEventListener(type, fn);
-    return () => {
-      clearTimeout(midnight);
-      clearInterval(interval);
-      for (const [target, type, fn] of listeners) target.removeEventListener(type, fn);
-    };
-  }, [record]);
-
-  return [day, record] as const;
-}
-
 interface LoadedSpending {
   scope: Scope;
   day: string;
@@ -149,7 +100,7 @@ interface LoadedSpending {
   debts: Debt[] | null;
 }
 
-export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: SpendingPageProps) {
+export function SpendingPage({ api, me, profileData, refreshKey = 0, onDebtsChanged, onError }: SpendingPageProps) {
   const [scope, setScope] = useState<Scope>('household');
   const [loaded, setLoaded] = useState<LoadedSpending | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -165,7 +116,8 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
   const [busyArchive, setBusyArchive] = useState(false);
 
   const failed = useRef(false);
-  // Every return to the page reloads; other wake-ups only retry a failed load.
+  // Every return to the page reloads, so a `visibilitychange` reload never stands in for a later
+  // `focus` one; other wake-ups only retry a failed load.
   const [today, recordDay] = useLocalDay((returned) => {
     if (returned || failed.current) void loadCurrent.current();
   });
@@ -235,6 +187,17 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
       onError(err);
     }
   };
+
+  const unlink = (tx: Transaction) =>
+    change(async () => {
+      await api.linkTransactionToDebt(tx.id, null);
+      onDebtsChanged();
+    });
+  const deletePurchase = (tx: Transaction) =>
+    change(async () => {
+      await api.deleteManualTransaction(tx.id);
+      if (tx.linkedDebtAccountId !== null) onDebtsChanged();
+    });
 
   const logPurchaseButton = (
     <button type="button" onClick={() => setPurchaseModalOpen(true)}>Log purchase</button>
@@ -321,6 +284,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           onSubmit={async ({ debtAccountId, rule }) => {
             // One request: the rule and the link are saved together, or (say, a duplicate rule) neither is.
             await api.linkTransactionToDebt(linking.id, debtAccountId, rule ?? undefined);
+            onDebtsChanged();
             setLinking(null);
             await reload();
           }}
@@ -328,25 +292,19 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
       )}
 
 
-      <section className="card">
-        <div className="section-title-row">
-          <div>
-            <h2 id="spending-heading">Spending</h2>
-            <p className="muted small">Weekly and monthly category targets linked to your remaining debt-paydown capacity.</p>
-          </div>
-          <div className="row">
-            <div className="tabs" role="tablist" aria-label="Spending scope">
-              {(['personal', 'household'] as const).map((s) => (
-                <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
-                  {s === 'personal' ? 'Personal' : 'Household'}
-                </button>
-              ))}
-            </div>
-            {logPurchaseButton}
-            <button type="button" className="primary" onClick={() => setTargetModal({ target: null })}>Add target</button>
-          </div>
+      <PageHeader title="Spending" id="spending-heading" description="Weekly and monthly category targets linked to your remaining debt-paydown capacity.">
+        <div className="tabs" role="tablist" aria-label="Spending scope">
+          {(['personal', 'household'] as const).map((s) => (
+            <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
+              {s === 'personal' ? 'Personal' : 'Household'}
+            </button>
+          ))}
         </div>
+        {logPurchaseButton}
+        <button type="button" className="primary" onClick={() => setTargetModal({ target: null })}>Add target</button>
+      </PageHeader>
 
+      <section className="card">
         {capacity === null ? (
           loadError !== null ? (
             <div className="notice notice-bad" role="alert">
@@ -356,11 +314,11 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           ) : (
             <p className="muted" style={{ margin: 0 }} role="status">Loading your spending totals…</p>
           )
-        ) : capacity.monthlyGrossIncomeCents !== null && capacity.estimatedMonthlyTakeHomeCents !== null && capacity.remainingDebtPaydownCapacityCents !== null ? (
+        ) : capacity.estimatedMonthlyTakeHomeCents !== null && capacity.remainingDebtPaydownCapacityCents !== null ? (
           <div className="spending-capacity">
             <Stats
               rows={[
-                ['Monthly gross income', capacity.monthlyGrossIncomeCents],
+                ...(capacity.monthlyGrossIncomeCents !== null ? [['Monthly gross income', capacity.monthlyGrossIncomeCents] as [string, number]] : []),
                 ['Estimated monthly take-home', capacity.estimatedMonthlyTakeHomeCents],
                 ['Minimum payments', capacity.minimumDebtPaymentsCents],
                 ['Active targets (monthly)', capacity.activeTargetsMonthlyCents],
@@ -373,12 +331,12 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
               </p>
             )}
             <p className="muted small" style={{ marginTop: 12, marginBottom: 0 }}>
-              Monthly budget capacity: estimated after-tax monthly take-home from your profile gross income and tax location, minus minimum payments and active category targets.
+              Monthly budget capacity: monthly take-home, minus minimum payments and active category targets. Take-home comes from your paychecks in Our plan, or without any, is estimated from your profile gross income and tax location.
             </p>
           </div>
         ) : (
           <p className="muted" style={{ margin: 0 }}>
-            Set your monthly gross income in Profile to see your monthly budget capacity and remaining debt-paydown capacity.
+            Add your paychecks in Our plan, or set your monthly gross income in Profile, to see your monthly budget capacity and remaining debt-paydown capacity.
           </p>
         )}
       </section>
@@ -397,13 +355,13 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           </div>
 
           {transactions.length === 0 ? (
-            <p className="muted small" style={{ margin: 0 }}>{empty('purchases', 'No purchases logged yet. Use “Log purchase” to record one.')}</p>
+            <p className="muted small empty-note">{empty('purchases', 'No purchases logged yet. Use “Log purchase” to record one.')}</p>
           ) : (
             <div className="table-wrap">
-              <table>
+              <table className="tx-table">
                 <thead>
                   <tr>
-                    {['Date', 'Description', 'Category', 'Source', 'Amount', 'Actions'].map((h) => (
+                    {['Date', 'Description', 'Category', 'Source', 'Amount', 'Share and actions'].map((h) => (
                       <th key={h} scope="col" className={h === 'Amount' ? 'num' : undefined}>{h}</th>
                     ))}
                   </tr>
@@ -411,15 +369,21 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                 <tbody>
                   {transactions.map((tx) => {
                     const mine = tx.userId === me.id;
+                    const recurring = tx.recurringSeriesId !== null && tx.recurringCadence !== null;
                     return (
                       <tr key={tx.id}>
-                        <td>{tx.date}</td>
-                        <td>{tx.description}</td>
+                        <td className="tx-date"><time dateTime={tx.date} title={tx.date}>{fmtTxDay(tx.date)}</time></td>
+                        <td className="tx-description" title={tx.description}>
+                          {tx.description}
+                          {recurring && (
+                            <span className="tx-note" title="A payment on a recurring bill (see Bills)">Recurring · {CADENCE_LABELS[tx.recurringCadence!]}</span>
+                          )}
+                        </td>
                         <td><CategoryCell tx={tx} /></td>
                         <td className="muted small">{tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}</td>
-                        <td className="num">{formatCents(tx.amountCents)}</td>
+                        <td className={`num${tx.amountCents < 0 ? ' tx-credit' : ''}`}>{tx.amountCents < 0 ? `+${formatCents(-tx.amountCents)}` : formatCents(tx.amountCents)}</td>
                         <td>
-                          <span className="row">
+                          <span className="tx-actions">
                             {mine ? (
                               <ShareToggle
                                 name={tx.description}
@@ -434,26 +398,16 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                               <button type="button" className="compact" onClick={() => setCategorizing(tx)}>Categorize</button>
                             )}
                             {mine && (tx.amountCents > 0 || tx.linkedDebtAccountId !== null || tx.spendingExclusion === 'debtPayment') && (
-                              <button type="button" className="compact" onClick={() => setLinking(tx)}>
-                                {tx.linkedDebtAccountId === null ? 'Link to debt' : 'Change link'}
-                              </button>
+                              <IconButton icon="link" label={tx.linkedDebtAccountId === null ? 'Link to debt' : 'Change link'} onClick={() => setLinking(tx)} />
                             )}
-                            {tx.recurringSeriesId !== null && tx.recurringCadence !== null ? (
-                              <span className="pill" title="A payment on a recurring bill (see Bills)">Recurring · {CADENCE_LABELS[tx.recurringCadence]}</span>
-                            ) : (
-                              mine && tx.amountCents > 0 && !tx.pending && (
-                                <button type="button" className="compact" onClick={() => setMarkingRecurring(tx)}>Mark recurring</button>
-                              )
+                            {!recurring && mine && tx.amountCents > 0 && !tx.pending && (
+                              <IconButton icon="repeat" label="Mark recurring" onClick={() => setMarkingRecurring(tx)} />
                             )}
                             {mine && tx.linkedDebtAccountId !== null && (
-                              <button type="button" className="compact" onClick={() => void change(() => api.linkTransactionToDebt(tx.id, null))}>
-                                Unlink
-                              </button>
+                              <IconButton icon="unlink" label="Unlink" onClick={() => void unlink(tx)} />
                             )}
                             {mine && tx.isManual && (
-                              <button type="button" className="compact danger" onClick={() => void change(() => api.deleteManualTransaction(tx.id))}>
-                                Delete
-                              </button>
+                              <IconButton icon="trash" label="Delete" danger onClick={() => void deletePurchase(tx)} />
                             )}
                           </span>
                         </td>
@@ -470,7 +424,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
         <section className="card spending-rules-section" aria-labelledby="rules-heading">
           <h3 id="rules-heading">Categorization rules</h3>
           {rules.length === 0 ? (
-            <p className="muted small" style={{ margin: 0 }}>
+            <p className="muted small empty-note">
               No rules yet. Categorize a synced purchase and turn on “Rule for future purchases” to file matching purchases automatically when they sync.
             </p>
           ) : (
@@ -478,7 +432,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
               <p className="muted small">Synced purchases are filed by these rules when they arrive (the longest matching text wins). Only you see your rules.</p>
               <ul className="rule-list">
                 {rules.map((r) => (
-                  <li key={r.id} className="row" style={{ justifyContent: 'space-between' }}>
+                  <li key={r.id}>
                     <span>
                       {RULE_FIELD_LABELS[r.field]} contains <strong>“{r.pattern}”</strong> → <span className="pill">{r.categoryTargetName}</span>
                     </span>
@@ -496,7 +450,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
         <section className="card spending-rules-section">
           <h3>Payment rules</h3>
           {debtRules.length === 0 ? (
-            <p className="muted small" style={{ margin: 0 }}>
+            <p className="muted small empty-note">
               No payment rules yet. Link a synced payment to a debt and turn on “Link future payments like this automatically” to link matching payments when they sync.
             </p>
           ) : (
@@ -504,7 +458,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
               <p className="muted small">Synced payments that match are linked to the debt when they arrive (the longest matching text wins). Only you see your rules.</p>
               <ul className="rule-list">
                 {debtRules.map((r) => (
-                  <li key={r.id} className="row" style={{ justifyContent: 'space-between' }}>
+                  <li key={r.id}>
                     <span>
                       {RULE_FIELD_LABELS[r.field]} contains <strong>“{r.pattern}”</strong>
                       {r.amountCents === null
@@ -540,7 +494,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
           </div>
 
           {summary && activeTargets.length > 0 && (
-            <div className="summary spending-totals-grid" style={{ marginBottom: 14 }}>
+            <div className="summary spending-totals-grid">
               {([
                 ['Period spent', 'Spent'],
                 ['Period remaining', 'Remaining'],
@@ -572,8 +526,8 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                     <header className="debt-head">
                       <p className="target-title-block">
                         <strong id={titleId} className="debt-name">{t.name}</strong>
-                        <span className="muted small">
-                          {' · '}
+                        <span className="debt-meta muted small">
+                          <span className="sr-only"> · </span>
                           {cadenceLabel(t.cadence)} ({formatRange(t.periodStart, t.periodEnd)})
                         </span>
                       </p>
@@ -583,8 +537,8 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                         {mine && (
                           <>
                             <ShareToggle name={t.name} shared={t.isShared} onChange={(next) => change(() => api.setCategoryTargetSharing(t.id, next))} />
-                            <button type="button" onClick={() => setTargetModal({ target: t })}>Edit</button>
-                            <button type="button" className="danger" onClick={() => setArchiving(t)}>Archive</button>
+                            <button type="button" className="compact" onClick={() => setTargetModal({ target: t })}>Edit</button>
+                            <button type="button" className="compact danger" onClick={() => setArchiving(t)}>Archive</button>
                           </>
                         )}
                       </span>
@@ -601,15 +555,15 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
 
           {showArchived && archivedTargets.length > 0 && (
             <div className="spending-archived" style={{ marginTop: 18 }}>
-              <h4 style={{ marginBottom: 10 }}>Archived targets</h4>
+              <h4>Archived targets</h4>
               <ul className="debts">
                 {archivedTargets.map((t) => (
                   <li key={t.id} className="card debt">
                     <header className="debt-head">
                       <p className="target-title-block">
                         <strong className="debt-name">{t.name}</strong>
-                        <span className="muted small">
-                          {' · '}
+                        <span className="debt-meta muted small">
+                          <span className="sr-only"> · </span>
                           {cadenceLabel(t.cadence)} · {formatCents(t.amountCents)}
                         </span>
                       </p>
@@ -618,7 +572,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
                         {t.userId !== me.id ? (
                           <SharedBy name={t.ownerDisplayName} />
                         ) : (
-                          <button type="button" onClick={() => void change(() => api.unarchiveCategoryTarget(t.id))}>Restore</button>
+                          <button type="button" className="compact" onClick={() => void change(() => api.unarchiveCategoryTarget(t.id))}>Restore</button>
                         )}
                       </span>
                     </header>
@@ -631,12 +585,12 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onError }: 
       </div>
 
       {archiving && (
-        <Dialog label="Confirm archive">
-          <h4>Archive {archiving.name}</h4>
+        <Dialog label="Confirm archive" onClose={() => !busyArchive && setArchiving(null)}>
+          <h4 className="dialog-title">Archive {archiving.name}</h4>
           <p className="muted small" style={{ marginTop: 8 }}>
             Archive “{archiving.name}”? It leaves your active targets list, and its logged purchases are kept.
           </p>
-          <div className="row" style={{ marginTop: 14 }}>
+          <div className="row dialog-actions">
             <button
               type="button"
               className="danger"
@@ -843,7 +797,7 @@ function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
   return (
     <FormDialog label="Categorize purchase" title={`Categorize ${tx.description}`} submitLabel="Save" validate={validate} onSubmit={onSubmit} onCancel={onCancel}>
       <p className="muted small" style={{ marginTop: 0 }}>
-        {formatCents(tx.amountCents)} on {tx.date} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}
+        {formatCents(tx.amountCents)} on {fmtTxDay(tx.date)} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}
       </p>
       {targets.length === 0 && <p className="notice notice-warn small">Add a category target first; purchases are filed under your targets.</p>}
 
@@ -966,7 +920,7 @@ function LinkDebtModal({ tx, debts, onSubmit, onCancel }: {
   return (
     <FormDialog label="Link payment" title={`Link ${tx.description}`} submitLabel="Link payment" validate={validate} onSubmit={onSubmit} onCancel={onCancel}>
       <p className="muted small" style={{ marginTop: 0 }}>
-        {formatCents(tx.amountCents)} on {tx.date} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}. A linked payment isn't counted as spending, and on a debt you added by hand it comes off the balance.
+        {formatCents(tx.amountCents)} on {fmtTxDay(tx.date)} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}. A linked payment isn't counted as spending, and on a debt you added by hand it comes off the balance.
       </p>
       {debts !== null && debts.length === 0 && <p className="notice notice-warn small">You have no debts to link it to yet. Add one on Accounts, or connect a bank.</p>}
       <div className="terms-grid">

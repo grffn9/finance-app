@@ -38,3 +38,10 @@ function relativeDays(n: number): string {
   if (n > 1) return `in ${n} days`;
   return n === -1 ? '1 day ago' : `${-n} days ago`;
 }
+
+/** A bank's category code as words: "FOOD_AND_DRINK" → "Food and drink". A name someone typed is left alone. */
+export function formatCategory(category: string): string {
+  if (!/^[A-Z]+(_[A-Z]+)*$/.test(category)) return category;
+  const words = category.toLowerCase().replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

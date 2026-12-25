@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { type MonthRecord, runPath } from '../src/simulation/engine.js';
+import { type MonthRecord, runPath, timeline } from '../src/simulation/engine.js';
 import { yearIncomeTax } from '../src/simulation/interestDeduction.js';
+import { deterministicDraws } from '../src/simulation/random.js';
 import type { SimulationInputs } from '../src/simulation/resolve.js';
 import { federalTax, taxYear } from '../src/simulation/tax.js';
 import type { FilingStatus } from '../src/simulation/taxTables.js';
@@ -119,6 +120,31 @@ describe('April tax true-up', () => {
     expect(viaBonus[APRIL_2028]!.debts.loan!.paidCents).toBe(50_000);
   });
 
+  it('taxes a bonus in a partly covered first year once, not at the year’s pace', () => {
+    // $100,000 salary and a $20,000 December bonus: both in the 22% bracket, so the 22% withheld is what's owed.
+    for (const asOf of ['2026-11-15', '2026-10-15']) {
+      const inputs = makeInputs({ asOf, earners: [earner({ grossSalaryCents: 10_000_000, bonusTargetCents: 2_000_000, bonusMonths: [12] })] });
+      const months = runPath(inputs, 'minimums-only').months;
+      const firstApril = months.slice(0, 6);
+      expect(firstApril.reduce((s, m) => s + m.bonusGrossCents, 0)).toBe(2_000_000);
+      expect(settledIn(firstApril)).toEqual([]);
+    }
+  });
+
+  it('taxes severance in a partly covered first year once, not at the year’s pace', () => {
+    // Out of work from December with a year's pay as severance and no benefits: the only income in 2026's one month.
+    const inputs = makeInputs({
+      asOf: '2026-11-15',
+      earners: [earner({ grossSalaryCents: 10_000_000, severanceWeeks: 52 })],
+    });
+    const draws = deterministicDraws(inputs, timeline(inputs));
+    draws.outOfWork[0]![0] = true;
+    const months = runPath(inputs, 'minimums-only', draws).months;
+    const refund = dollars(2_200_000 - federalTax(10_000_000, 'single', taxYear(2026, 0)).taxCents);
+    expect(refund).toBeGreaterThan(0);
+    expect(months[4]!.taxRefundCents).toBe(refund);
+  });
+
   it('settles nothing for deferrals the match step adds: their tax saving was already take-home pay', () => {
     const inputs = makeInputs({
       earners: [earner({ grossSalaryCents: 6_000_000, contributionBps: 0, matchBps: 10_000, matchCapBps: 600 })],
@@ -195,14 +221,26 @@ describe('April tax true-up: interest deductions reach cash', () => {
     expect(deducted.at(-1)!.cashCents).toBe(plain.at(-1)!.cashCents);
   });
 
+  it('saves a month’s share of the year’s deduction when a one-month year has a bonus', () => {
+    const taxes = { filingStatus: 'single' as const, stateTaxBps: 500, localTaxBps: 0, deduction: 'auto' as const };
+    // $60,000 a year (the 12% bracket), and a $20,000 bonus that takes the return into the 22% one.
+    const month = { agiCents: 2_500_000, oneOffCents: 2_000_000, socialSecurityCents: 0, studentInterestCents: 20_000, mortgageInterestCents: 0 };
+    const { taxCents, savingCents } = yearIncomeTax([{ year: 2027, returns: [month] }], taxes, 0);
+    // $2,400 a year of interest at 22% federal and 5% state, a twelfth of it.
+    expect(savingCents).toBe(5_400);
+    const pay = fed(6_000_000) / 12 + 25_000;
+    const bonus = fed(8_000_000) - fed(6_000_000) + 100_000;
+    expect(taxCents).toBe(Math.round(pay + bonus) - savingCents);
+  });
+
   it('deducts student-loan interest only up to the return’s income, so it never refunds tax that wasn’t owed', () => {
     const taxes = { filingStatus: 'single' as const, stateTaxBps: 500, localTaxBps: 0, deduction: 'auto' as const };
-    const month = (agiCents: number) => ({ year: 2027, returns: [{ agiCents, socialSecurityCents: 0, studentInterestCents: 25_000, mortgageInterestCents: 0 }] });
+    const month = (agiCents: number) => ({ year: 2027, returns: [{ agiCents, oneOffCents: 0, socialSecurityCents: 0, studentInterestCents: 25_000, mortgageInterestCents: 0 }] });
     // $1,000 of income against $3,000 of interest: only the $1,000 is deducted, saving its 5% state tax.
     expect(yearIncomeTax(Array.from({ length: 12 }, () => month(100_000 / 12)), taxes, 0)).toEqual({ taxCents: 0, savingCents: 5_000 });
 
     // Income that's all Social Security owes no state tax, so the deduction saves none.
-    const benefits = { year: 2027, returns: [{ agiCents: 100_000, socialSecurityCents: 100_000, studentInterestCents: 25_000, mortgageInterestCents: 0 }] };
+    const benefits = { year: 2027, returns: [{ agiCents: 100_000, oneOffCents: 0, socialSecurityCents: 100_000, studentInterestCents: 25_000, mortgageInterestCents: 0 }] };
     expect(yearIncomeTax(Array.from({ length: 12 }, () => benefits), taxes, 0)).toEqual({ taxCents: 0, savingCents: 0 });
 
     // No income at all, the loan paid from savings: nothing to deduct from, so nothing refunded.
