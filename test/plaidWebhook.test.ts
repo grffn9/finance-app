@@ -1,6 +1,7 @@
+import { SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlaidWebhookVerifier } from '../src/providers/plaid/webhook.js';
-import { fakeKeyClient, webhookKey } from './plaidWebhookFixtures.js';
+import { bodyHash, fakeKeyClient, webhookKey } from './plaidWebhookFixtures.js';
 
 const MINUTE = 60_000;
 const body = '{"webhook_type":"ITEM","webhook_code":"ERROR"}';
@@ -78,5 +79,50 @@ describe('the cached Plaid webhook verification key', () => {
 
     expect(await deliver()).toBe(false);
     expect(await deliver()).toBe(true);
+  });
+});
+
+describe('the signature on a Plaid webhook', () => {
+  const secondsAgo = (seconds: number) => Math.floor(Date.now() / 1000) - seconds;
+
+  it('is refused when the body is not the one that was signed', async () => {
+    const { key, verifier } = await setup();
+    const jwt = await key.sign(body);
+
+    expect(await verifier.verify(body.replace('ERROR', 'LOGIN_REPAIRED'), jwt)).toBe(false);
+    expect(await verifier.verify(`${body} `, jwt)).toBe(false);
+    expect(await verifier.verify(body, jwt)).toBe(true);
+  });
+
+  it("is refused when another key made it under the real key's ID", async () => {
+    const { verifier } = await setup();
+    const forger = await webhookKey('key-1');
+
+    expect(await verifier.verify(body, await forger.sign(body))).toBe(false);
+  });
+
+  it('is refused for any algorithm but ES256, without asking Plaid for the key', async () => {
+    const { key, verifier, fetchKey } = await setup();
+    // The public key is no secret, so anyone could sign with it as an HMAC secret.
+    const hmac = await new SignJWT({ request_body_sha256: bodyHash(body) })
+      .setProtectedHeader({ alg: 'HS256', kid: key.kid, typ: 'JWT' })
+      .setIssuedAt()
+      .sign(new TextEncoder().encode(JSON.stringify(key.jwk)));
+
+    expect(await verifier.verify(body, hmac)).toBe(false);
+    expect(fetchKey).not.toHaveBeenCalled();
+  });
+
+  it('is accepted for five minutes and refused after that', async () => {
+    const { key, verifier } = await setup();
+
+    expect(await verifier.verify(body, await key.sign(body, secondsAgo(4 * 60 + 59)))).toBe(true);
+    expect(await verifier.verify(body, await key.sign(body, secondsAgo(5 * 60 + 1)))).toBe(false);
+  });
+
+  it('is required', async () => {
+    const { verifier } = await setup();
+
+    expect(await verifier.verify(body, undefined)).toBe(false);
   });
 });
