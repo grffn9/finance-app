@@ -23,6 +23,11 @@ export interface PlaidLinkTokenRequest {
   accessToken?: string;
 }
 
+interface PlaidInstitution {
+  institutionId: string | null;
+  institutionName: string | null;
+}
+
 export class PlaidProvider implements DataProvider {
   readonly name = 'plaid' as const;
 
@@ -57,22 +62,37 @@ export class PlaidProvider implements DataProvider {
     }
   }
 
-  async exchangePublicToken(publicToken: string): Promise<{ accessToken: string; itemId: string; institutionId: string | null; institutionName: string }> {
+  /** The institution is null where Plaid can't say which one it is: only a failed exchange is an error. */
+  async exchangePublicToken(publicToken: string): Promise<{ accessToken: string; itemId: string } & PlaidInstitution> {
     try {
       const { data } = await this.client.itemPublicTokenExchange({ public_token: publicToken });
-      const item = (await this.client.itemGet({ access_token: data.access_token })).data.item;
-      let institutionName = 'Unknown institution';
+      return { accessToken: data.access_token, itemId: data.item_id, ...(await this.lookUpInstitution(data.access_token)) };
+    } catch (err) {
+      throw toPlaidProviderError(err);
+    }
+  }
+
+  /**
+   * Never throws. The public token is spent by now, so failing here would lose the only copy of
+   * the access token and leave the Item using a connection slot, all for a display name.
+   */
+  private async lookUpInstitution(accessToken: string): Promise<PlaidInstitution> {
+    const found: PlaidInstitution = { institutionId: null, institutionName: null };
+    try {
+      const { item } = (await this.client.itemGet({ access_token: accessToken })).data;
+      found.institutionId = item.institution_id ?? null;
+      found.institutionName = item.institution_name ?? null;
       if (item.institution_id) {
         const inst = await this.client.institutionsGetById({
           institution_id: item.institution_id,
           country_codes: [CountryCode.Us],
         });
-        institutionName = inst.data.institution.name;
+        found.institutionName = inst.data.institution.name;
       }
-      return { accessToken: data.access_token, itemId: data.item_id, institutionId: item.institution_id ?? null, institutionName };
-    } catch (err) {
-      throw toPlaidProviderError(err);
+    } catch {
+      // Keep what was found before the failure.
     }
+    return found;
   }
 
   // ─── DataProvider ───────────────────────────────────────────────────────────
