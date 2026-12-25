@@ -240,6 +240,12 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     [run, reload, userId],
   );
 
+  /** Reloads what Accounts shows after another page changed a debt. The view may have changed while that was being saved. */
+  const reloadAccounts = () => {
+    const id = activeUser.current;
+    if (id) void run(() => reload(id));
+  };
+
   /** Owners only (the server refuses anyone else): shares a bank or an account/debt, then refreshes. */
   const shareConnection = (connectionId: string, isShared: boolean) => saveThenRefresh(() => api.setConnectionSharing(connectionId, isShared));
   const shareAccount = (accountId: string, isShared: boolean) => saveThenRefresh(() => api.setAccountSharing(accountId, isShared));
@@ -413,11 +419,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             me={me}
             profileData={profileData}
             refreshKey={linkRevision}
-            onDebtsChanged={() => {
-              // The view may have changed while the payment was being saved.
-              const id = activeUser.current;
-              if (id) void run(() => reload(id));
-            }}
+            onDebtsChanged={reloadAccounts}
             onError={handleError}
           />
         )}
@@ -433,6 +435,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             refresh={refreshPlans}
             profileData={profileData}
             refreshKey={linkRevision}
+            onDebtsChanged={reloadAccounts}
             onError={handleError}
           />
         )}
