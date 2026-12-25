@@ -141,7 +141,7 @@ describe('cosigned debts somebody else pays', () => {
 });
 
 describe('take-home from household-plan paychecks', () => {
-  const estimated = () => estimateMonthlyAfterTaxCents(600_000, 0, new Date(Date.UTC(2026, 11, 17, 12))).monthlyNetCents;
+  const estimated = () => estimateMonthlyAfterTaxCents(600_000, 0, '2026-12-17').monthlyNetCents;
   const paycheck = (payFrequency: string, netCents: number, endsOn: string | null = null, userId = alex.id, anchorPayday = '2026-12-04') =>
     db.planIncome.create({ data: { userId, label: payFrequency, netCents, payFrequency, anchorPayday, endsOn } });
   const joinPlan = (who: Member, status: string) => db.planMember.create({ data: { userId: who.id, status } });
