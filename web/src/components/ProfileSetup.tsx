@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useId, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { type Api, UnauthorizedError } from '../api';
 import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
 import type { AppConfig, Connection, ManualAssetAccount, PayFrequency, ProfileData, SessionUser } from '../types';
@@ -24,6 +24,9 @@ const STEPS = [
 /** Where banks are linked; a bank that sends the browser away and back resumes here. */
 const ACCOUNTS_STEP = 2;
 const LAST_STEP = STEPS.length - 1;
+
+/** Drops the bank's return parameters, so a reload doesn't resume a link that is over. */
+const clearOAuthReturn = () => window.history.replaceState(null, '', window.location.pathname);
 
 export function ProfileSetup({
   api,
@@ -56,6 +59,8 @@ export function ProfileSetup({
   const [accountFormOpen, setAccountFormOpen] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** An OAuth return is resumed once, though its effect runs again under StrictMode and on coming back to the step. */
+  const linkResumed = useRef(false);
 
   const incomeId = useId();
   const freqId = useId();
@@ -87,7 +92,7 @@ export function ProfileSetup({
           void (async () => {
             try {
               linkSession.clear();
-              if (receivedRedirectUri) window.history.replaceState(null, '', window.location.pathname);
+              if (receivedRedirectUri) clearOAuthReturn();
               if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
               else await api.exchangePublicToken(s.userId, publicToken);
               await loadConnections();
@@ -96,6 +101,8 @@ export function ProfileSetup({
             }
           })(),
         onExit: (message) => {
+          linkSession.clear();
+          if (receivedRedirectUri) clearOAuthReturn();
           if (message) setError(message);
         },
       }),
@@ -105,15 +112,21 @@ export function ProfileSetup({
   useEffect(() => {
     if (step !== ACCOUNTS_STEP) return;
     void loadConnections();
-    if (isOAuthReturn()) {
+    if (isOAuthReturn() && !linkResumed.current) {
       const saved = linkSession.load();
       if (saved && saved.userId === user.id) {
-        launchLink(saved, window.location.href);
+        linkResumed.current = true;
+        try {
+          launchLink(saved, window.location.href);
+        } catch (err) {
+          // Plaid's script is missing. The session and URL stay, so reloading the page tries again.
+          handleError(err);
+        }
       } else {
-        window.history.replaceState(null, '', window.location.pathname);
+        clearOAuthReturn();
       }
     }
-  }, [step, loadConnections, launchLink, user.id]);
+  }, [step, loadConnections, launchLink, handleError, user.id]);
 
   async function startBankLink() {
     setError(null);
@@ -121,6 +134,7 @@ export function ProfileSetup({
       const { linkToken } = await api.createLinkToken(user.id);
       const s: LinkSession = { linkToken, connectionId: null, userId: user.id };
       linkSession.save(s);
+      if (isOAuthReturn()) clearOAuthReturn(); // an earlier return doesn't belong to this new link
       launchLink(s);
     } catch (err) {
       handleError(err);
