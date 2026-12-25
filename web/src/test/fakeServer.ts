@@ -362,10 +362,12 @@ function spendingRoutes(
       tx.isShared = req.body?.isShared === true;
       return { id: tx.id, kind: 'transaction', userId: tx.userId, isShared: tx.isShared };
     },
-    'DELETE /api/transactions/:id': (req: FakeRequest) => {
-      const idx = transactions.findIndex((x) => x.id === idOf(req) && x.userId === me().id && x.isManual);
-      if (idx === -1) return reply(404, { error: 'Transaction not found' });
-      transactions.splice(idx, 1);
+    'DELETE /api/transactions/:id': async (req: FakeRequest) => {
+      const tx = transactions.find((x) => x.id === idOf(req) && x.userId === me().id && x.isManual);
+      if (!tx) return reply(404, { error: 'Transaction not found' });
+      // Like the server: what a linked payment took off a manual debt goes back on.
+      if (tx.linkedDebtAccountId !== null) await (getTable()['PUT /api/transactions/:id/debt-link'] as Handler)({ ...req, body: { debtAccountId: null } });
+      transactions.splice(transactions.indexOf(tx), 1);
       return reply(204);
     },
     'GET /api/spending/summary': async (req: FakeRequest) => {
