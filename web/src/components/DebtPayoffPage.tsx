@@ -13,6 +13,7 @@ interface DebtPayoffPageProps {
   me: SessionUser;
   /** The member's plans, kept current by the dashboard (usePayoffPlans). */
   plans: PayoffPlans;
+  /** Why each view's newest load failed; its last good plan stays in `plans`. */
   errors: Record<Scope, unknown>;
   refresh: (scopes?: readonly Scope[]) => Promise<void>;
   /** Re-reads the plan when the profile (income, tax location) changes. */
@@ -101,8 +102,19 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
         </div>
       </PageHeader>
       <section>
+        {loadError !== null && (
+          <div className="notice notice-bad" role="alert">
+            <p style={{ margin: 0 }}>
+              {current ? "Couldn't refresh your payment plan, so these figures may be out of date: " : "Couldn't load your payment plan: "}
+              {loadError}
+            </p>
+            <button type="button" className="compact" disabled={busy} onClick={() => void change(() => refresh([scope]))}>
+              Retry
+            </button>
+          </div>
+        )}
         {current === null ? (
-          <p className="card empty muted small">{loadError ?? 'Loading your payment plan…'}</p>
+          loadError === null && <p className="card empty muted small">Loading your payment plan…</p>
         ) : (
           <dl className="payoff-headline">
             <div>
