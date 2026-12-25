@@ -22,7 +22,7 @@ import { deterministicDraws, type Draws, drawPaths, mulberry32 } from './random.
 import type { SimulationInputs } from './resolve.js';
 import { Scorecard, type SensitivityResults, type SimulationResults } from './scorecard.js';
 import { SENSITIVITY_RUNS, sensitivityVariants } from './sensitivity.js';
-import { orderDebtsForExtra, type Step, type Strategy } from './strategies.js';
+import { orderDebtsForExtra, type ShortfallSource, type Step, type Strategy } from './strategies.js';
 import { deferralLimitCents, federalTax, payrollTax, taxYear } from './tax.js';
 import type { TaxTable } from './taxTables.js';
 import { NORMAL_RETIREMENT_AGE, vestedBps } from './vesting.js';
@@ -125,7 +125,7 @@ export interface PathResult {
   strategyId: string;
   /** Per-debt detail (`debts`) is left out of Monte Carlo runs. */
   months: MonthRecord[];
-  /** Each debt owed at the start: the month index it was first paid off, or null. */
+  /** Each debt owed at the start, except cards paid in full every month: the month index it was first paid off, or null. */
   payoffs: Record<string, number | null>;
   /** Every debt the path saw, including loans taken out along the way, with its name. */
   debtNames: Array<{ id: string; name: string }>;
@@ -145,6 +145,8 @@ const SHORTFALL_LOAN_ID = 'shortfall-loan';
 /** Where a split bonus's debt share goes when the strategy has no debt step of its own. */
 const AVALANCHE: Step = { kind: 'debts', order: 'avalanche', minAprBps: null, includeMortgage: false };
 const INVEST: Step = { kind: 'invest' };
+/** The shortfall sources that are the household's to spend: no borrowing, no 401(k). */
+const OWN_MONEY: ShortfallSource[] = ['cash_above_floor', 'cash'];
 /** Shortfall loans are repaid like a card: 1% of the balance plus interest, at least $25. */
 const SHORTFALL_LOAN_MINIMUM = { rule: 'percent_plus_interest' as const, fixedCents: 0, percentBps: 100, floorCents: 2_500 };
 /** Assumed (spec tag A): a car bought with a planned loan loses 15% of its value a year. */
@@ -298,7 +300,7 @@ interface Pay {
 /** One strategy's household, played month by month (the monthly loop in spec section 3). */
 class Household {
   private readonly debts: DebtState[];
-  /** Debts with a balance at the start: the ones payoffs count. */
+  /** Debts with a balance at the start: the ones payoffs count. A card paid in full every month isn't a debt being paid off. */
   private readonly startingDebts: DebtState[];
   private readonly earners: EarnerState[];
   /** The household's estimated score; null when no score was entered. */
@@ -343,7 +345,7 @@ class Household {
     private readonly detail = true,
   ) {
     this.debts = inputs.debts.map((d) => createDebt(d, tl.monthIndexOf));
-    this.startingDebts = this.debts.filter((d) => balanceOf(d) > 0);
+    this.startingDebts = this.debts.filter((d) => balanceOf(d) > 0 && !d.paidInFull);
     // One household score, starting from the lowest one entered.
     const scores = inputs.credit.scores.map((s) => s.score);
     this.credit = scores.length
@@ -478,9 +480,10 @@ class Household {
       minimums += x;
     }
 
-    // LEFTOVER, then the bonus by the bonus rule
+    // LEFTOVER: cards paid in full every month first, then the strategy's steps, then the bonus by the bonus rule
     const leftover = available;
-    let rest = this.beforeLoan(m) ? this.payCardsDown(leftover, m, paid) : leftover;
+    let rest = this.payStatements(leftover, m, paid);
+    if (this.beforeLoan(m)) rest = this.payCardsDown(rest, m, paid);
     for (const step of this.strategy.steps) {
       if (rest <= 0) break;
       rest = this.allocate(step, rest, m, year, paid);
@@ -703,6 +706,24 @@ class Household {
     });
   }
 
+  /**
+   * Clears the cards paid in full every month, highest APR first: from `cents`, then from cash and
+   * taxable investments, whatever the strategy. Nothing is borrowed or taken from a 401(k) for it:
+   * what's left is carried at the card's APR, and tried again next month. Returns what's left of `cents`.
+   */
+  private payStatements(cents: number, m: number, paid: Map<string, number>): number {
+    let rest = cents;
+    const cards = this.debts.filter((d) => d.paidInFull && balanceOf(d) > 0);
+    for (const d of cards.sort((a, b) => currentAprBps(b, m) - currentAprBps(a, m))) {
+      const owed = balanceOf(d);
+      if (owed > rest) rest += this.coverShortfall(owed - rest, m, OWN_MONEY);
+      const x = payDebt(d, rest, 'extra', m);
+      paid.set(d.id, (paid.get(d.id) ?? 0) + x);
+      rest -= x;
+    }
+    return rest;
+  }
+
   /** Pays cards down, highest APR first, until utilization is just under 10%. Returns what's left. */
   private payCardsDown(cents: number, m: number, paid: Map<string, number>): number {
     // Every card's limit counts, as in `utilization`, including cards with nothing on them.
@@ -743,12 +764,13 @@ class Household {
     return loan ? balanceOf(loan) : 0;
   }
 
-  /** Covers up to `need` from the strategy's shortfall sources, in order. Returns what it found. */
-  private coverShortfall(need: number, m: number): number {
+  /** Covers up to `need` from the strategy's shortfall sources (only those in `allowed`, if given), in order. Returns what it found. */
+  private coverShortfall(need: number, m: number, allowed?: ShortfallSource[]): number {
     const floor = this.inputs.assets.minimumCheckingCents;
     let rest = need;
     for (const source of this.strategy.shortfallOrder) {
       if (rest <= 0) break;
+      if (allowed && !allowed.includes(source)) continue;
       let x = 0;
       switch (source) {
         case 'cash_above_floor':

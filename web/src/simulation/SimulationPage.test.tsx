@@ -473,7 +473,8 @@ describe('tab memory', () => {
     localStorage.setItem('financeApp.tab', 'simulation');
     fakeServer({ 'GET /api/simulation': simulationView() });
     render(<App />);
-    expect(await screen.findByRole('heading', { name: 'Income' })).toBeInTheDocument();
+    // Looked up again on each try: the fields are replaced once the page's own load answers.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Income' })).toBeInTheDocument());
   });
 });
 
