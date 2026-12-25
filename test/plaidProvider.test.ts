@@ -1,7 +1,12 @@
 import { PrismaClient } from '@prisma/client';
+import type { FastifyInstance } from 'fastify';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { PlaidApi } from 'plaid';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import type { Env } from '../src/config/env.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type Env, loadEnv } from '../src/config/env.js';
+import { createServices } from '../src/container.js';
+import { buildApp } from '../src/http/app.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import { PlaidProvider } from '../src/providers/plaid/provider.js';
 import type { Providers } from '../src/providers/registry.js';
@@ -93,5 +98,108 @@ describe('linking a bank through Plaid', () => {
 
     await expect(link(fakeClient({ itemPublicTokenExchange }))).rejects.toMatchObject({ name: 'ProviderError', code: 'INVALID_PUBLIC_TOKEN' });
     expect(await db.connection.count()).toBe(0);
+  });
+});
+
+describe('Plaid webhooks about revoked access', () => {
+  const env = loadEnv({
+    NODE_ENV: 'test',
+    DATABASE_URL: process.env.DATABASE_URL,
+    APP_API_KEY: 'k'.repeat(32),
+    TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
+  });
+  const bankAccount = (account_id: string, current: number) => ({
+    account_id, name: account_id, type: 'depository', subtype: 'checking', balances: { current, available: current, limit: null, iso_currency_code: 'USD' },
+  });
+
+  let app: FastifyInstance;
+  let services: ReturnType<typeof createServices>;
+  /** What the bank answers when asked for its accounts; a test changes it to change the bank. */
+  let accountsGet: () => Promise<unknown>;
+  const bankReturns = (...accounts: unknown[]) => {
+    accountsGet = async () => ({ data: { accounts } });
+  };
+
+  beforeEach(async () => {
+    const plaid = new PlaidProvider(fakeClient({ accountsGet: () => accountsGet() }), env);
+    // Signatures have their own check; here every webhook counts as signed.
+    const providers = { plaid, plaidWebhooks: { verify: async () => true }, get: () => plaid } as unknown as Providers;
+    services = createServices(env, silent, { providers });
+    app = await buildApp(env, services, { webRoot: join(tmpdir(), 'finance-app-no-web') });
+
+    bankReturns(bankAccount('kept', 100), bankAccount('revoked', 50));
+    const user = await db.user.create({ data: { displayName: 'Test User' } });
+    await services.connections.plaidExchange(user.id, 'public-1');
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const webhook = async (payload: Record<string, unknown>) => {
+    const res = await app.inject({ method: 'POST', url: '/webhooks/plaid', payload: { webhook_type: 'ITEM', item_id: 'item-1', ...payload } });
+    expect(res.statusCode).toBe(200);
+  };
+  const connection = () => db.connection.findFirstOrThrow({ select: { status: true, statusReason: true, lastSyncError: true } });
+  const accounts = () => db.account.findMany({ orderBy: { externalId: 'asc' }, select: { externalId: true, isClosed: true, currentBalanceCents: true } });
+  /** The work happens after the reply, so wait for it. */
+  const eventually = (check: () => Promise<void>) => vi.waitFor(check, { timeout: 4000, interval: 20 });
+
+  it('closes only the revoked account and keeps syncing the others', async () => {
+    bankReturns(bankAccount('kept', 175));
+
+    await webhook({ webhook_code: 'USER_ACCOUNT_REVOKED', account_id: 'revoked' });
+
+    await eventually(async () => {
+      expect(await accounts()).toEqual([
+        { externalId: 'kept', isClosed: false, currentBalanceCents: 17_500 },
+        { externalId: 'revoked', isClosed: true, currentBalanceCents: 5_000 },
+      ]);
+    });
+    expect(await connection()).toMatchObject({ status: 'active', statusReason: null });
+    expect(await services.sync.syncAll()).toMatchObject([{ ok: true, accounts: 1 }]);
+  });
+
+  it('closes the revoked account even when the bank cannot be reached', async () => {
+    accountsGet = async () => {
+      throw plaidError('INSTITUTION_ERROR', 'INSTITUTION_DOWN');
+    };
+
+    await webhook({ webhook_code: 'USER_ACCOUNT_REVOKED', account_id: 'revoked' });
+
+    await eventually(async () => {
+      expect(await accounts()).toMatchObject([{ externalId: 'kept', isClosed: false }, { externalId: 'revoked', isClosed: true }]);
+      expect(await connection()).toMatchObject({ status: 'active', lastSyncError: expect.any(String) });
+    });
+  });
+
+  it('leaves the revoked account closed when a sync that started before the webhook still saw it', async () => {
+    const before = [bankAccount('kept', 100), bankAccount('revoked', 50)];
+    let calls = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    accountsGet = async () => {
+      if (++calls > 1) return { data: { accounts: [bankAccount('kept', 100)] } };
+      await held;
+      return { data: { accounts: before } };
+    };
+    const running = services.sync.syncByExternalId('plaid', 'item-1');
+    await eventually(async () => expect(calls).toBe(1));
+
+    await webhook({ webhook_code: 'USER_ACCOUNT_REVOKED', account_id: 'revoked' });
+    await eventually(async () => expect(await accounts()).toMatchObject([{ isClosed: false }, { isClosed: true }]));
+    release();
+    await running;
+
+    await eventually(async () => {
+      expect(calls).toBe(2);
+      expect(await accounts()).toMatchObject([{ isClosed: false }, { isClosed: true }]);
+    });
+  });
+
+  it('disconnects the whole bank when access to all of it is revoked', async () => {
+    await webhook({ webhook_code: 'USER_PERMISSION_REVOKED' });
+
+    await eventually(async () => expect(await connection()).toMatchObject({ status: 'disconnected', statusReason: 'USER_PERMISSION_REVOKED' }));
+    expect(await services.sync.syncAll()).toEqual([]);
   });
 });

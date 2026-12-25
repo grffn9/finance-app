@@ -94,6 +94,14 @@ export class SyncService {
     await this.db.connection.updateMany({ where: { provider, externalId }, data: { status, statusReason: reason } });
   }
 
+  /** The owner took back access to one account. A later sync reopens it if the provider reports it again. */
+  async markAccountClosed(provider: ProviderName, connectionExternalId: string, accountExternalId: string) {
+    await this.db.account.updateMany({
+      where: { externalId: accountExternalId, connection: { provider, externalId: connectionExternalId } },
+      data: { isClosed: true },
+    });
+  }
+
   // ─── internals ──────────────────────────────────────────────────────────────
 
   private async syncOnce(connectionId: string): Promise<SyncOutcome> {
