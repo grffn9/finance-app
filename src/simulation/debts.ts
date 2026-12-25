@@ -22,6 +22,11 @@ export interface DebtState {
   id: string;
   name: string;
   isCard: boolean;
+  /**
+   * A card its owner pays in full every month: the balance at the start is one statement, still in
+   * its grace period, and any part cash can't cover is carried as ordinary card debt (engine.ts).
+   */
+  paidInFull: boolean;
   isMortgage: boolean;
   /** A 401(k) loan: owed to yourself, so its payments go back into the account. */
   internal: boolean;
@@ -86,6 +91,7 @@ export function createDebt(input: DebtInput, monthIndexOf: MonthIndexOf): DebtSt
     id: input.accountId,
     name: input.name,
     isCard,
+    paidInFull: isCard && input.paidInFull === true,
     isMortgage: input.mortgage !== null,
     internal: false,
     // Refinancing federal student loans gives up their protections (income-driven plans, PSLF).
@@ -158,7 +164,7 @@ function splitBalance(balanceCents: number, aprBps: number, aprs: DebtInput['apr
  */
 export function newLoan(id: string, name: string, aprBps: number, minimum: DebtState['minimum'], internal: boolean): DebtState {
   return {
-    id, name, isCard: false, isMortgage: false, internal, refinanceable: !internal, creditLimitCents: null, deduction: null, unpaidInterestCents: 0, ownerUserId: null, regularAprBps: aprBps,
+    id, name, isCard: false, paidInFull: false, isMortgage: false, internal, refinanceable: !internal, creditLimitCents: null, deduction: null, unpaidInterestCents: 0, ownerUserId: null, regularAprBps: aprBps,
     penalty: { aprBps: null, active: false, onTimeStreak: 0, lateFeeCents: 0 },
     promo: null, escrowCents: 0, pmiCents: 0, pmiDrop: null, minimum,
     buckets: [{ aprBps, balanceCents: 0, promo: false, deferredCents: 0 }],
@@ -229,8 +235,11 @@ export function blendedAprBps(d: DebtState, m: number): number {
 /**
  * Adds month `m`'s interest to every bucket and returns the interest charged. When a promo has
  * ended, a deferred-interest promo with a balance left charges all the interest it deferred first.
+ * A paid-in-full card's starting balance is in its grace period in the first month, so it's charged
+ * nothing then; a balance it still has later was carried, and accrues like any other.
  */
 export function accrue(d: DebtState, m: number): number {
+  if (d.paidInFull && m === 0) return 0;
   let interest = 0;
   for (const b of d.buckets) {
     if (b.promo && d.promo && m > d.promo.lastMonth) {
