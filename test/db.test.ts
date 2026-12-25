@@ -122,24 +122,24 @@ describe('requests at the same time', () => {
   });
 });
 
-it('works again after a commit failed because another process was using the file', async () => {
+it('works again after a commit failed because somebody else was reading the file', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'finance-app-busy-'));
-  const path = join(dir, 'busy.db');
-  const other = new DatabaseSync(path);
-  other.exec('CREATE TABLE "Note" ("text" TEXT); INSERT INTO "Note" VALUES (\'first\')');
-  const busy = createDb(file(path), { busyTimeoutMs: 50 });
+  const url = file(join(dir, 'busy.db'));
+  // Both use createDb: on Linux and macOS, two different copies of SQLite in one process don't see each other's locks.
+  const [busy, other] = [createDb(url, { busyTimeoutMs: 50 }), createDb(url)];
   const note = (text: string) => busy.$transaction((tx) => tx.$executeRaw`INSERT INTO "Note" VALUES (${text})`);
+  const notes = () => other.$queryRaw<{ text: string }[]>`SELECT "text" FROM "Note"`;
   try {
-    // An open read blocks the commit.
-    const reading = other.prepare('SELECT * FROM "Note"').iterate();
-    reading.next();
-    await expect(note('lost')).rejects.toThrow();
-    reading.return!();
-    await note('second');
-    expect(other.prepare('SELECT "text" FROM "Note"').all().map((r) => r.text)).toEqual(['first', 'second']);
+    await other.$executeRaw`CREATE TABLE "Note" ("text" TEXT)`;
+    await other.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT * FROM "Note"`; // holds a read lock until this transaction ends, which blocks a commit
+      await expect(note('lost')).rejects.toThrow();
+    });
+    await note('kept');
+    expect(await notes()).toEqual([{ text: 'kept' }]);
   } finally {
     await busy.$disconnect();
-    other.close();
+    await other.$disconnect();
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
