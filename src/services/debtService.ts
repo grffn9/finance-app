@@ -149,7 +149,8 @@ export class DebtService {
       if (minimumPaymentCents === null) missing.push('minimumPayment');
       if (nextPaymentDueDate === null) missing.push('dueDate');
       const payments = a.linkedPayments.map((t) => ({ date: t.date, cents: paymentCents(t, a.id) ?? 0 }));
-      const cycle = cycleStatus({ nextPaymentDueDate, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
+      const manualPaymentDueDay = m?.paymentDueDay ?? null;
+      const cycle = cycleStatus({ nextPaymentDueDate, manualPaymentDueDay, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
       const paidOff = isPaidOff({ paidOffAt: a.paidOffAt, balanceOwedCents: a.currentBalanceCents });
 
       return {
@@ -173,7 +174,7 @@ export class DebtService {
         minimumPaymentSource,
         nextPaymentDueDate,
         dueDateSource,
-        manualPaymentDueDay: m?.paymentDueDay ?? null,
+        manualPaymentDueDay,
         lastStatementBalanceCents: p?.lastStatementBalanceCents ?? null,
         isOverdue: p?.isOverdue ?? null,
         isManual: a.connection.provider === MANUAL_PROVIDER,

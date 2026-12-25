@@ -166,8 +166,26 @@ describe('Debt payments (pure)', () => {
     expect(paymentCycle('2026-12-10', '2026-12-17')).toEqual({ start: '2026-12-11', end: '2027-01-10' });
   });
 
+  it('starts the cycle after the due day of the month before, clamped in that month', () => {
+    expect(paymentCycle('2027-02-28', '2027-02-10', 31)).toEqual({ start: '2027-02-01', end: '2027-02-28' });
+    expect(paymentCycle('2027-02-28', '2027-02-10', 30)).toEqual({ start: '2027-01-31', end: '2027-02-28' });
+    expect(paymentCycle('2027-02-28', '2027-02-10', 29)).toEqual({ start: '2027-01-30', end: '2027-02-28' });
+    expect(paymentCycle('2028-02-29', '2028-02-10', 31)).toEqual({ start: '2028-02-01', end: '2028-02-29' });
+    expect(paymentCycle('2027-04-30', '2027-04-10', 31)).toEqual({ start: '2027-04-01', end: '2027-04-30' });
+    expect(paymentCycle('2027-03-31', '2027-03-10', 31)).toEqual({ start: '2027-03-01', end: '2027-03-31' });
+    // A bank's date says nothing about the day it was clamped from.
+    expect(paymentCycle('2027-02-28', '2027-02-10', null)).toEqual({ start: '2027-01-29', end: '2027-02-28' });
+  });
+
+  it('counts a payment for one cycle only when the due day is clamped', () => {
+    const debt = { minimumPaymentCents: 10_000, balanceOwedCents: 20_000, manualPaymentDueDay: 31 };
+    const pays = [{ date: '2027-01-30', cents: 10_000 }];
+    expect(cycleStatus({ ...debt, nextPaymentDueDate: '2027-01-31' }, pays, '2027-01-30').paidThisCycle).toBe(true);
+    expect(cycleStatus({ ...debt, nextPaymentDueDate: '2027-02-28' }, pays, '2027-02-10')).toMatchObject({ paidThisCycleCents: 0, paidThisCycle: false });
+  });
+
   it('is paid this cycle once the payments in it reach the minimum, or nothing is owed', () => {
-    const debt = { nextPaymentDueDate: null, minimumPaymentCents: 10_000, balanceOwedCents: 20_000 };
+    const debt = { nextPaymentDueDate: null, manualPaymentDueDay: null, minimumPaymentCents: 10_000, balanceOwedCents: 20_000 };
     const pays = [{ date: '2026-11-30', cents: 10_000 }, { date: '2026-12-02', cents: 6_000 }];
     expect(cycleStatus(debt, pays, '2026-12-17')).toMatchObject({ paidThisCycleCents: 6_000, paidThisCycle: false });
     expect(cycleStatus(debt, [...pays, { date: '2026-12-15', cents: 4_000 }], '2026-12-17')).toMatchObject({ paidThisCycleCents: 10_000, paidThisCycle: true });
