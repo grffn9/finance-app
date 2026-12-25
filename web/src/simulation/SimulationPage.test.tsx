@@ -593,10 +593,60 @@ describe('Simulation results', () => {
     const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
     await fillRequired();
     const field = screen.getByLabelText(/state income tax/i);
-    expect(field).toHaveAttribute('placeholder', 'Default: 5%');
     await userEvent.type(field, '7.15');
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     await screen.findByRole('status');
     expect(sentForm(server, '/api/simulation/runs')!.taxes.stateTaxBps).toBe(715);
+  });
+
+  it('shows the rate a blank state income tax field will use for the chosen state', async () => {
+    await openSimulation();
+    const state = screen.getByLabelText(/^state$/i);
+    const rate = screen.getByLabelText(/state income tax/i);
+    expect(rate).toHaveAttribute('placeholder', 'Default: 5%');
+    await userEvent.type(state, 'oh');
+    expect(rate).toHaveAttribute('placeholder', 'Default: 3.5%');
+    await userEvent.clear(state);
+    await userEvent.type(state, 'tx');
+    expect(rate).toHaveAttribute('placeholder', 'Default: 0%');
+  });
+
+  describe('with a state and tax rate pre-filled from the profile', () => {
+    const openPrefilled = () => {
+      const form = blankForm();
+      Object.assign(form.taxes, { state: 'OR', stateTaxBps: 810 });
+      const profile = {
+        userId: 'u_alex', incomeCents: null, payFrequency: null, bonusCents: null, bonusMonths: [], taxState: 'OR', effectiveStateTaxBps: 810,
+        manualAssets: { cashCents: 0, taxableCents: 0, traditionalCents: 0, rothCents: 0, hsaCents: 0 },
+      };
+      return openSimulation({ 'GET /api/simulation': simulationView({ form, profile }), 'PUT /api/simulation/form': reply(200, form) });
+    };
+    const chooseState = async (code: string) => {
+      const state = screen.getByLabelText(/^state$/i);
+      await userEvent.clear(state);
+      await userEvent.type(state, code);
+    };
+    const rate = () => screen.getByLabelText(/state income tax/i);
+
+    it('drops the rate when another state is chosen, and brings it back with the state', async () => {
+      const server = await openPrefilled();
+      expect(rate()).toHaveValue('8.1');
+      await chooseState('tx');
+      expect(rate()).toHaveValue('');
+      expect(rate()).toHaveAttribute('placeholder', 'Default: 0%');
+      await userEvent.click(screen.getByRole('button', { name: /save draft/i }));
+      await waitFor(() => expect(sentForm(server, '/api/simulation/form')?.taxes).toMatchObject({ state: 'TX', stateTaxBps: null }));
+
+      await chooseState('or');
+      expect(rate()).toHaveValue('8.1');
+    });
+
+    it('keeps a rate typed over it when another state is chosen', async () => {
+      await openPrefilled();
+      await userEvent.clear(rate());
+      await userEvent.type(rate(), '3');
+      await chooseState('tx');
+      expect(rate()).toHaveValue('3');
+    });
   });
 });

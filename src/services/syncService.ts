@@ -236,7 +236,7 @@ export class SyncService {
       // Only posted payments never linked or unlinked before: a pending one may come back under a new id.
       let isLinked = row.linkedDebtAccountId !== null;
       if (!isLinked && row.debtLinkSource === null && !t.pending) {
-        const payment = { id: row.id, amountCents: t.amountCents, accountId };
+        const payment = { id: row.id, amountCents: t.amountCents, accountId, date: t.date };
         const hit = autoLink({ ...payment, description: t.description, merchantName: t.merchantName });
         if (hit && (await linkPayment(tx, payment, hit.debt, 'rule', hit.ruleId, now))) {
           isLinked = true;

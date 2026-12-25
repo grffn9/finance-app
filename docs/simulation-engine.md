@@ -18,7 +18,7 @@ The simulation compares the seven strategies in spec section 2 (minimums only, a
 | `src/simulation/debts.ts` | Balances split by APR, promo and deferred interest, minimum rules, penalty APR |
 | `src/simulation/credit.ts` | The estimated credit score: rules of thumb (`CREDIT_RULES`) that move the lowest score entered with card utilization, late payments, new loans and payoffs; score bands; planned-loan rates from the rate table |
 | `src/simulation/random.ts` | Seeded random paths, and the deterministic path the tests check against hand-worked numbers |
-| `src/simulation/tax.ts`, `taxTables.ts` | Federal brackets, payroll tax and plan limits as versioned yearly data (2026; later years indexed by inflation). State tax is one flat rate from the form. |
+| `src/simulation/tax.ts`, `taxTables.ts` | Federal brackets, payroll tax and plan limits as versioned yearly data (2026; later years indexed by inflation). State tax is one flat rate: the one typed on the form, else the built-in rate of the state chosen, else 5%. |
 | `src/simulation/scorecard.ts` | Per-path metrics, percentiles, winners, the weighted score, and the notes on what this version leaves out |
 | `src/simulation/interestDeduction.ts` | Each year's income tax for the April true-up, with the student-loan and mortgage interest deductions, and interest after tax month by month |
 | `src/simulation/sensitivity.ts` | The sensitivity variants: which inputs change and how |

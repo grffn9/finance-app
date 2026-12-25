@@ -235,6 +235,7 @@ export class DebtService {
           currentBalanceCents: balanceCents,
           creditLimitCents: creditLimitCents ?? null,
           balanceAsOf: now,
+          createdAt: now, // payment rules compare payments to this day
           balances: { create: { currentCents: balanceCents, limitCents: creditLimitCents ?? null, capturedAt: now } },
           ...(hasTerms ? { manualDebtTerms: { create: terms } } : {}),
         },

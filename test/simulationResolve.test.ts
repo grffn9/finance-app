@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DerivedDebt, DerivedHousehold } from '../src/simulation/household.js';
-import { emptyForm, parseForm } from '../src/simulation/form.js';
+import { emptyForm, parseForm, prefillFormFromProfile, type ProfilePrefill } from '../src/simulation/form.js';
 import { resolveInputs } from '../src/simulation/resolve.js';
 
 const debt = (over: Partial<DerivedDebt> = {}): DerivedDebt => ({
@@ -347,11 +347,37 @@ describe('resolveInputs', () => {
     expect(resolveInputs(form, derived()).missing).toEqual([]);
   });
 
-  it('uses a flat state income tax rate, 5% unless one is typed', () => {
+  it.each([
+    { state: 'OH', typed: null, used: 350, why: "the state's built-in rate" },
+    { state: 'TX', typed: null, used: 0, why: 'no tax in a state without one' },
+    { state: 'TX', typed: 715, used: 715, why: 'a typed rate first' },
+    { state: 'OH', typed: 0, used: 0, why: 'a typed 0%' },
+    { state: 'ZZ', typed: null, used: 500, why: 'the default for a code not in the table' },
+  ])('taxes $state income with $why', ({ state, typed, used }) => {
     const form = completeForm();
-    expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(500);
-    form.taxes.stateTaxBps = 715;
-    expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(715);
+    Object.assign(form.taxes, { state, stateTaxBps: typed });
+    expect(resolveInputs(form, derived()).inputs.taxes.stateTaxBps).toBe(used);
+  });
+
+  it.each([
+    { state: null, typed: null, filled: { state: 'OR', stateTaxBps: 810 }, why: 'fills both when the state is blank' },
+    { state: 'OR', typed: null, filled: { state: 'OR', stateTaxBps: 810 }, why: "fills the rate when the state is the profile's" },
+    { state: 'TX', typed: null, filled: { state: 'TX', stateTaxBps: null }, why: 'leaves the rate blank for another state' },
+    { state: null, typed: 300, filled: { state: 'OR', stateTaxBps: 300 }, why: 'keeps a typed rate' },
+  ])('pre-fills state tax from the profile: $why', ({ state, typed, filled }) => {
+    const form = completeForm();
+    Object.assign(form.taxes, { state, stateTaxBps: typed });
+    const profile: ProfilePrefill = {
+      userId: 'u_alex',
+      incomeCents: null,
+      payFrequency: null,
+      bonusCents: null,
+      bonusMonths: [],
+      taxState: 'OR',
+      effectiveStateTaxBps: 810,
+      manualAssets: { cashCents: 0, taxableCents: 0, traditionalCents: 0, rothCents: 0, hsaCents: 0 },
+    };
+    expect(prefillFormFromProfile(form, profile).taxes).toMatchObject(filled);
   });
 
   it('gives a job a known end only when its month is filled in, with no extension by default', () => {
