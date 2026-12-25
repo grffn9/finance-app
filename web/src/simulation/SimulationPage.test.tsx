@@ -385,7 +385,7 @@ describe('Simulation results', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     expect(await screen.findByText(/running the simulation/i)).toBeInTheDocument();
 
-    const scorecard = await screen.findByRole('table', { name: /scorecard/i }, { timeout: 3000 });
+    const scorecard = await screen.findByRole('table', { name: /scorecard/i });
     expect(polls).toBeGreaterThan(1);
     expect(within(scorecard).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['', 'Minimums only', 'Avalanche']);
     const row = (name: RegExp) => within(within(scorecard).getByRole('rowheader', { name }).closest('tr')!).getAllByRole('cell');
@@ -462,7 +462,7 @@ describe('Simulation results', () => {
     await fillRequired();
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     expect(await results().findByRole('alert')).toHaveTextContent(/trying again/i);
-    expect(await screen.findByRole('table', { name: /scorecard/i }, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByRole('table', { name: /scorecard/i })).toBeInTheDocument();
     expect(polls).toBe(2);
     expect(results().queryByRole('alert')).not.toBeInTheDocument();
   });
