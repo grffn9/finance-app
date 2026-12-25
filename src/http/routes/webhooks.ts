@@ -5,11 +5,13 @@ interface PlaidWebhook {
   webhook_type?: string;
   webhook_code?: string;
   item_id?: string;
+  /** Only on webhooks about one account. */
+  account_id?: string;
   error?: { error_code?: string } | null;
 }
 
 /**
- * Webhooks are hints, not data. Every handler either flips a status flag or triggers the
+ * Webhooks are hints, not data. Every handler flips a status flag and/or triggers the
  * same idempotent sync the scheduler runs, so duplicates, reordering and missed
  * deliveries are all harmless. We ack fast (Plaid retries on slow responses) and do the
  * work after replying.
@@ -51,8 +53,13 @@ async function handlePlaid(s: AppServices, w: PlaidWebhook) {
       await s.sync.markStatus('plaid', w.item_id, 'reauth_required', w.webhook_code ?? null);
       return;
     case 'ITEM.USER_PERMISSION_REVOKED':
-    case 'ITEM.USER_ACCOUNT_REVOKED':
       await s.sync.markStatus('plaid', w.item_id, 'disconnected', w.webhook_code ?? null);
+      return;
+    case 'ITEM.USER_ACCOUNT_REVOKED':
+      // One account, not the whole bank. The sync after it has the last word: it closes the account again
+      // if a sync already running still saw it, and reopens it if access was granted again since.
+      if (w.account_id) await s.sync.markAccountClosed('plaid', w.item_id, w.account_id);
+      await s.sync.syncByExternalId('plaid', w.item_id);
       return;
     case 'ITEM.LOGIN_REPAIRED':
       await s.sync.markStatus('plaid', w.item_id, 'active', null);

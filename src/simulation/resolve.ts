@@ -2,6 +2,7 @@ import { horizonMonths } from './engine.js';
 import { alignForm, GOALS, type LOAN_TYPES, type SimulationForm } from './form.js';
 import type { DerivedDebt, DerivedHousehold } from './household.js';
 import { buildStrategies, type StrategySettings } from './strategies.js';
+import { stateTaxRateBps } from './taxTables.js';
 
 /**
  * Turns the form plus derived bank data into the simulation engine's inputs. Precedence per field:
@@ -295,7 +296,7 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
     filingStatus: need(t.filingStatus, 'taxes.filingStatus', 'Filing status'),
     dependents: pick(t.dependents, DEFAULTS.taxes.dependents)!,
     state: need(t.state, 'taxes.state', 'State'),
-    stateTaxBps: pick(t.stateTaxBps, DEFAULTS.taxes.stateTaxBps)!,
+    stateTaxBps: pick(t.stateTaxBps, stateTaxRateBps(t.state), DEFAULTS.taxes.stateTaxBps)!,
     localTaxBps: pick(t.localTaxBps, DEFAULTS.taxes.localTaxBps)!,
     deduction: pick(t.deduction, DEFAULTS.taxes.deduction)!,
     retirementTaxRateBps: pick(t.retirementTaxRateBps, DEFAULTS.taxes.retirementTaxRateBps)!,

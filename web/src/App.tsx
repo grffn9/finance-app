@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, createApi, UnauthorizedError } from './api';
+import { Brand, LoadingScreen } from './components/chrome';
 import { Dashboard } from './components/Dashboard';
 import { LoginForm } from './components/LoginForm';
 import { MobileHome } from './components/MobileHome';
 import { ProfileSetup } from './components/ProfileSetup';
 import { ACCESS_LOGOUT_PATH, browser, servedByItsServer, signsInWithAccess } from './server';
-import { KEYS, local } from './storage';
+import { KEYS, local, session } from './storage';
 import type { AppConfig, ProfileData, SessionUser } from './types';
 
 type Auth = { status: 'loading' } | { status: 'out'; message: string | null } | { status: 'in'; user: SessionUser };
@@ -92,6 +93,7 @@ export function App() {
   );
 
   const logOut = useCallback(async () => {
+    session.remove(KEYS.tab); // the next person starts on their own first page
     if (signsInWithAccess()) {
       local.remove(KEYS.userId);
       browser.open(ACCESS_LOGOUT_PATH);
@@ -137,12 +139,12 @@ export function App() {
     };
   }, [api, auth, profileLoadKey, onUnauthorized, showMobileHome]);
 
-  if (auth.status === 'loading') return <p className="muted gate">Loading…</p>;
+  if (auth.status === 'loading') return <LoadingScreen />;
   if (auth.status === 'out' && signsInWithAccess()) {
     return (
       <main className="gate">
         <div className="card gate-card">
-          <h1>Household finances</h1>
+          <Brand />
           <p className="notice notice-warn" role="alert">
             {auth.message ?? "Couldn't sign you in. Reload the page to try again."}
           </p>
@@ -155,12 +157,12 @@ export function App() {
   }
   if (auth.status === 'out') return <LoginForm message={auth.message} serverUrl={servedByItsServer() ? null : (local.get(KEYS.serverUrl) ?? connection.serverUrl)} onSubmit={logIn} />;
   if (showMobileHome) return <MobileHome api={api} user={auth.user} onLogout={logOut} onUnauthorized={onUnauthorized} />;
-  if (profileGate.status === 'loading') return <p className="muted gate">Loading…</p>;
+  if (profileGate.status === 'loading') return <LoadingScreen />;
   if (profileGate.status === 'error') {
     return (
       <main className="gate">
         <div className="card gate-card">
-          <h1>Household finances</h1>
+          <Brand />
           <p className="notice notice-bad" role="alert">
             {profileGate.message}
           </p>
@@ -196,7 +198,7 @@ export function App() {
       api={api}
       user={auth.user}
       profileData={profileGate.data}
-      onProfileChanged={(data) => setProfileGate((prev) => (prev.status === 'ready' ? { ...prev, data } : prev))}
+      onProfileChanged={(change) => setProfileGate((prev) => (prev.status === 'ready' ? { ...prev, data: change(prev.data) } : prev))}
       onLogout={logOut}
       onUnauthorized={onUnauthorized}
     />

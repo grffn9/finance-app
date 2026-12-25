@@ -84,7 +84,7 @@ const groceriesSpent = (amount: string) => waitFor(() => expect(stat('Groceries'
 const showsRange = (name: string, range: string) => waitFor(() => expect(cardOf(name)).toHaveTextContent(range));
 const capacity = () => screen.getByText(/^remaining debt-paydown capacity$/i).nextElementSibling?.textContent;
 function expectedCapacity(asOf: string) {
-  const takeHome = estimateMonthlyAfterTaxCents(INCOME_CENTS, 0, new Date(`${asOf}T12:00:00Z`)).monthlyNetCents;
+  const takeHome = estimateMonthlyAfterTaxCents(INCOME_CENTS, 0, asOf).monthlyNetCents;
   return formatCents(Math.max(0, takeHome - TARGETS_MONTHLY_CENTS));
 }
 const totalsCard = (label: RegExp) => screen.getByText(label, { selector: '.stat-label' }).parentElement!;

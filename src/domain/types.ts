@@ -12,11 +12,24 @@ export type ProviderName = 'plaid';
 export const MANUAL_PROVIDER = 'manual';
 export const MANUAL_INSTITUTION_NAME = 'Added by hand';
 
+/** Connection.institutionName while the provider can't say which bank it is. Later syncs look the name up again. */
+export const UNKNOWN_INSTITUTION_NAME = 'Unknown institution';
+
+export interface Institution {
+  institutionId: string | null;
+  institutionName: string | null;
+}
+
 export type AccountType = 'depository' | 'credit' | 'loan' | 'investment' | 'other';
 
 export type ConnectionStatus = 'active' | 'reauth_required' | 'disconnected' | 'error';
 
 export const DEBT_ACCOUNT_TYPES: ReadonlySet<AccountType> = new Set(['credit', 'loan']);
+
+const SAVINGS_SUBTYPES: ReadonlySet<string> = new Set(['savings', 'money market', 'cd']);
+
+/** Whether a deposit account's subtype is savings, for the household plan and the simulation alike. */
+export const isSavingsSubtype = (subtype: string | null): boolean => SAVINGS_SUBTYPES.has(subtype?.toLowerCase() ?? '');
 
 export interface NormalizedAccount {
   externalId: string;
@@ -38,6 +51,8 @@ export interface NormalizedAccount {
 
 export interface NormalizedTransaction {
   externalId: string;
+  /** The id of the pending transaction this posted one replaces, when the provider gives it a new id. */
+  pendingExternalId?: string | null;
   accountExternalId: string;
   /** Positive = money out of the account (purchase/withdrawal); negative = money in. */
   amountCents: number;

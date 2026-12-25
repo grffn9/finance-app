@@ -16,12 +16,15 @@ cd mobile && npx cap sync
 
 Re-run `npm run web:build` and `npx cap sync` after any change under `web/`.
 
-The Android app needs Android 7.0 or newer.
+The Android app needs Android 8.0 or newer, and the iOS app iOS 16 or newer. The Capacitor CLI
+(`npx cap ...`) needs Node 24 or newer.
 
 On first launch, enter the self-hosted server's full URL and your member credentials. The app
 remembers the URL and bearer session, and **Log out** clears the session. A blank URL works
 when the web bundle is served from the same origin as the API. The Android debug APK supports
 HTTP for local development. Use HTTPS for access across an untrusted network.
+The Android app's data is left out of Google backup and phone-to-phone transfer, so enter the URL and
+log in again on a new phone or after reinstalling.
 The app can't connect to a server behind Cloudflare Access ([docs/hosting.md](../docs/hosting.md)); use the phone's browser for that.
 
 ## Set up the Android SDK
@@ -64,7 +67,7 @@ whether to create a custom hardware profile.
 
 ```sh
 sdkmanager --licenses
-sdkmanager "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
+sdkmanager "platform-tools" "emulator" "platforms;android-37" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
 avdmanager create avd --name finance-api35 --package "system-images;android-35;google_apis;x86_64" --device pixel_6
 ```
 

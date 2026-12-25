@@ -92,8 +92,8 @@ describe('state tax rate tables', () => {
 
 describe('monthly after-tax estimation', () => {
   it('estimates monthly take-home from monthly gross income and state tax rate', () => {
-    const tx = estimateMonthlyAfterTaxCents(600_000, 0, new Date('2026-11-05T12:00:00Z'));
-    const or = estimateMonthlyAfterTaxCents(600_000, 990, new Date('2026-11-05T12:00:00Z'));
+    const tx = estimateMonthlyAfterTaxCents(600_000, 0, '2026-11-05');
+    const or = estimateMonthlyAfterTaxCents(600_000, 990, '2026-11-05');
     expect(tx.monthlyNetCents).toBeGreaterThan(400_000);
     expect(tx.monthlyNetCents).toBeLessThan(600_000);
     expect(or.monthlyNetCents).toBeLessThan(tx.monthlyNetCents);

@@ -10,6 +10,7 @@ import { debtPaydownCapacity, isIsoCalendarDay, localIsoDay, monthlyEquivalentCe
 import { estimateMonthlyAfterTaxCents } from '../../../src/simulation/tax';
 import { effectiveStateTaxBps, stateTaxRateBps } from '../../../src/simulation/taxTables';
 import type { CategorizationRule, CategoryTarget, Debt, DebtLinkRule, DebtsResponse, FinancialProfile, ManualAssetAccount, ProfileData, RecurringBill, Scope, TargetCadence, Transaction } from '../types';
+import { fakePlan, planRoutes } from './fakePlan';
 import { connection, debt, debtsResponse } from './fixtures';
 
 export interface FakeRequest {
@@ -102,6 +103,7 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
   const debtLinkRules: DebtLinkRule[] = [];
   const payoffPlans = new Map<string, FakePayoffSettings>();
   const bills: FakeBill[] = [];
+  const plan = fakePlan();
   const spending = spendingRoutes(session, profileFor, targets, transactions, () => table);
   const recurring = recurringRoutes(session, accounts, transactions, bills, spending);
   const table: Routes = {
@@ -109,7 +111,8 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     ...spending,
     ...categorizationRoutes(session, targets, transactions, rules),
     ...debtLinkRoutes(session, transactions, debtLinkRules, () => table),
-    ...payoffRoutes(session, profileFor, targets, payoffPlans, () => table), ...recurring.routes, ...routes,
+    ...responsibilityRoutes(session, () => table),
+    ...payoffRoutes(session, profileFor, targets, payoffPlans, () => table), ...recurring.routes, ...planRoutes(session, plan), ...routes,
   };
   const requests: FakeRequest[] = [];
 
@@ -130,7 +133,7 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     if (path.startsWith('/api/') && !open && !session.user) return json(401, { error: 'Unauthorized' });
 
     const exact = table[`${method} ${path}`];
-    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|category-targets|transactions|categorization-rules|debt-link-rules|recurring)\/[^/]+/) : null;
+    const param = exact === undefined ? path.match(/^\/api\/(profile\/accounts|accounts|category-targets|transactions|categorization-rules|debt-link-rules|recurring|household-plan\/(?:members|incomes|funds|bonuses))\/[^/]+/) : null;
     const route = exact ?? (param ? table[`${method} /api/${param[1]}/:${param[1] === 'profile/accounts' ? 'accountId' : 'id'}${path.slice(param[0].length)}`] : undefined);
     if (route === undefined) return json(404, { error: `No fake route for ${method} ${path}` });
     const out = typeof route === 'function' ? await (route as Handler)(req) : route;
@@ -156,6 +159,8 @@ export function fakeServer(routes: Routes = {}, options: FakeServerOptions = {})
     payoffPlans,
     /** Every member's recurring bills and dismissed suggestions (the routes show only what the signed-in member may see). */
     bills,
+    /** The household plan (`view` is null until someone starts one). */
+    plan,
     /** What a bank sync does to bills: links each posted payment that matches its owner's bill and moves that bill's due date. */
     syncBills: recurring.sync,
     /** Requests other than the initial page loads (GETs). */
@@ -338,6 +343,7 @@ function spendingRoutes(
       const targetId = typeof b.categoryTargetId === 'string' ? b.categoryTargetId : null;
       const target = targets.find((t) => t.id === targetId && t.userId === me().id);
       if (targetId && !target) return reply(404, { error: 'Category target not found' });
+      if (target?.isArchived) return reply(400, { error: 'That category target is archived; restore it first' });
       if (b.date !== undefined && !(typeof b.date === 'string' && isIsoCalendarDay(b.date))) return reply(400, { error: 'Use a real date written YYYY-MM-DD' });
       const created: Transaction = {
         id: `tx_${seq++}`, userId: me().id, accountId: null, accountName: null, amountCents: Number(b.amountCents ?? 0), currency: 'USD',
@@ -347,6 +353,7 @@ function spendingRoutes(
         categoryTargetId: targetId, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null, spendingExclusion: null,
         linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
       };
+      created.spendingExclusion = spendingExclusion(created);
       transactions.push(created);
       return reply(201, created);
     },
@@ -357,10 +364,12 @@ function spendingRoutes(
       tx.isShared = req.body?.isShared === true;
       return { id: tx.id, kind: 'transaction', userId: tx.userId, isShared: tx.isShared };
     },
-    'DELETE /api/transactions/:id': (req: FakeRequest) => {
-      const idx = transactions.findIndex((x) => x.id === idOf(req) && x.userId === me().id && x.isManual);
-      if (idx === -1) return reply(404, { error: 'Transaction not found' });
-      transactions.splice(idx, 1);
+    'DELETE /api/transactions/:id': async (req: FakeRequest) => {
+      const tx = transactions.find((x) => x.id === idOf(req) && x.userId === me().id && x.isManual);
+      if (!tx) return reply(404, { error: 'Transaction not found' });
+      // Like the server: what a linked payment took off a manual debt goes back on.
+      if (tx.linkedDebtAccountId !== null) await (getTable()['PUT /api/transactions/:id/debt-link'] as Handler)({ ...req, body: { debtAccountId: null } });
+      transactions.splice(transactions.indexOf(tx), 1);
       return reply(204);
     },
     'GET /api/spending/summary': async (req: FakeRequest) => {
@@ -725,6 +734,30 @@ async function routeBody<T>(getTable: () => Routes, key: string, req: FakeReques
   return (typeof route === 'function' ? await (route as Handler)(req) : route) as T | undefined;
 }
 
+/** Who pays a cosigned debt. Updates the debt in every debts route that is a plain body (not a handler). */
+function responsibilityRoutes(session: { user: FakeAccount | null }, getTable: () => Routes): Routes {
+  return {
+    'PUT /api/accounts/:id/responsibility': (req: FakeRequest) => {
+      const accountId = req.path.split('/')[3]!;
+      const paidBy = typeof req.body?.paidBy === 'string' ? req.body.paidBy.trim() : req.body?.paidBy;
+      if (paidBy !== null && !(typeof paidBy === 'string' && paidBy.length >= 1 && paidBy.length <= 80)) return reply(400, { error: 'paidBy must be 1 to 80 characters, or null' });
+      const table = getTable();
+      let updated: Debt | null = null;
+      for (const [key, body] of Object.entries(table)) {
+        if (!/^GET \/api\/(users\/[^/]+\/)?debts$/.test(key) || typeof body === 'function') continue;
+        const { debts } = body as DebtsResponse;
+        const found = debts.find((d) => d.accountId === accountId);
+        if (!found) continue;
+        if (found.userId !== session.user!.id) return reply(403, { error: 'Only its owner can change this account' });
+        const next: Debt = { ...found, responsibility: paidBy === null ? null : { paidBy } };
+        updated = next;
+        table[key] = debtsResponse(debts.map((d) => (d === found ? next : d)));
+      }
+      return updated ?? reply(404, { error: 'Debt not found' });
+    },
+  };
+}
+
 /** Like SpendingService's capacity: take-home from the profile minus own active targets and own debts' minimums. */
 async function capacityFor(
   userId: string,
@@ -736,10 +769,10 @@ async function capacityFor(
 ) {
   const { profile } = profileFor(userId);
   const debts = await routeBody<DebtsResponse>(getTable, getTable()[`GET /api/users/${userId}/debts`] ? `GET /api/users/${userId}/debts` : 'GET /api/debts', req);
-  const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId).reduce((s, d) => s + (d.minimumPaymentCents ?? 0), 0);
+  const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId && d.responsibility === null).reduce((s, d) => s + (d.minimumPaymentCents ?? 0), 0);
   const activeTargetsMonthlyCents = targets.filter((t) => t.userId === userId && !t.isArchived).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
   // Taxed for the summary's own day, like the server: a new year can change take-home.
-  const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, new Date(`${asOf}T12:00:00Z`)).monthlyNetCents;
+  const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, asOf).monthlyNetCents;
   return {
     userId, monthlyGrossIncomeCents: profile.incomeCents, estimatedMonthlyTakeHomeCents: takeHome, minimumDebtPaymentsCents,
     activeTargetsMonthlyCents, ...debtPaydownCapacity(takeHome, minimumDebtPaymentsCents, activeTargetsMonthlyCents),
@@ -776,7 +809,7 @@ function payoffRoutes(
       const asOf = localIsoDay();
       const key = scope === 'personal' && getTable()[`GET /api/users/${me().id}/debts`] ? `GET /api/users/${me().id}/debts` : 'GET /api/debts';
       const all = (await routeBody<DebtsResponse>(getTable, key, req))?.debts ?? [];
-      const debts = all.filter((d) => d.userId === me().id || (scope === 'household' && (d.isShared || d.connectionShared)));
+      const debts = all.filter((d) => d.responsibility === null && (d.userId === me().id || (scope === 'household' && (d.isShared || d.connectionShared))));
       const settings = settingsOf(me().id);
       return buildPayoffPlan({
         userId: me().id, scope, asOf, debts, sources: await capacityFor(me().id, req, asOf, profileFor, targets, getTable),

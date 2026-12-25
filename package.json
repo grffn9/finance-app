@@ -58,6 +58,12 @@
     "vite": "^8.3.6",
     "vitest": "^5.1.0"
   },
+  "overrides": {
+    "@prisma/config": {
+      "deepmerge-ts": "^8.0.3",
+      "effect": "^3.22.1"
+    }
+  },
   "allowScripts": {
     "@prisma/client@6.19.3": true,
     "prisma@6.19.3": true,

@@ -360,6 +360,36 @@ describe('Probable bills from sync', () => {
     expect((await suggestionsOf(alex)).map((s) => s.payee)).toEqual(['IRONWORKS GYM']);
   });
 
+  it('suggests, dismisses and confirms two merchants billed through PayPal separately', async () => {
+    for (const [i, month] of ['09', '10', '11'].entries()) {
+      bank.txns.push(
+        card(`nf${i}`, 'PAYPAL *NETFLIX', 1_549, `2026-${month}-20`),
+        card(`sp${i}`, 'PAYPAL *SPOTIFY', 1_199, `2026-${month}-22`),
+      );
+    }
+    // Dismissed before merchants were told apart: it names no merchant, so it hides neither of them.
+    await db.recurringSeries.create({
+      data: { userId: alex.id, payee: 'PAYPAL', payeeKey: 'paypal', cadence: 'monthly', expectedAmountCents: 1_549, amountToleranceCents: 100, source: 'detected', status: 'dismissed' },
+    });
+    await services.sync.syncConnection(await linkBank(alex.id));
+
+    const found = await suggestionsOf(alex);
+    expect(found.map((s) => s.payee)).toEqual(['PAYPAL *NETFLIX', 'PAYPAL *SPOTIFY']);
+    expect((await call(alex, 'POST', '/api/recurring/suggestions/dismiss', { key: found[0]!.key })).statusCode).toBe(201);
+    expect((await suggestionsOf(alex)).map((s) => s.payee)).toEqual(['PAYPAL *SPOTIFY']);
+    expect((await call(alex, 'POST', '/api/recurring/suggestions/confirm', { key: found[1]!.key })).statusCode).toBe(201);
+    expect(await suggestionsOf(alex)).toEqual([]);
+    expect(await billsOf(alex)).toMatchObject([{ payee: 'PAYPAL *SPOTIFY', occurrences: 3 }]);
+  });
+
+  it('keeps paying a bill tracked as "PAYPAL" and does not suggest its payments again', async () => {
+    const res = await call(alex, 'POST', '/api/recurring', { payee: 'PAYPAL', cadence: 'monthly', expectedAmountCents: 1_549 });
+    bank.txns.push(...['09', '10', '11'].map((month) => card(`nf${month}`, 'PAYPAL *NETFLIX', 1_549, `2026-${month}-20`)));
+    await services.sync.syncConnection(await linkBank(alex.id));
+    expect(await billsOf(alex)).toMatchObject([{ id: res.json().id, payee: 'PAYPAL', occurrences: 3, lastPaidDate: '2026-11-20' }]);
+    expect(await suggestionsOf(alex)).toEqual([]);
+  });
+
   it('does not link pending charges, other members’ charges or debt payments', async () => {
     seedHistory();
     const connectionId = await linkBank(alex.id);

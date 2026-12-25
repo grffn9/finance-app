@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatApr, formatCents, formatDueDate } from './format';
+import { formatApr, formatCategory, formatCents, formatDueDate } from './format';
 
 describe('formatCents', () => {
   it.each([
@@ -38,5 +38,13 @@ describe('formatDueDate', () => {
 
   it('shows a dash when there is no date', () => {
     expect(formatDueDate(null, today)).toBe('—');
+  });
+});
+
+describe('formatCategory', () => {
+  it('spells out a bank category code and leaves typed names alone', () => {
+    expect(formatCategory('FOOD_AND_DRINK')).toBe('Food and drink');
+    expect(formatCategory('MEDICAL')).toBe('Medical');
+    expect(formatCategory('Date night')).toBe('Date night');
   });
 });

@@ -3,22 +3,27 @@ import { type Api, UnauthorizedError } from '../api';
 import { SimulationPage } from '../simulation/SimulationPage';
 import type { SimulationView } from '../simulation/types';
 import { refreshingPlansAfterChanges, usePayoffPlans } from '../payoffPlans';
-import { isOAuthReturn, type LinkSession, linkSession, openPlaidLink } from '../plaid';
+import { isOAuthReturn, resumeLink, startLink } from '../plaid';
 import { signsInWithAccess } from '../server';
-import { KEYS, local } from '../storage';
+import { KEYS, local, session } from '../storage';
 import { summarize } from '../summarize';
 import type { AppConfig, Connection, DebtsResponse, ProfileData, SessionUser, User } from '../types';
 import { AccountsByBank } from './AccountsByBank';
 import { BillsPage } from './BillsPage';
+import { Brand, PageHeader, PageSkeleton } from './chrome';
 import { DebtPayoffPage } from './DebtPayoffPage';
 import { DebtsList } from './DebtsList';
+import { Icon, type IconName } from './icons';
 import { MembersPage } from './MembersPage';
+import { PlanPage } from './plan/PlanPage';
+import { usePlan } from './plan/usePlan';
 import { ProfilePage } from './ProfilePage';
 import { SpendingPage } from './SpendingPage';
 import { SummaryCards } from './SummaryCards';
 
-type Tab = 'accounts' | 'spending' | 'bills' | 'payoff' | 'simulation' | 'profile' | 'members';
+type Tab = 'plan' | 'accounts' | 'spending' | 'bills' | 'payoff' | 'simulation' | 'profile' | 'members';
 const TABS: ReadonlyArray<readonly [Tab, string]> = [
+  ['plan', 'Our plan'],
   ['accounts', 'Accounts'],
   ['spending', 'Spending'],
   ['bills', 'Bills'],
@@ -27,6 +32,9 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [
   ['profile', 'Profile'],
   ['members', 'Members'],
 ];
+const TAB_ICONS: Record<Tab, IconName> = {
+  plan: 'plan', accounts: 'accounts', spending: 'spending', bills: 'bills', payoff: 'payoff', simulation: 'simulation', profile: 'profile', members: 'members',
+};
 /** Admins only: the server refuses everyone else too. */
 const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' || (user.isAdmin && !signsInWithAccess()));
 
@@ -36,10 +44,7 @@ const tabsFor = (user: SessionUser) => TABS.filter(([id]) => id !== 'members' ||
  */
 const HOUSEHOLD = 'household';
 
-function savedTab(user: SessionUser): Tab {
-  const saved = local.get(KEYS.tab);
-  return tabsFor(user).some(([id]) => id === saved) ? (saved as Tab) : 'accounts';
-}
+const validTab = (user: SessionUser, saved: string | null): Tab | null => (tabsFor(user).some(([id]) => id === saved) ? (saved as Tab) : null);
 
 interface Data {
   connections: Connection[];
@@ -51,7 +56,7 @@ interface DashboardProps {
   /** Who is signed in. */
   user: SessionUser;
   profileData?: ProfileData | null;
-  onProfileChanged?: (next: ProfileData) => void;
+  onProfileChanged?: (change: (prev: ProfileData) => ProfileData) => void;
   onLogout: () => void;
   /** The server no longer recognises this session; the app returns to the login form. */
   onUnauthorized: () => void;
@@ -67,17 +72,22 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
   const [simView, setSimView] = useState<SimulationView | null>(null);
   const [linkRevision, setLinkRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>(() => savedTab(me));
-  const payoff = usePayoffPlans(baseApi);
+  /** Picked in this browser tab, so a reload stays on the same page. */
+  const [picked, setPicked] = useState<Tab | null>(() => validTab(me, session.get(KEYS.tab)));
+  const plan = usePlan(baseApi, onUnauthorized);
+  const refreshPlan = plan.refresh;
+  /** Null while it isn't known yet whether to open on the plan: active members do, everyone else on the page they last used. */
+  const tab: Tab | null = picked ?? (plan.openedActive === null ? null : plan.openedActive ? 'plan' : (validTab(me, local.get(KEYS.tab)) ?? 'accounts'));
+  const payoff = usePayoffPlans(baseApi, onUnauthorized);
   const refreshPlans = payoff.refresh;
   /** Every page gets an API whose plan-changing calls also refresh the Debt Payoff plans. */
   const api = useMemo(() => refreshingPlansAfterChanges(baseApi, () => refreshPlans()), [baseApi, refreshPlans]);
 
   const profileData = externalProfile ?? localProfile;
   const updateProfileData = useCallback(
-    (next: ProfileData) => {
-      setLocalProfile(next);
-      onProfileChanged?.(next);
+    (change: (prev: ProfileData) => ProfileData) => {
+      setLocalProfile((prev) => prev && change(prev));
+      onProfileChanged?.(change);
     },
     [onProfileChanged],
   );
@@ -132,36 +142,15 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     setUserId(id);
   }, []);
 
-  /** Opens Plaid Link for a session; on success saves the new bank (or finishes re-auth) and refreshes. */
-  const launchLink = useCallback(
-    (s: LinkSession, receivedRedirectUri?: string) =>
-      openPlaidLink({
-        token: s.linkToken,
-        receivedRedirectUri,
-        onSuccess: (publicToken) =>
-          void run(async () => {
-            linkSession.clear();
-            if (receivedRedirectUri) window.history.replaceState(null, '', window.location.pathname);
-            if (s.connectionId) await api.completeReauth(s.connectionId, s.userId);
-            else await api.exchangePublicToken(s.userId, publicToken);
-            setLinkRevision((n) => n + 1);
-            await reload(activeUser.current ?? s.userId);
-          }),
-        onExit: (message) => {
-          if (message) setError(message);
-        },
-      }),
-    [api, reload, run],
-  );
+  /** After a bank is linked or re-authenticated. */
+  const onLinked = useCallback(async () => {
+    setLinkRevision((n) => n + 1);
+    void refreshPlan();
+    await reload(activeUser.current ?? me.id);
+  }, [reload, refreshPlan, me.id]);
 
   /** Banks are always linked for the signed-in member, whoever's data is on screen. */
-  const startLink = (connectionId?: string) =>
-    run(async () => {
-      const { linkToken } = await api.createLinkToken(me.id, connectionId);
-      const s: LinkSession = { linkToken, connectionId: connectionId ?? null, userId: me.id };
-      linkSession.save(s); // needed if an OAuth bank redirects the whole page away and back
-      launchLink(s);
-    });
+  const linkBank = (connectionId: string | null = null) => startLink(api, me.id, connectionId, { onLinked, onError: handleError });
 
   useEffect(() => {
     // StrictMode (and a changed key) discards this run via the cleanup below. A discarded run
@@ -176,13 +165,10 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
 
         // Back from an OAuth bank: resume the Link flow we started.
         if (isOAuthReturn()) {
-          const saved = linkSession.load();
-          if (saved && saved.userId === me.id) {
-            selectUser(saved.userId);
-            launchLink(saved, window.location.href);
+          if (resumeLink(api, me.id, { onLinked, onError: handleError })) {
+            selectUser(me.id);
             return;
           }
-          window.history.replaceState(null, '', window.location.pathname);
           setError('The bank sign-in could not be finished. Please start again with “Connect a bank”.');
         }
 
@@ -196,7 +182,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     return () => {
       discarded = true;
     };
-    // Runs once per sign-in. launchLink only changes when api does, so it's left out on purpose.
+    // Runs once per sign-in. onLinked only changes when api does, so it's left out on purpose.
   }, [api, handleError, selectUser, me.id]);
 
   /** After an admin adds someone, so they appear in the Viewing list. */
@@ -226,6 +212,12 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     [run, reload, userId],
   );
 
+  /** Reloads what Accounts shows after another page changed a debt. The view may have changed while that was being saved. */
+  const reloadAccounts = () => {
+    const id = activeUser.current;
+    if (id) void run(() => reload(id));
+  };
+
   /** Owners only (the server refuses anyone else): shares a bank or an account/debt, then refreshes. */
   const shareConnection = (connectionId: string, isShared: boolean) => saveThenRefresh(() => api.setConnectionSharing(connectionId, isShared));
   const shareAccount = (accountId: string, isShared: boolean) => saveThenRefresh(() => api.setAccountSharing(accountId, isShared));
@@ -240,9 +232,21 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
 
   function pickTab(next: Tab) {
     local.set(KEYS.tab, next);
+    session.set(KEYS.tab, next);
     setError(null);
-    setTab(next);
+    setPicked(next);
+    if (next === 'plan') void refreshPlan(); // other pages change what it is made of
+    document.documentElement.scrollTop = 0; // a new page starts at its top
   }
+
+  const tabLabel = TABS.find(([id]) => id === tab)?.[1];
+  useEffect(() => {
+    const before = document.title;
+    if (tabLabel) document.title = `${tabLabel} · Household Finances`;
+    return () => {
+      document.title = before;
+    };
+  }, [tabLabel]);
 
   function pickUser(id: string) {
     local.set(KEYS.userId, id);
@@ -264,9 +268,13 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     };
   }, [api, externalProfile, onUnauthorized]);
 
+  // Preloads the Simulation page. Dropped while that page is open, because saving there makes it old;
+  // leaving the page loads it again.
+  const onSimulation = tab === 'simulation';
   useEffect(() => {
     let discarded = false;
     setSimView(null);
+    if (onSimulation) return;
     api.getSimulation().then(
       (v) => !discarded && setSimView(v),
       () => {
@@ -276,59 +284,48 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
     return () => {
       discarded = true;
     };
-  }, [api, profileData, data]);
+  }, [api, profileData, data, onSimulation]);
 
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <h1>Household finances</h1>
-            {config?.plaid && config.plaid.environment !== 'production' && (
-              <span className="pill">{config.plaid.environment}</span>
-            )}
-          </div>
-          <div role="tablist" aria-label="Sections" className="tabs">
-            {tabsFor(me).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                className="tab"
-                // Debt Payoff opens once its plans are loaded, so it never shows a stale or empty plan.
-                disabled={id === 'payoff' && !payoff.ready}
-                onClick={() => pickTab(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="topbar-actions">
-            {tab === 'accounts' && users && users.length > 0 && (
-              <label className="field-inline">
-                <span>Viewing</span>
-                <select value={userId ?? ''} onChange={(e) => pickUser(e.target.value)}>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.displayName}
-                    </option>
-                  ))}
-                  <option value={HOUSEHOLD}>Household</option>
-                </select>
-              </label>
-            )}
+      <header className="sidebar">
+        <Brand>
+          {config?.plaid && config.plaid.environment !== 'production' && (
+            <span className="env-tag">{config.plaid.environment}</span>
+          )}
+        </Brand>
+        <div role="tablist" aria-label="Sections" className="nav">
+          {tabsFor(me).map(([id, label]) => (
             <button
+              key={id}
               type="button"
-              className="primary"
-              disabled={!config?.plaid}
-              title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
-              onClick={() => void startLink()}
+              role="tab"
+              aria-selected={tab === id}
+              className="nav-item"
+              // Debt Payoff opens once its plans are loaded, so it never shows a stale or empty plan.
+              disabled={id === 'payoff' && !payoff.ready}
+              onClick={() => pickTab(id)}
             >
-              Connect a bank
+              <Icon name={TAB_ICONS[id]} />
+              {label}
             </button>
-            <span className="muted signed-in">Signed in as {me.displayName}</span>
-            <button type="button" onClick={onLogout}>
+          ))}
+        </div>
+        <div className="sidebar-foot">
+          <button
+            type="button"
+            className="sidebar-connect"
+            disabled={!config?.plaid}
+            title={config && !config.plaid ? 'Plaid is not configured on the server (PLAID_CLIENT_ID / PLAID_SECRET).' : undefined}
+            onClick={() => void linkBank()}
+          >
+            <Icon name="plus" size={16} />
+            Connect a bank
+          </button>
+          <div className="sidebar-user">
+            <span className="avatar" aria-hidden="true">{me.displayName.slice(0, 1).toUpperCase()}</span>
+            <span className="signed-in">Signed in as {me.displayName}</span>
+            <button type="button" className="sidebar-logout" onClick={onLogout}>
               Log out
             </button>
           </div>
@@ -345,6 +342,24 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
           </div>
         )}
 
+        {tab === null && <PageSkeleton />}
+
+        {tab === 'plan' && (
+          <>
+            <PageHeader title="Our plan" description="What is safe to spend, and what to do with this paycheck. Everyone in the plan sees the same page." />
+            <PlanPage
+              api={api}
+              meId={me.id}
+              plan={plan}
+              onUnauthorized={onUnauthorized}
+              onAccountsChanged={() => {
+                setLinkRevision((n) => n + 1);
+                if (userId) void run(() => reload(userId));
+              }}
+            />
+          </>
+        )}
+
         {tab === 'simulation' && <SimulationPage api={api} initialView={simView} onError={handleError} />}
 
         {tab === 'profile' && (
@@ -356,7 +371,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               profileData={profileData}
               linkRevision={linkRevision}
               onProfileChanged={updateProfileData}
-              onStartLink={() => startLink()}
+              onStartLink={() => void linkBank()}
               onDebtsChanged={async () => {
                 setLinkRevision((n) => n + 1);
                 await reload(activeUser.current ?? me.id);
@@ -364,7 +379,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               onError={handleError}
             />
           ) : (
-            <p className="muted">Loading…</p>
+            <PageSkeleton />
           )
         )}
 
@@ -376,6 +391,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             me={me}
             profileData={profileData}
             refreshKey={linkRevision}
+            onDebtsChanged={reloadAccounts}
             onError={handleError}
           />
         )}
@@ -391,8 +407,36 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
             refresh={refreshPlans}
             profileData={profileData}
             refreshKey={linkRevision}
+            onDebtsChanged={reloadAccounts}
             onError={handleError}
           />
+        )}
+
+        {tab === 'accounts' && (
+          <PageHeader
+            title="Accounts"
+            description={
+              userId === HOUSEHOLD
+                ? 'Household: your own accounts and debts plus what other members have shared. Totals count only these.'
+                : userId !== null && userId !== me.id && viewing
+                  ? `Only what ${viewing.displayName} has shared with the household.`
+                  : 'Your accounts and debts. They are private to you until you share them with the household.'
+            }
+          >
+            {users && users.length > 0 && (
+              <label className="field-inline">
+                <span>Viewing</span>
+                <select value={userId ?? ''} onChange={(e) => pickUser(e.target.value)}>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.displayName}
+                    </option>
+                  ))}
+                  <option value={HOUSEHOLD}>Household</option>
+                </select>
+              </label>
+            )}
+          </PageHeader>
         )}
 
         {tab === 'accounts' && users && users.length === 0 && (
@@ -402,17 +446,10 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
           </div>
         )}
 
-        {tab === 'accounts' && userId && !data && !error && <p className="muted">Loading…</p>}
+        {tab === 'accounts' && userId && !data && !error && <PageSkeleton />}
 
         {tab === 'accounts' && data && summary && (
           <>
-            <p className="muted small view-hint">
-              {userId === HOUSEHOLD
-                ? 'Household: your own accounts and debts plus what other members have shared. Totals count only these.'
-                : userId !== me.id && viewing
-                  ? `Only what ${viewing.displayName} has shared with the household.`
-                  : 'Your accounts and debts. They are private to you until you share them with the household.'}
-            </p>
             <SummaryCards summary={summary} />
             <DebtsList
               debts={data.debts.debts}
@@ -449,7 +486,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
                   if (syncError !== null) throw syncError;
                 })
               }
-              onReconnect={(c) => startLink(c.id)}
+              onReconnect={(c) => linkBank(c.id)}
               onRemove={(c) =>
                 run(async () => {
                   await api.removeConnection(c.id, me.id);

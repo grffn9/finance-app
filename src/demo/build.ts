@@ -33,8 +33,9 @@ export function buildDemoForm(rows: DemoRows, today: Date): SimulationForm {
     rows.transactions.map((t) => ({
       id: t.id!, accountId: t.accountId!, amountCents: t.amountCents, date: t.date, description: t.description,
       merchantName: t.merchantName ?? null, category: t.category ?? null, categoryDetailed: t.categoryDetailed ?? null, pending: t.pending ?? false,
+      linkedDebtAccountId: t.linkedDebtAccountId ?? null,
     })),
-    today,
+    iso(today.getTime()), // the UTC day, like the rest of the demo data
     rows.manualTerms.flatMap((m) => (m.paymentMatch ? [m.paymentMatch] : [])),
   );
   if (!spending) throw new Error('Demo data has no spending to summarize');
@@ -280,12 +281,13 @@ export function buildDemoRows(todayDate: Date): DemoRows {
 
   // ── Transactions ──
   let n = 0;
-  const txn = (account: string, date: number, cents: number, description: string, category: string, categoryDetailed: string, merchantName: string | null = null) => {
+  const txn = (account: string, date: number, cents: number, description: string, category: string, categoryDetailed: string, merchantName: string | null = null, paysDebt: string | null = null) => {
     if (date < start || date > today) return;
     const id = `${DEMO_ID_PREFIX}txn_${String(n++).padStart(5, '0')}`;
     rows.transactions.push({
       id, accountId: accountId(account), userId: ownerOf.get(accountId(account))!, externalId: id, amountCents: cents, date: iso(date), description, merchantName, category, categoryDetailed,
       pending: date >= today - DAY_MS && account !== PAYROLL_ACCOUNT,
+      ...(paysDebt ? { linkedDebtAccountId: accountId(paysDebt), debtLinkSource: 'user' } : {}),
     });
   };
 
@@ -320,12 +322,12 @@ export function buildDemoRows(todayDate: Date): DemoRows {
       const paid = due - 3 * DAY_MS;
       const detail = PAYMENT_DETAIL[a.subtype] ?? 'LOAN_PAYMENTS_OTHER_PAYMENT';
       const label = c.linked ? `${c.institutionName.toUpperCase()} PAYMENT` : `${a.name.toUpperCase()} PAYMENT`;
-      if (a.payment) txn(PAYROLL_ACCOUNT, paid, t.minimumPaymentCents, a.payment.description, a.payment.category, a.payment.categoryDetailed);
-      else txn(PAYROLL_ACCOUNT, paid, t.minimumPaymentCents, label, 'LOAN_PAYMENTS', detail);
+      if (a.payment) txn(PAYROLL_ACCOUNT, paid, t.minimumPaymentCents, a.payment.description, a.payment.category, a.payment.categoryDetailed, null, a.key);
+      else txn(PAYROLL_ACCOUNT, paid, t.minimumPaymentCents, label, 'LOAN_PAYMENTS', detail, null, a.key);
       if (c.linked && a.type === 'credit') txn(a.key, paid, -t.minimumPaymentCents, 'PAYMENT - THANK YOU', 'LOAN_PAYMENTS', detail);
     }
     const storeCard = CONNECTIONS.flatMap((c) => c.accounts).find((a) => a.key === 'store_card')!;
-    txn(PAYROLL_ACCOUNT, dateIn(y, mo, 9), storeCard.manualTerms!.minimumPaymentCents!, 'MEADOW RETAIL BANK PAYMENT', 'LOAN_PAYMENTS', PAYMENT_DETAIL['credit card']!);
+    txn(PAYROLL_ACCOUNT, dateIn(y, mo, 9), storeCard.manualTerms!.minimumPaymentCents!, 'MEADOW RETAIL BANK PAYMENT', 'LOAN_PAYMENTS', PAYMENT_DETAIL['credit card']!, null, 'store_card');
     txn(PAYROLL_ACCOUNT, dateIn(y, mo, 20), ORTHODONTICS_PLAN_CENTS, 'BRIGHT SMILES PAYMENT PLAN', 'LOAN_PAYMENTS', 'LOAN_PAYMENTS_OTHER_PAYMENT');
   }
 

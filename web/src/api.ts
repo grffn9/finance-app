@@ -1,6 +1,7 @@
 import type { PathView, RunAccepted, RunView, SimulationForm, SimulationView } from './simulation/types';
 import type {
-  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CanIBuyResponse, CategoryTargetInput, Connection, Debt, DebtsResponse, DebtTermsInput, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, RecurringBill, RecurringBillChanges, RecurringBillInput, RecurringSuggestion, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+  AppConfig, CategorizationInput, CategorizationRule, CategorizationRuleChanges, CategorizationRuleInput, CategoryTarget, CategoryTargetChanges, CanIBuyResponse, CategoryTargetInput, Connection, Debt, DebtEditInput, DebtsResponse, FinancialProfileUpdate, ManualAssetAccount, ManualAssetAccountChanges, ManualAssetAccountInput, ManualDebtChanges, ManualDebtInput, ManualTransactionInput, Member, DebtLinkRule, DebtLinkRuleChanges, DebtLinkRuleFromLink, DebtLinkRuleInput, NewMember, PayoffPlanView, PayoffSettings, ProfileData, RecurringBill, RecurringBillChanges, RecurringBillInput, RecurringSuggestion, Scope, SessionUser, SharingResult, SpendingSummaryResponse, Transaction, User,
+  HouseholdPlanResponse, PlanBonusChanges, PlanBonusInput, PlanFundChanges, PlanFundEntryInput, PlanFundInput, PlanIncomeChanges, PlanIncomeInput, PlanSettingsChanges, WhatIfInput, WhatIfResult,
 } from './types';
 
 export class ApiError extends Error {
@@ -70,6 +71,9 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     return data as T;
   }
 
+  const setDebtResponsibility = (accountId: string, userId: string, paidBy: string | null) =>
+    request<Debt>('PUT', `/api/accounts/${enc(accountId)}/responsibility`, { userId, paidBy });
+
   return {
     /** 401 (an UnauthorizedError) for a wrong username or password. Returns a token for remote clients. */
     login: (username: string, password: string) =>
@@ -95,8 +99,13 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     /** Owners only: shares one account or debt with the household, or stops. */
     setAccountSharing: (accountId: string, isShared: boolean) =>
       request<SharingResult>('PATCH', `/api/accounts/${enc(accountId)}/sharing`, { isShared }),
-    saveDebtTerms: (accountId: string, userId: string, terms: DebtTermsInput) =>
-      request<unknown>('PUT', `/api/accounts/${enc(accountId)}/debt-terms`, { userId, ...terms }),
+    /** Saves the edit form: the terms, then (only when `paidBy` is given) who else pays the debt. */
+    saveDebtTerms: async (accountId: string, userId: string, { paidBy, ...terms }: DebtEditInput) => {
+      await request<unknown>('PUT', `/api/accounts/${enc(accountId)}/debt-terms`, { userId, ...terms });
+      if (paidBy !== undefined) await setDebtResponsibility(accountId, userId, paidBy);
+    },
+    /** Owners only: records who pays a debt they only cosigned, or clears it (null). */
+    setDebtResponsibility,
     addManualDebt: (userId: string, debt: ManualDebtInput) => request<Debt>('POST', `/api/users/${enc(userId)}/manual-debts`, debt),
     updateManualDebt: (accountId: string, userId: string, changes: ManualDebtChanges) =>
       request<Debt>('PATCH', `/api/accounts/${enc(accountId)}/manual-debt`, { userId, ...changes }),
@@ -142,9 +151,9 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     /** Cents to use instead of the derived extra, or null to go back to the derived amount. */
     setExtraOverride: (extraOverrideCents: number | null) => request<PayoffSettings>('PUT', '/api/payoff-plan/extra', { extraOverrideCents }),
     getTransactions: (scope: Scope = 'household', limit = 200) => request<Transaction[]>('GET', `/api/transactions?scope=${enc(scope)}&limit=${limit}`),
-    /** Whether a purchase fits the category's remaining target and the cash left above the buffer. */
-    canIBuy: (amountCents: number, categoryId: string, scope: Scope = 'personal') =>
-      request<CanIBuyResponse>('GET', `/api/spending/can-i-buy?${new URLSearchParams({ amountCents: String(amountCents), categoryId, scope })}`),
+    /** Whether a purchase on `asOf` (the local day) fits the category's remaining target and the cash left above the buffer. */
+    canIBuy: (amountCents: number, categoryId: string, scope: Scope, asOf: string) =>
+      request<CanIBuyResponse>('GET', `/api/spending/can-i-buy?${new URLSearchParams({ amountCents: String(amountCents), categoryId, scope, asOf })}`),
     createManualTransaction: (txn: ManualTransactionInput) => request<Transaction>('POST', '/api/transactions', txn),
     deleteManualTransaction: (transactionId: string) => request<null>('DELETE', `/api/transactions/${enc(transactionId)}`),
     setTransactionSharing: (transactionId: string, isShared: boolean) =>
@@ -191,6 +200,33 @@ export function createApi(token: string | null = null, fetchImpl: FetchLike = (u
     /** That payee is never suggested again (until the dismissal is deleted). */
     dismissRecurringSuggestion: (key: string, asOf: string) =>
       request<RecurringBill>('POST', '/api/recurring/suggestions/dismiss', { key, asOf }, { keepalive: true }),
+    /** The household plan (docs/household-plan.md). Someone who isn't an active member learns only whether one exists. */
+    getHouseholdPlan: () => request<HouseholdPlanResponse>('GET', '/api/household-plan'),
+    /** Starts the plan, or asks to join the one that exists. */
+    joinHouseholdPlan: () => request<HouseholdPlanResponse>('POST', '/api/household-plan/join'),
+    approvePlanMember: (userId: string) => request<HouseholdPlanResponse>('POST', `/api/household-plan/members/${enc(userId)}/approve`),
+    /** Leaves the plan, takes back a request to join, or refuses someone else's. */
+    removePlanMember: (userId: string) => request<null>('DELETE', `/api/household-plan/members/${enc(userId)}`),
+    updateHouseholdPlan: (changes: PlanSettingsChanges) => request<HouseholdPlanResponse>('PATCH', '/api/household-plan', changes),
+    createPlanIncome: (income: PlanIncomeInput) => request<HouseholdPlanResponse>('POST', '/api/household-plan/incomes', income),
+    updatePlanIncome: (incomeId: string, changes: PlanIncomeChanges) =>
+      request<HouseholdPlanResponse>('PATCH', `/api/household-plan/incomes/${enc(incomeId)}`, changes),
+    deletePlanIncome: (incomeId: string) => request<null>('DELETE', `/api/household-plan/incomes/${enc(incomeId)}`),
+    createPlanFund: (fund: PlanFundInput) => request<HouseholdPlanResponse>('POST', '/api/household-plan/funds', fund),
+    updatePlanFund: (fundId: string, changes: PlanFundChanges) =>
+      request<HouseholdPlanResponse>('PATCH', `/api/household-plan/funds/${enc(fundId)}`, changes),
+    /** Records money put into a fund, or taken out (below 0). It moves no real money. */
+    addPlanFundEntry: (fundId: string, entry: PlanFundEntryInput) =>
+      request<HouseholdPlanResponse>('POST', `/api/household-plan/funds/${enc(fundId)}/entries`, entry),
+    createPlanBonus: (bonus: PlanBonusInput) => request<HouseholdPlanResponse>('POST', '/api/household-plan/bonuses', bonus),
+    updatePlanBonus: (bonusId: string, changes: PlanBonusChanges) =>
+      request<HouseholdPlanResponse>('PATCH', `/api/household-plan/bonuses/${enc(bonusId)}`, changes),
+    deletePlanBonus: (bonusId: string) => request<null>('DELETE', `/api/household-plan/bonuses/${enc(bonusId)}`),
+    /** Ticks or unticks one item on the payday list of the pay period that began on `periodStart`. */
+    setPaydayCheck: (periodStart: string, itemKey: string, done: boolean) =>
+      request<HouseholdPlanResponse>('PUT', '/api/household-plan/payday-checks', { periodStart, itemKey, done }),
+    /** Compares before and after; saves nothing. */
+    runWhatIf: (input: WhatIfInput) => request<WhatIfResult>('POST', '/api/household-plan/what-if', input),
   };
 }
 

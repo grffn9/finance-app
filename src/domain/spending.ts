@@ -58,6 +58,20 @@ export function monthlyEquivalentCents(cadence: TargetCadence, amountCents: numb
   return cadence === 'weekly' ? Math.round((amountCents * 52) / 12) : amountCents;
 }
 
+/** Average month of a paycheck: weekly x52/12, biweekly x26/12, semi-monthly x2, monthly x1. */
+export function paycheckMonthlyCents(payFrequency: string, netCents: number): number {
+  switch (payFrequency) {
+    case 'WEEKLY':
+      return Math.round((netCents * 52) / 12);
+    case 'BIWEEKLY':
+      return Math.round((netCents * 26) / 12);
+    case 'SEMI_MONTHLY':
+      return netCents * 2;
+    default:
+      return netCents;
+  }
+}
+
 /** Computes Sunday–Saturday week bounds and calendar month bounds for an ISO YYYY-MM-DD date. */
 export function periodBounds(asOf: string): { weekStart: string; weekEnd: string; monthStart: string; monthEnd: string } {
   const [y, m, day] = asOf.split('-').map(Number) as [number, number, number];
