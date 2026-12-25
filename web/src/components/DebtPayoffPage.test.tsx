@@ -31,7 +31,7 @@ function setup() {
   return { server, mine };
 }
 
-const takeHome = estimateMonthlyAfterTaxCents(600_000, 0, new Date(Date.UTC(2026, 11, 17, 12))).monthlyNetCents;
+const takeHome = estimateMonthlyAfterTaxCents(600_000, 0, '2026-12-17').monthlyNetCents;
 const derived = takeHome - 20_000 - 7_500;
 
 async function openPayoff() {

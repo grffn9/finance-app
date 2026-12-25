@@ -405,10 +405,9 @@ export class SpendingService {
     if (!userId) {
       return { userId: null, monthlyGrossIncomeCents: null, estimatedMonthlyTakeHomeCents: null, minimumDebtPaymentsCents: 0, activeTargetsMonthlyCents: 0, ...debtPaydownCapacity(null, 0, 0) };
     }
-    const asOfDate = isoDayToUtcDate(asOf, 12);
     const [profile, userDebts, paychecks] = await Promise.all([
       this.db.financialProfile.findUnique({ where: { userId } }),
-      this.debts.listDebts(userId, asOfDate, viewer),
+      this.debts.listDebts(userId, isoDayToUtcDate(asOf, 12), viewer),
       this.db.planIncome.findMany({
         where: { userId, user: { planMembership: { is: { status: 'active' } } } },
         select: { netCents: true, payFrequency: true, anchorPayday: true, endsOn: true },
@@ -417,7 +416,7 @@ export class SpendingService {
     const monthlyGrossIncomeCents = profile?.incomeCents ?? null;
     const taxBps = profile ? effectiveStateTaxBps(profile.taxState, profile.taxRateOverrideBps) : null;
     const estimatedFromGross = () =>
-      monthlyGrossIncomeCents === null ? null : estimateMonthlyAfterTaxCents(monthlyGrossIncomeCents, taxBps, asOfDate).monthlyNetCents;
+      monthlyGrossIncomeCents === null ? null : estimateMonthlyAfterTaxCents(monthlyGrossIncomeCents, taxBps, asOf).monthlyNetCents;
     // Paychecks entered in the household plan are what really lands in the bank, so they beat the tax estimate.
     // With paychecks entered but none paying yet, take-home is 0 rather than that estimate: nobody earns the money yet.
     // The anchor is any payday, not a start date, so a day in the past counts the jobs that have started by today.
