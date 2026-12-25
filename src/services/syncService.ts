@@ -15,7 +15,7 @@ import type { Providers } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
 import { changeSplitAmount, loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
-import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkRemovedPayment } from './debtPaymentService.js';
+import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
 import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
 
 type Tx = Prisma.TransactionClient;
@@ -263,7 +263,7 @@ export class SyncService {
         where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, linkedDebtAccountId: { not: null } },
         select: { id: true },
       });
-      for (const g of gone) await unlinkRemovedPayment(tx, g.id, now);
+      for (const g of gone) await unlinkPayment(tx, g.id, now, null);
       // A removed payment no longer pays its bill: that bill's last payment is worked out again below.
       const paidBills = await tx.transaction.findMany({
         where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, recurringSeriesId: { not: null } },
@@ -362,12 +362,14 @@ async function adoptPending(
  * When the bank sends a new amount for a stored transaction, moves what depends on it: a linked
  * debt's balance and the split lines. Call before the new amount is written.
  */
-async function followAmount(tx: Tx, accountId: string, t: { externalId: string; amountCents: number }, now: Date): Promise<void> {
+async function followAmount(tx: Tx, accountId: string, t: { externalId: string; amountCents: number; date: string; pending: boolean }, now: Date): Promise<void> {
   const stored = await tx.transaction.findUnique({
     where: { accountId_externalId: { accountId, externalId: t.externalId } },
     select: { id: true, amountCents: true },
   });
   if (!stored || stored.amountCents === t.amountCents) return;
+  // Whether a balance typed in reflects the payment depends on the date it posted with, not the hold's.
+  await tx.transaction.update({ where: { id: stored.id }, data: { date: t.date, pending: t.pending } });
   await changeLinkedAmount(tx, stored.id, t.amountCents, now);
   await changeSplitAmount(tx, stored.id, t.amountCents);
 }

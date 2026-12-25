@@ -297,7 +297,7 @@ export class SpendingService {
     const row = await this.db.transaction.findUnique({ where: { id: transactionId }, select: { userId: true, accountId: true, isShared: true } });
     if (!row?.userId || !mayChange(viewer, row.userId, row.isShared, claimedUserId, 'delete this transaction')) return false;
     if (row.accountId !== null) throw new HttpError(400, 'Synced bank transactions cannot be deleted manually');
-    // A deleted payment no longer pays its debt: put back what it took off a manual balance first.
+    // A deleted payment no longer pays its debt: put back what it took off a manual balance first (unless that was typed in since).
     // Nor its recurring bill: that bill's last payment is worked out again without it.
     return this.db.$transaction(async (tx) => {
       await unlinkPayment(tx, transactionId, new Date(), null);
