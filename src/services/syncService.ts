@@ -54,6 +54,8 @@ export class SyncService {
     private readonly providers: Providers,
     private readonly cipher: TokenCipher,
     private readonly log: Logger,
+    /** Who may sign in, in lower case, when Cloudflare Access is the only sign-in. Null when everyone with a profile may. */
+    private readonly allowedEmails: ReadonlySet<string> | null = null,
   ) {}
 
   /** Safe to call concurrently / repeatedly: calls for the same connection are serialized and coalesced. */
@@ -65,11 +67,18 @@ export class SyncService {
     return this.lastOutcome.get(connectionId)!;
   }
 
+  /**
+   * Syncs every bank, except those of people who can't sign in any more: they could neither see that it goes on nor stop it.
+   * Once they are allowed in again, the next sync picks up where the last one ended.
+   */
   async syncAll(): Promise<SyncOutcome[]> {
-    const connections = await this.db.connection.findMany({
-      where: { status: { in: ['active', 'error'] }, provider: { not: MANUAL_PROVIDER } },
-      select: { id: true },
-    });
+    const banks: Prisma.ConnectionWhereInput = { status: { in: ['active', 'error'] }, provider: { not: MANUAL_PROVIDER } };
+    const allowed = this.allowedEmails && { user: { accessEmails: { some: { email: { in: [...this.allowedEmails] } } } } };
+    const connections = await this.db.connection.findMany({ where: { ...banks, ...allowed }, select: { id: true } });
+    if (allowed) {
+      const skipped = (await this.db.connection.count({ where: banks })) - connections.length;
+      if (skipped > 0) this.log.info({ skipped }, 'banks not synced: their owners are not in ALLOWED_EMAILS');
+    }
     const results: SyncOutcome[] = [];
     // Sequential on purpose: a household's worth of connections doesn't need parallelism,
     // and it keeps us far from provider rate limits.
