@@ -1,7 +1,7 @@
 import type { PlaidApi, RemovedTransaction, Transaction } from 'plaid';
 import { CountryCode, Products } from 'plaid';
 import type { Env } from '../../config/env.js';
-import type { NormalizedAccount, NormalizedDebtProfile, TransactionSyncResult } from '../../domain/types.js';
+import type { Institution, NormalizedAccount, NormalizedDebtProfile, TransactionSyncResult } from '../../domain/types.js';
 import type { DataProvider, ProviderCredentials } from '../types.js';
 import {
   mapPlaidAccount,
@@ -16,16 +16,13 @@ import {
 /** Liabilities errors that just mean "this institution has no debt data", not failures. */
 const NO_LIABILITIES_CODES = new Set(['PRODUCTS_NOT_SUPPORTED', 'NO_LIABILITY_ACCOUNTS', 'PRODUCT_NOT_ENABLED', 'ADDITIONAL_CONSENT_REQUIRED']);
 const MAX_SYNC_RESTARTS = 3;
+/** Per call, well under the client's default: a display name isn't worth a long wait, and a later sync asks again. */
+const INSTITUTION_LOOKUP = { timeout: 5_000 };
 
 export interface PlaidLinkTokenRequest {
   userId: string;
   /** Present for update mode (re-auth an existing Item). */
   accessToken?: string;
-}
-
-interface PlaidInstitution {
-  institutionId: string | null;
-  institutionName: string | null;
 }
 
 export class PlaidProvider implements DataProvider {
@@ -63,30 +60,30 @@ export class PlaidProvider implements DataProvider {
   }
 
   /** The institution is null where Plaid can't say which one it is: only a failed exchange is an error. */
-  async exchangePublicToken(publicToken: string): Promise<{ accessToken: string; itemId: string } & PlaidInstitution> {
+  async exchangePublicToken(publicToken: string): Promise<{ accessToken: string; itemId: string } & Institution> {
     try {
       const { data } = await this.client.itemPublicTokenExchange({ public_token: publicToken });
-      return { accessToken: data.access_token, itemId: data.item_id, ...(await this.lookUpInstitution(data.access_token)) };
+      return { accessToken: data.access_token, itemId: data.item_id, ...(await this.lookUpInstitution({ accessToken: data.access_token })) };
     } catch (err) {
       throw toPlaidProviderError(err);
     }
   }
 
   /**
-   * Never throws. The public token is spent by now, so failing here would lose the only copy of
-   * the access token and leave the Item using a connection slot, all for a display name.
+   * Never throws. While linking, the public token is spent by now, so failing here would lose the only
+   * copy of the access token and leave the Item using a connection slot, all for a display name.
    */
-  private async lookUpInstitution(accessToken: string): Promise<PlaidInstitution> {
-    const found: PlaidInstitution = { institutionId: null, institutionName: null };
+  async lookUpInstitution({ accessToken }: Pick<ProviderCredentials, 'accessToken'>): Promise<Institution> {
+    const found: Institution = { institutionId: null, institutionName: null };
     try {
-      const { item } = (await this.client.itemGet({ access_token: accessToken })).data;
+      const { item } = (await this.client.itemGet({ access_token: accessToken }, INSTITUTION_LOOKUP)).data;
       found.institutionId = item.institution_id ?? null;
       found.institutionName = item.institution_name ?? null;
       if (item.institution_id) {
-        const inst = await this.client.institutionsGetById({
-          institution_id: item.institution_id,
-          country_codes: [CountryCode.Us],
-        });
+        const inst = await this.client.institutionsGetById(
+          { institution_id: item.institution_id, country_codes: [CountryCode.Us] },
+          INSTITUTION_LOOKUP,
+        );
         found.institutionName = inst.data.institution.name;
       }
     } catch {

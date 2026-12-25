@@ -1,4 +1,5 @@
 import type {
+  Institution,
   NormalizedAccount,
   NormalizedDebtProfile,
   ProviderName,
@@ -21,6 +22,8 @@ export interface DataProvider {
   syncTransactions(creds: ProviderCredentials, cursor: string | null): Promise<TransactionSyncResult>;
   /** Empty array when the institution has no structured debt data. */
   fetchDebtProfiles(creds: ProviderCredentials): Promise<NormalizedDebtProfile[]>;
+  /** Which bank this is, null where the provider can't say. For display only, so it never throws and never takes long. */
+  lookUpInstitution?(creds: ProviderCredentials): Promise<Institution>;
   /** Revoke our access at the provider (frees the connection slot). */
   revoke(creds: ProviderCredentials): Promise<void>;
 }

@@ -12,6 +12,14 @@ export type ProviderName = 'plaid';
 export const MANUAL_PROVIDER = 'manual';
 export const MANUAL_INSTITUTION_NAME = 'Added by hand';
 
+/** Connection.institutionName while the provider can't say which bank it is. Later syncs look the name up again. */
+export const UNKNOWN_INSTITUTION_NAME = 'Unknown institution';
+
+export interface Institution {
+  institutionId: string | null;
+  institutionName: string | null;
+}
+
 export type AccountType = 'depository' | 'credit' | 'loan' | 'investment' | 'other';
 
 export type ConnectionStatus = 'active' | 'reauth_required' | 'disconnected' | 'error';
