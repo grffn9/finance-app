@@ -84,12 +84,21 @@ export function pickRule<R extends RuleLike>(rules: readonly R[], tx: TextFields
 }
 
 /**
+ * A `*` with no merchant after it, and the rest of the line: the next word has a digit in it (a
+ * reference code, "AMZN Mktp US*2K4AB1CD3") or there is none. A short number before another word is
+ * read as a name ("TST* 5 GUYS").
+ */
+const STAR_CODE = /\s*\*[\s*]*(?:$|(?![\s*]|\d[^\s*]{0,2}\s+[a-z])[^\s*]*\d.*$)/i;
+
+/**
  * A starting point for a rule's text from a bank description: drops store numbers and reference codes
- * at the end ("TRADER JOES #123" → "TRADER JOES"). The user can always change it.
+ * at the end ("TRADER JOES #123" → "TRADER JOES") and keeps a merchant billed through a payment service
+ * ("PAYPAL *NETFLIX"). What is left is still text from the description, so a rule or bill made from it
+ * matches. The user can always change it.
  */
 export function suggestRulePattern(tx: TextFields): string {
   if (tx.merchantName?.trim()) return tx.merchantName.trim();
-  const cut = tx.description.replace(/\s*[#*].*$/, '').replace(/(\s+[\w-]*\d[\w-]*)+$/, '').trim();
+  const cut = tx.description.replace(/\s*#.*$/, '').replace(STAR_CODE, '').replace(/(\s+[\w-]*\d[\w-]*)+$/, '').trim();
   return cut || tx.description.trim();
 }
 
@@ -104,4 +113,24 @@ export function splitError(transactionCents: number, lines: ReadonlyArray<{ amou
   const total = lines.reduce((s, l) => s + l.amountCents, 0);
   if (total !== transactionCents) return 'The split amounts must add up to the transaction amount';
   return null;
+}
+
+/**
+ * Split amounts scaled in proportion to a new total, adding up to it exactly (each is within a cent of
+ * its share). Null when the split can't be kept: the total changed sign or is 0, or a line would be left with $0.00.
+ */
+export function scaleSplit(amounts: readonly number[], newTotalCents: number): number[] | null {
+  const total = amounts.reduce((s, a) => s + a, 0);
+  if (total === 0 || Math.sign(total) !== Math.sign(newTotalCents)) return null;
+  // Rounding the running total, not each line, is what makes the lines add up.
+  let before = 0;
+  let running = 0;
+  const scaled = amounts.map((a) => {
+    running += a;
+    const upTo = Math.round((running * newTotalCents) / total);
+    const line = upTo - before;
+    before = upTo;
+    return line;
+  });
+  return scaled.some((a) => a === 0) ? null : scaled;
 }

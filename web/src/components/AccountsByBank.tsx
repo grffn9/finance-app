@@ -69,7 +69,7 @@ export function AccountsByBank({
 
   return (
     <section aria-labelledby="accounts-heading" className="section">
-      <h2 id="accounts-heading">Accounts</h2>
+      <h2 id="accounts-heading">Accounts by bank</h2>
       {connections.length === 0 && assets.length === 0 && <p className="card empty muted">No banks connected yet. Use “Connect a bank” to add one.</p>}
       {connections.map((c) => {
         const status = STATUS[c.status] ?? { label: c.status, tone: 'warn' as const };
@@ -91,7 +91,7 @@ export function AccountsByBank({
                   ) : (
                     <>
                       <span className={`pill pill-${status.tone}`}>{status.label}</span>
-                      <span>{c.lastSyncedAt ? `Synced ${new Date(c.lastSyncedAt).toLocaleString()}` : 'Never synced'}</span>
+                      <span>{c.lastSyncedAt ? `Synced ${new Date(c.lastSyncedAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}` : 'Never synced'}</span>
                     </>
                   )}
                 </div>

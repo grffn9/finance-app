@@ -5,12 +5,14 @@ import { plaidEnabled } from '../../config/env.js';
 import type { AppServices } from '../../container.js';
 import { categorizationSchema, ruleCreateSchema, ruleUpdateSchema } from '../../services/categorizationService.js';
 import { HttpError } from '../../services/connectionService.js';
+import { type DebtView, paidByHousehold } from '../../services/debtService.js';
 import { debtLinkRuleCreateSchema, debtLinkRuleUpdateSchema, debtLinkSchema } from '../../services/debtPaymentService.js';
 import { seriesCreateSchema, seriesUpdateSchema, suggestionActionSchema } from '../../services/recurringService.js';
 import { manualAssetCreateSchema, manualAssetUpdateSchema, profileUpdateSchema } from '../../services/profileService.js';
 import { isoCalendarDay, manualTransactionCreateSchema, targetCreateSchema, targetUpdateSchema } from '../../services/spendingService.js';
 import { API_KEY_VIEWER, userViewer, type Viewer } from '../../domain/ownership.js';
 import { localIsoDay } from '../../domain/spending.js';
+import { registerHouseholdPlanRoutes } from './householdPlan.js';
 
 const id = z.string().min(1).max(64);
 /** Members act as themselves, so `userId` may be left out; APP_API_KEY callers name the user they act for. */
@@ -61,14 +63,17 @@ export function actingUserId(req: FastifyRequest, named: string | undefined): st
   return named;
 }
 
-/** Totals over debts, counting only what is owed. */
-const debtsResponse = <T extends { balanceOwedCents: number | null }>(debts: T[]) => ({
-  totalOwedCents: debts.reduce((sum, d) => sum + Math.max(0, d.balanceOwedCents ?? 0), 0),
+const owedCents = (debts: readonly DebtView[]) => debts.reduce((sum, d) => sum + Math.max(0, d.balanceOwedCents ?? 0), 0);
+/** Totals over debts, counting only what is owed. Cosigned debts somebody else pays are totalled apart. */
+const debtsResponse = (debts: DebtView[]) => ({
+  totalOwedCents: owedCents(debts.filter(paidByHousehold)),
+  cosignedCents: owedCents(debts.filter((d) => !paidByHousehold(d))),
   debts,
 });
 
 export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices) {
   registerSimulationRoutes(app, s);
+  registerHouseholdPlanRoutes(app, s);
 
   app.get('/api/config', async () => ({
     plaid: plaidEnabled(env) ? { environment: env.PLAID_ENV } : null,
@@ -159,6 +164,16 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
     const saved = await s.debts.setManualTerms(owner, accountId, terms);
     if (!saved) throw new HttpError(404, 'Account not found');
     return saved;
+  });
+
+  /** Records who pays a debt its owner only cosigned, or clears it (`null`). Owners only. */
+  app.put('/api/accounts/:accountId/responsibility', async (req) => {
+    const { accountId } = z.object({ accountId: id }).parse(req.params);
+    const { userId, paidBy } = userBody.extend({ paidBy: z.string().trim().min(1).max(80).nullable() }).parse(req.body);
+    const owner = await s.records.authorize(viewerOf(req), 'account', accountId, 'modify', userId);
+    const debt = await s.debts.setResponsibility(owner, accountId, paidBy);
+    if (!debt) throw new HttpError(404, 'Debt not found');
+    return debt;
   });
 
   // ─── Debts added by hand (no bank behind them) ─────────────────────────────
@@ -512,9 +527,10 @@ export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices
       amountCents: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().safe().max(MAX_STORED_CENTS)),
       categoryId: id,
       scope,
+      asOf: date.optional(),
       userId: id.optional(),
     }).parse(req.query);
-    return s.spending.canIBuy(viewerOf(req), q.amountCents, q.categoryId, q.scope, q.userId);
+    return s.spending.canIBuy(viewerOf(req), q.amountCents, q.categoryId, { scope: q.scope, asOf: q.asOf, userId: q.userId });
   });
 
   // ─── Debt Payoff (each member's own plan; APP_API_KEY names the member) ─────

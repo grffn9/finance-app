@@ -53,7 +53,12 @@ export interface DebtView {
   paidThisCycleCents: number;
   /** At least the minimum (or anything, with no minimum known) was paid this cycle, or nothing is owed after paying. */
   paidThisCycle: boolean;
+  /** Set when somebody else pays this debt and the owner only cosigned it: listed, but left out of totals, minimums and payoff plans. */
+  responsibility: { paidBy: string } | null;
 }
+
+/** A debt the household pays itself, not one somebody else pays. */
+export const paidByHousehold = (d: Pick<DebtView, 'responsibility'>) => d.responsibility === null;
 
 export interface ManualTermsInput {
   aprBps?: number | null;
@@ -81,13 +86,14 @@ export interface ManualDebtChanges {
 
 /**
  * Next occurrence of a "due on the Nth" rule, clamped to short months (31st → Feb 28/29).
+ * Counted from the local day, as payment cycles are. UTC below is only for calendar arithmetic.
  */
 export function nextDueDateFromDay(day: number, today: Date = new Date()): string {
-  const y = today.getUTCFullYear();
-  const m = today.getUTCMonth();
+  const y = today.getFullYear();
+  const m = today.getMonth();
   // Date.UTC normalizes month overflow (month 12 → next January), so year rollover is free.
   const clamp = (year: number, month: number) => Math.min(day, new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
-  const todayUtc = Date.UTC(y, m, today.getUTCDate());
+  const todayUtc = Date.UTC(y, m, today.getDate());
   let candidate = Date.UTC(y, m, clamp(y, m));
   if (candidate < todayUtc) candidate = Date.UTC(y, m + 1, clamp(y, m + 1));
   return new Date(candidate).toISOString().slice(0, 10);
@@ -123,6 +129,7 @@ export class DebtService {
         connection: { include: { user: { select: { displayName: true } } } },
         debtProfile: true,
         manualDebtTerms: true,
+        debtResponsibility: { select: { paidBy: true } },
         linkedPayments: { where: { date: { gte: since } }, select: { amountCents: true, accountId: true, date: true } },
       },
       orderBy: [{ currentBalanceCents: 'desc' }],
@@ -142,7 +149,8 @@ export class DebtService {
       if (minimumPaymentCents === null) missing.push('minimumPayment');
       if (nextPaymentDueDate === null) missing.push('dueDate');
       const payments = a.linkedPayments.map((t) => ({ date: t.date, cents: paymentCents(t, a.id) ?? 0 }));
-      const cycle = cycleStatus({ nextPaymentDueDate, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
+      const manualPaymentDueDay = m?.paymentDueDay ?? null;
+      const cycle = cycleStatus({ nextPaymentDueDate, manualPaymentDueDay, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
       const paidOff = isPaidOff({ paidOffAt: a.paidOffAt, balanceOwedCents: a.currentBalanceCents });
 
       return {
@@ -166,7 +174,7 @@ export class DebtService {
         minimumPaymentSource,
         nextPaymentDueDate,
         dueDateSource,
-        manualPaymentDueDay: m?.paymentDueDay ?? null,
+        manualPaymentDueDay,
         lastStatementBalanceCents: p?.lastStatementBalanceCents ?? null,
         isOverdue: p?.isOverdue ?? null,
         isManual: a.connection.provider === MANUAL_PROVIDER,
@@ -178,6 +186,7 @@ export class DebtService {
         cycleEnd: cycle.end,
         paidThisCycleCents: cycle.paidThisCycleCents,
         paidThisCycle: cycle.paidThisCycle,
+        responsibility: a.debtResponsibility,
       };
     });
   }
@@ -191,6 +200,14 @@ export class DebtService {
       create: { accountId, ...input },
       update: input,
     });
+  }
+
+  /** Records who pays a debt `userId` only cosigned, or clears it (null). Null unless it is `userId`'s open debt. */
+  async setResponsibility(userId: string, accountId: string, paidBy: string | null, now: Date = new Date()): Promise<DebtView | null> {
+    if (!(await this.getDebt(userId, accountId, now))) return null;
+    if (paidBy === null) await this.db.debtResponsibility.deleteMany({ where: { accountId } });
+    else await this.db.debtResponsibility.upsert({ where: { accountId }, create: { accountId, paidBy }, update: { paidBy } });
+    return this.getDebt(userId, accountId, now);
   }
 
   /**
@@ -220,6 +237,7 @@ export class DebtService {
           currentBalanceCents: balanceCents,
           creditLimitCents: creditLimitCents ?? null,
           balanceAsOf: now,
+          createdAt: now, // payment rules compare payments to this day, until a new balance is typed in
           balances: { create: { currentCents: balanceCents, limitCents: creditLimitCents ?? null, capturedAt: now } },
           ...(hasTerms ? { manualDebtTerms: { create: terms } } : {}),
         },
@@ -243,6 +261,7 @@ export class DebtService {
           currentBalanceCents: changes.balanceCents,
           creditLimitCents: changes.creditLimitCents,
           ...(amountsChanged ? { balanceAsOf: now } : {}),
+          ...(changes.balanceCents !== undefined ? { balanceTypedAt: now } : {}), // even the same balance: it was confirmed today
         },
       });
       if (count === 0) return false;

@@ -59,7 +59,7 @@ const plan = async (who: Who, query = 'scope=personal'): Promise<PayoffPlanView>
 const recommended = (p: PayoffPlanView, name: string) => p.debts.find((d) => d.name === name)?.recommendedPaymentCents;
 const setIncome = async (who: Who, incomeCents: number) =>
   expect((await call(who, 'PATCH', '/api/profile', { incomeCents, payFrequency: 'MONTHLY', taxState: 'TX' })).statusCode).toBe(200);
-const takeHome = (incomeCents: number) => estimateMonthlyAfterTaxCents(incomeCents, 0, new Date(Date.UTC(2026, 11, 17, 12))).monthlyNetCents;
+const takeHome = (incomeCents: number) => estimateMonthlyAfterTaxCents(incomeCents, 0, '2026-12-17').monthlyNetCents;
 
 async function addDebt(who: { id: string; cookie: string }, debt: { name: string; balanceCents: number; aprBps: number; minimumPaymentCents: number; isShared?: boolean }) {
   const res = await call(who, 'POST', `/api/users/${who.id}/manual-debts`, { type: 'credit', subtype: 'credit card', ...debt });

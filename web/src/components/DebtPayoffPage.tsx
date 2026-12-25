@@ -5,6 +5,7 @@ import { formatApr, formatCents } from '../format';
 import type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, ProfileData, Scope, SessionUser } from '../types';
 import { DebtPaymentStatus } from './DebtPaymentStatus';
 import { centsToInput, parseDollarsInput } from './profileForm';
+import { PageHeader } from './chrome';
 import { SharedBy, ShareToggle } from './ShareToggle';
 
 interface DebtPayoffPageProps {
@@ -12,11 +13,14 @@ interface DebtPayoffPageProps {
   me: SessionUser;
   /** The member's plans, kept current by the dashboard (usePayoffPlans). */
   plans: PayoffPlans;
+  /** Why each view's newest load failed; its last good plan stays in `plans`. */
   errors: Record<Scope, unknown>;
   refresh: (scopes?: readonly Scope[]) => Promise<void>;
   /** Re-reads the plan when the profile (income, tax location) changes. */
   profileData: ProfileData | null;
   refreshKey?: number;
+  /** After a debt is shared or unshared, which Accounts shows too. */
+  onDebtsChanged: () => void;
   onError: (err: unknown) => void;
 }
 
@@ -39,7 +43,7 @@ const monthsText = (n: number | null) => (n === null ? 'Not paid off within 50 y
  * this month. The server rebuilds the plan from current balances on every read, so this page only
  * has to read it again: on open, after a change, when the window regains focus, and every minute.
  */
-export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, refreshKey = 0, onError }: DebtPayoffPageProps) {
+export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, refreshKey = 0, onDebtsChanged, onError }: DebtPayoffPageProps) {
   const [scope, setScope] = useState<Scope>('personal');
   const [busy, setBusy] = useState(false);
 
@@ -82,28 +86,39 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
 
   return (
     <div className="payoff-page">
-      <section className="card">
-        <div className="section-title-row">
-          <div>
-            <h2 id="payoff-heading">Debt Payoff</h2>
-            <p className="muted small">
-              {scope === 'personal'
-                ? 'Your debts. They are private to you until you share them with the household.'
-                : 'Household: your debts plus what other members have shared. Totals count only these.'}
-            </p>
-          </div>
-          <div className="tabs" role="tablist" aria-label="Debt Payoff view">
-            {(['personal', 'household'] as const).map((s) => (
-              <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
-                {s === 'personal' ? 'Personal' : 'Household'}
-              </button>
-            ))}
-          </div>
+      <PageHeader
+        title="Debt Payoff"
+        id="payoff-heading"
+        description={
+          scope === 'personal'
+            ? 'Your debts. They are private to you until you share them with the household.'
+            : 'Household: your debts plus what other members have shared. Totals count only these.'
+        }
+      >
+        <div className="tabs" role="tablist" aria-label="Debt Payoff view">
+          {(['personal', 'household'] as const).map((s) => (
+            <button key={s} type="button" role="tab" className="tab" aria-selected={scope === s} onClick={() => setScope(s)}>
+              {s === 'personal' ? 'Personal' : 'Household'}
+            </button>
+          ))}
         </div>
+      </PageHeader>
+      <section>
+        {loadError !== null && (
+          <div className="notice notice-bad" role="alert">
+            <p style={{ margin: 0 }}>
+              {current ? "Couldn't refresh your payment plan, so these figures may be out of date: " : "Couldn't load your payment plan: "}
+              {loadError}
+            </p>
+            <button type="button" className="compact" disabled={busy} onClick={() => void change(() => refresh([scope]))}>
+              Retry
+            </button>
+          </div>
+        )}
         {current === null ? (
-          <p className="muted small" style={{ margin: 0 }}>{loadError ?? 'Loading your payment plan…'}</p>
+          loadError === null && <p className="card empty muted small">Loading your payment plan…</p>
         ) : (
-          <dl className="debt-stats payoff-headline">
+          <dl className="payoff-headline">
             <div>
               <dt className="muted small">Total owed</dt>
               <dd>{formatCents(current.totalOwedCents)}</dd>
@@ -127,7 +142,12 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
           <PlanTable
             plan={current}
             meId={me.id}
-            onShare={(d, isShared) => change(() => api.setAccountSharing(d.accountId, isShared))}
+            onShare={(d, isShared) =>
+              change(async () => {
+                await api.setAccountSharing(d.accountId, isShared);
+                onDebtsChanged();
+              })
+            }
           />
         </>
       )}
@@ -179,11 +199,11 @@ function ExtraSection({ plan, busy, onSave }: { plan: PayoffPlanView; busy: bool
         )}
       </dl>
       {income === null ? (
-        <p className="muted small">Set your monthly income in Profile and this is worked out for you: income minus category targets minus minimum payments.</p>
+        <p className="muted small">Add your paychecks in Our plan, or set your monthly income in Profile, and this is worked out for you: income minus category targets minus minimum payments.</p>
       ) : (
         <dl className="debt-stats payoff-breakdown">
           <div>
-            <dt className="muted small">Monthly income after estimated tax</dt>
+            <dt className="muted small">Monthly income after tax</dt>
             <dd>{formatCents(income)}</dd>
           </div>
           <div>
@@ -225,7 +245,7 @@ function ExtraSection({ plan, busy, onSave }: { plan: PayoffPlanView; busy: bool
           )}
         </div>
         <p id={hintId} className="muted small">
-          {formError ?? 'Leave it blank to use the amount worked out from your profile. It updates as your income, targets and minimums change.'}
+          {formError ?? 'Leave it blank to use the amount worked out for you. It updates as your income, targets and minimums change.'}
         </p>
       </form>
     </section>
@@ -234,7 +254,7 @@ function ExtraSection({ plan, busy, onSave }: { plan: PayoffPlanView; busy: bool
 
 function StrategySection({ plan, busy, onActivate }: { plan: PayoffPlanView; busy: boolean; onActivate: (id: string) => void }) {
   return (
-    <section className="card" aria-labelledby="payoff-strategies-heading">
+    <section className="group" aria-labelledby="payoff-strategies-heading">
       <h3 id="payoff-strategies-heading">Compare strategies</h3>
       <p className="muted small">
         Each one pays every minimum first, using {formatCents(plan.monthlyBudgetCents)} a month in total. When a debt is paid off, its money moves on to the next.

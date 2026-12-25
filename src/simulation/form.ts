@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { DerivedHousehold } from './household.js';
+import { profileTaxRateApplies } from './taxTables.js';
 
 /**
  * What the user types into the simulation form (spec section 1, tags M and A, plus overrides of
@@ -274,7 +275,7 @@ export function prefillFormFromProfile(form: SimulationForm, profile: ProfilePre
     taxes: {
       ...form.taxes,
       state: form.taxes.state ?? profile.taxState,
-      stateTaxBps: form.taxes.stateTaxBps ?? profile.effectiveStateTaxBps,
+      stateTaxBps: form.taxes.stateTaxBps ?? (profileTaxRateApplies(form.taxes.state, profile.taxState) ? profile.effectiveStateTaxBps : null),
     },
   };
 }

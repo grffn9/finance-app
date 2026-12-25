@@ -8,14 +8,15 @@ import {
   type NormalizedDebtProfile,
   type ProviderName,
   type TransactionSyncResult,
+  UNKNOWN_INSTITUTION_NAME,
 } from '../domain/types.js';
 import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
-import { ProviderError } from '../providers/types.js';
-import { loadAutoCategorizer } from './categorizationService.js';
+import { type DataProvider, ProviderError, type ProviderCredentials } from '../providers/types.js';
+import { changeSplitAmount, loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
-import { linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
+import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
 import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
 
 type Tx = Prisma.TransactionClient;
@@ -94,6 +95,14 @@ export class SyncService {
     await this.db.connection.updateMany({ where: { provider, externalId }, data: { status, statusReason: reason } });
   }
 
+  /** The owner took back access to one account. A later sync reopens it if the provider reports it again. */
+  async markAccountClosed(provider: ProviderName, connectionExternalId: string, accountExternalId: string) {
+    await this.db.account.updateMany({
+      where: { externalId: accountExternalId, connection: { provider, externalId: connectionExternalId } },
+      data: { isClosed: true },
+    });
+  }
+
   // ─── internals ──────────────────────────────────────────────────────────────
 
   private async syncOnce(connectionId: string): Promise<SyncOutcome> {
@@ -126,9 +135,25 @@ export class SyncService {
       });
 
       this.log.info({ connectionId, provider: conn.provider, ...stats }, 'sync ok');
+      if (conn.institutionName === UNKNOWN_INSTITUTION_NAME) await this.fillInstitution(connectionId, provider, creds);
       return { connectionId, ok: true, status: 'active', accounts: accounts.length, ...stats };
     } catch (err) {
       return this.handleFailure(conn, err);
+    }
+  }
+
+  /** Runs once the sync's data is stored, and never throws: a missing name must not turn a good sync into a failed one. */
+  private async fillInstitution(connectionId: string, provider: DataProvider, creds: ProviderCredentials): Promise<void> {
+    try {
+      const found = await provider.lookUpInstitution?.(creds);
+      if (!found?.institutionName) return;
+      // updateMany: the connection may have been removed, or named by a re-link, meanwhile.
+      await this.db.connection.updateMany({
+        where: { id: connectionId, institutionName: UNKNOWN_INSTITUTION_NAME },
+        data: { institutionId: found.institutionId ?? undefined, institutionName: found.institutionName },
+      });
+    } catch (err) {
+      this.log.warn({ connectionId, err: err instanceof Error ? err.message : String(err) }, 'could not fill in the bank name');
     }
   }
 
@@ -205,6 +230,8 @@ export class SyncService {
     for (const t of txns.upserted) {
       const accountId = accountIds.get(t.accountExternalId);
       if (!accountId) continue; // transaction for an account the user didn't share
+      if (t.pendingExternalId) await adoptPending(tx, accountId, t.pendingExternalId, t.externalId);
+      await followAmount(tx, accountId, t, now);
       const data = {
         amountCents: t.amountCents,
         currency: t.currency,
@@ -235,7 +262,7 @@ export class SyncService {
       // Only posted payments never linked or unlinked before: a pending one may come back under a new id.
       let isLinked = row.linkedDebtAccountId !== null;
       if (!isLinked && row.debtLinkSource === null && !t.pending) {
-        const payment = { id: row.id, amountCents: t.amountCents, accountId };
+        const payment = { id: row.id, amountCents: t.amountCents, accountId, date: t.date };
         const hit = autoLink({ ...payment, description: t.description, merchantName: t.merchantName });
         if (hit && (await linkPayment(tx, payment, hit.debt, 'rule', hit.ruleId, now))) {
           isLinked = true;
@@ -255,7 +282,7 @@ export class SyncService {
     }
 
     const scopeAccountIds = [...accountIds.values()];
-    // A removed payment no longer pays its debt: put back what it took off a manual balance.
+    // A removed payment no longer pays its debt: put back what it took off a manual balance (unless that was typed in since).
     for (let i = 0; i < txns.removedExternalIds.length; i += DELETE_CHUNK) {
       const gone = await tx.transaction.findMany({
         where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, linkedDebtAccountId: { not: null } },
@@ -333,6 +360,43 @@ export class SyncService {
     this.log[level]({ connectionId: conn.id, provider: conn.provider, status, err: message }, 'sync failed');
     return { connectionId: conn.id, ok: false, status, error: message };
   }
+}
+
+/**
+ * A pending payment can post under a new id. Gives the stored pending row that id, so its category,
+ * sharing, splits and debt link stay (`followAmount` then moves them to the posted amount). Does
+ * nothing on a replay: the posted row is already stored, and the pending one is removed by itself.
+ */
+async function adoptPending(
+  tx: Tx,
+  accountId: string,
+  pendingExternalId: string,
+  postedExternalId: string,
+): Promise<void> {
+  const pending = await tx.transaction.findUnique({
+    where: { accountId_externalId: { accountId, externalId: pendingExternalId } },
+    select: { id: true },
+  });
+  if (!pending) return;
+  const alreadyPosted = await tx.transaction.count({ where: { accountId, externalId: postedExternalId } });
+  if (alreadyPosted > 0) return;
+  await tx.transaction.update({ where: { id: pending.id }, data: { externalId: postedExternalId } });
+}
+
+/**
+ * When the bank sends a new amount for a stored transaction, moves what depends on it: a linked
+ * debt's balance and the split lines. Call before the new amount is written.
+ */
+async function followAmount(tx: Tx, accountId: string, t: { externalId: string; amountCents: number; date: string; pending: boolean }, now: Date): Promise<void> {
+  const stored = await tx.transaction.findUnique({
+    where: { accountId_externalId: { accountId, externalId: t.externalId } },
+    select: { id: true, amountCents: true },
+  });
+  if (!stored || stored.amountCents === t.amountCents) return;
+  // Whether a balance typed in reflects the payment depends on the date it posted with, not the hold's.
+  await tx.transaction.update({ where: { id: stored.id }, data: { date: t.date, pending: t.pending } });
+  await changeLinkedAmount(tx, stored.id, t.amountCents, now);
+  await changeSplitAmount(tx, stored.id, t.amountCents);
 }
 
 async function deleteInChunks(

@@ -141,7 +141,9 @@ export const ENGINE_NOTES = [
   'Employer match vests by years of service at the job (cliff or graded), counted from the month it started; leaving the job forfeits what isn’t vested, unless retiring at 65 or later, and the next job starts over. The Traditional balance entered counts as vested: only match paid in during the simulation is tracked. There is no year-end true-up.',
   'Retirement readiness assumes savings pay out 4% of themselves a year, plus Social Security as entered, against today’s essential and discretionary spending.',
   'Sensitivity runs repeat at most 200 of the runs, with the same seed, for each input changed.',
-  'All spending is paid from cash in the month it happens; card balances only grow from interest and shortfall cash advances.',
+  'All spending is paid from cash in the month it happens; card balances only grow from interest, late fees and shortfall cash advances.',
+  'A card paid in full every month is charged no interest on the balance it starts with, which is paid off in the first month from take-home pay, then cash and taxable investments, under every strategy. Any part they can’t cover is carried at the card’s APR until they can. It isn’t counted among the debts paid off.',
+  'Collected but not modelled yet: disability benefit and waiting period, health out-of-pocket maximum, dependents, prepayment penalty, oldest account age and number of accounts. Changing them doesn’t change these results.',
 ];
 
 // ─── One path ────────────────────────────────────────────────────────────────

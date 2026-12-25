@@ -201,13 +201,21 @@ describe('the seeded household, as the simulation sees it', () => {
     const irs = await db.transaction.findMany({ where: { description: { startsWith: 'IRS USATAXPYMT' } } });
     expect(irs.length).toBeGreaterThanOrEqual(12);
     expect(irs.every((t) => t.categoryDetailed === 'GOVERNMENT_AND_NON_PROFIT_TAX_PAYMENT' && t.amountCents === dollars(400))).toBe(true);
-    const withMatch = (await getSimulation()).derived.spending.essentialMonthlyCents;
+    const essential = async () => (await getSimulation()).derived.spending.essentialMonthlyCents;
+    const seeded = await essential();
 
-    // Without the debt's payment text, the same payments would also count as essential spending.
+    // The link to the debt and the debt's payment text each keep them out on their own.
     const irsPlan = await db.account.findFirstOrThrow({ where: { name: 'IRS installment agreement' } });
-    await db.manualDebtTerms.update({ where: { accountId: irsPlan.id }, data: { paymentMatch: null } });
-    const without = (await getSimulation()).derived.spending.essentialMonthlyCents;
-    expect(without - withMatch).toBeGreaterThan(dollars(350));
+    const setMatch = (paymentMatch: string | null) => db.manualDebtTerms.update({ where: { accountId: irsPlan.id }, data: { paymentMatch } });
+    await setMatch(null);
+    expect(await essential()).toBe(seeded);
+    await db.transaction.updateMany({ where: { linkedDebtAccountId: irsPlan.id }, data: { linkedDebtAccountId: null } });
+    await setMatch('IRS USATAXPYMT');
+    expect(await essential()).toBe(seeded);
+
+    // With neither, the same payments would also count as essential spending.
+    await setMatch(null);
+    expect((await essential()) - seeded).toBeGreaterThan(dollars(350));
   });
 
   it('finds the cash and retirement balances', async () => {

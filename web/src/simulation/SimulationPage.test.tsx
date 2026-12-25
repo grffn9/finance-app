@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import baseUserEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { CREDIT_RULES } from '../../../src/simulation/credit';
@@ -115,6 +115,57 @@ describe('Simulation tab', () => {
     expect(within(missing).queryByText('Alex: gross salary')).not.toBeInTheDocument();
   });
 
+  it('lists on the Review step what a refused run says is missing, in place of "Simulation Ready"', async () => {
+    await openSimulation(
+      {
+        'GET /api/simulation': simulationView({ missing: [] }),
+        'POST /api/simulation/runs': reply(422, { error: 'Some required answers are missing.', missing: [{ path: 'taxes.state', label: 'State' }] }),
+      },
+      { openEditMenu: false },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Review & Simulate' }));
+    const review = within(screen.getByRole('region', { name: 'Review & Simulate' }));
+    expect(review.getByRole('heading', { name: 'Simulation Ready' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(await review.findByText('State')).toBeInTheDocument();
+    expect(review.queryByText('Simulation Ready')).not.toBeInTheDocument();
+  });
+
+  it('says "Simulation Ready" on the Review step once a saved draft has nothing missing', async () => {
+    let missing = [{ path: 'taxes.state', label: 'State' }];
+    await openSimulation(
+      {
+        'GET /api/simulation': () => simulationView({ missing }),
+        'PUT /api/simulation/form': (req: { body: unknown }) => ({ form: req.body }),
+      },
+      { openEditMenu: false },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Review & Simulate' }));
+    const review = within(screen.getByRole('region', { name: 'Review & Simulate' }));
+    expect(review.getByText('State')).toBeInTheDocument();
+    expect(review.queryByText('Simulation Ready')).not.toBeInTheDocument();
+
+    missing = [];
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await review.findByRole('heading', { name: 'Simulation Ready' })).toBeInTheDocument();
+    expect(review.queryByText('State')).not.toBeInTheDocument();
+  });
+
+  it('lists the missing answers once on every step, inside the card on the Review step', async () => {
+    await openSimulation({}, { openEditMenu: false });
+    const steps = within(screen.getByRole('navigation', { name: 'Question steps' })).getAllByRole('button');
+    for (const step of steps) {
+      await userEvent.click(step);
+      expect(step).toHaveAttribute('aria-current', 'step');
+      // getByRole fails when there are two.
+      const missing = screen.getByRole('region', { name: 'Still needed' });
+      expect(within(missing).getByText('Alex: gross salary')).toBeInTheDocument();
+    }
+    const review = screen.getByRole('region', { name: 'Review & Simulate' });
+    expect(within(review).getByRole('region', { name: 'Still needed' })).toBeInTheDocument();
+  });
+
   it('does not send anything while a field is invalid', async () => {
     const server = await openSimulation();
     await userEvent.type(group('Alex').getByLabelText(/^age$/i), 'fifty');
@@ -122,6 +173,63 @@ describe('Simulation tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     expect(screen.getByRole('alert')).toHaveTextContent(/fix the highlighted fields/i);
     expect(server.mutations()).toEqual([]);
+  });
+
+  it.each(['Next', 'Back', 'Go to Review & Simulate', 'Edit all inputs'])('stays on a step with an invalid answer when "%s" is clicked', async (button) => {
+    const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) }, { openEditMenu: false });
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Taxes' }));
+    const field = screen.getByLabelText(/state income tax/i);
+    await userEvent.type(field, '250');
+    await userEvent.click(screen.getByRole('button', { name: button }));
+
+    // The same field, so what was typed is still there to correct.
+    expect(screen.getByLabelText(/state income tax/i)).toBe(field);
+    expect(field).toHaveValue('250');
+    expect(field).toHaveFocus();
+    expect(screen.getByText('Must be between 0% and 100%.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/fix the highlighted fields/i);
+
+    await userEvent.clear(field);
+    await userEvent.type(field, '7.15');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: button }));
+    expect(field).not.toBeInTheDocument();
+    if (button !== 'Go to Review & Simulate') return;
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
+    await screen.findByText(/simulation started/i);
+    expect(sentForm(server, '/api/simulation/runs')!.taxes.stateTaxBps).toBe(715);
+  });
+
+  it('stays on a step with a blank required list cell, and points at it', async () => {
+    await openSimulation({}, { openEditMenu: false });
+    await userEvent.click(screen.getByRole('button', { name: 'Go to Spending' }));
+    const list = group(/large expenses/i);
+    await userEvent.click(list.getByRole('button', { name: 'Add' }));
+    expect(list.queryByText('Required.')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(list.getAllByText('Required.').length).toBeGreaterThan(0);
+    expect(document.activeElement).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it.each([
+    ['Close edit menu', () => userEvent.click(screen.getByRole('button', { name: 'Close edit menu' }))],
+    ['Close', () => userEvent.click(screen.getByRole('button', { name: 'Close' }))],
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+  ])('keeps the edit menu open on an invalid answer (%s)', async (_way, close) => {
+    await openSimulation();
+    const age = group('Alex').getByLabelText(/^age$/i);
+    await userEvent.type(age, '520');
+    await close();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(age).toHaveValue('520');
+    expect(age).toHaveFocus();
+    expect(screen.getByRole('alert')).toHaveTextContent(/fix the highlighted fields/i);
+
+    await userEvent.clear(age);
+    await userEvent.type(age, '52');
+    await close();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(group('Alex').getByLabelText(/^age$/i)).toHaveValue('52');
   });
 
   it('prefills saved answers and saves a draft', async () => {
@@ -138,6 +246,54 @@ describe('Simulation tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
     expect(await screen.findByRole('status')).toHaveTextContent(/draft saved/i);
     expect(sentForm(server, '/api/simulation/form')!.earners[0]!.age).toBe(52);
+  });
+
+  it('shows saved answers after leaving the page and coming back', async () => {
+    let form = blankForm();
+    await openSimulation({
+      'GET /api/simulation': () => simulationView({ form }),
+      'PUT /api/simulation/form': (req: { body: unknown }) => ({ form: (form = req.body as SimulationForm) }),
+    }, { openEditMenu: false });
+    await userEvent.type(group('Alex').getByLabelText(/gross salary/i), '90000');
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Simulation' }));
+    await waitFor(() => expect(group('Alex').getByLabelText(/gross salary/i)).toHaveValue('90000'));
+  });
+
+  it('keeps answers saved elsewhere when someone types before the refresh answers', async () => {
+    let form = blankForm();
+    let gate = Promise.resolve();
+    const server = await renderApp({
+      'GET /api/simulation': async () => {
+        await gate;
+        return simulationView({ form });
+      },
+      'PUT /api/simulation/form': (req: { body: unknown }) => ({ form: req.body }),
+    });
+    await waitFor(() => expect(server.requests.some((r) => r.path === '/api/simulation')).toBe(true));
+    await act(async () => {}); // the dashboard has the blank form ready for the page
+
+    // Saved from another device after the dashboard loaded; the page's own refresh is slow.
+    form = blankForm();
+    form.earners[0]!.grossSalaryCents = 9_000_000;
+    let release = () => {};
+    gate = new Promise((resolve) => (release = resolve));
+    await userEvent.click(screen.getByRole('tab', { name: 'Simulation' }));
+    const age = () => group('Alex').getByLabelText(/^age$/i);
+    await userEvent.type(age(), '52');
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(server.mutations()).toEqual([]);
+
+    release();
+    await waitFor(() => expect(group('Alex').getByLabelText(/gross salary/i)).toHaveValue('90000'));
+    await userEvent.clear(age());
+    await userEvent.type(age(), '52');
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(sentForm(server, '/api/simulation/form')!.earners[0]).toMatchObject({ grossSalaryCents: 9_000_000, age: 52 });
   });
 
   it('adds rows to lists such as planned large expenses', async () => {
@@ -368,7 +524,8 @@ describe('tab memory', () => {
     localStorage.setItem('financeApp.tab', 'simulation');
     fakeServer({ 'GET /api/simulation': simulationView() });
     render(<App />);
-    expect(await screen.findByRole('heading', { name: 'Income' })).toBeInTheDocument();
+    // Looked up again on each try: the fields are replaced once the page's own load answers.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Income' })).toBeInTheDocument());
   });
 });
 
@@ -385,7 +542,7 @@ describe('Simulation results', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     expect(await screen.findByText(/running the simulation/i)).toBeInTheDocument();
 
-    const scorecard = await screen.findByRole('table', { name: /scorecard/i }, { timeout: 3000 });
+    const scorecard = await screen.findByRole('table', { name: /scorecard/i });
     expect(polls).toBeGreaterThan(1);
     expect(within(scorecard).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['', 'Minimums only', 'Avalanche']);
     const row = (name: RegExp) => within(within(scorecard).getByRole('rowheader', { name }).closest('tr')!).getAllByRole('cell');
@@ -462,7 +619,7 @@ describe('Simulation results', () => {
     await fillRequired();
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     expect(await results().findByRole('alert')).toHaveTextContent(/trying again/i);
-    expect(await screen.findByRole('table', { name: /scorecard/i }, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByRole('table', { name: /scorecard/i })).toBeInTheDocument();
     expect(polls).toBe(2);
     expect(results().queryByRole('alert')).not.toBeInTheDocument();
   });
@@ -488,10 +645,60 @@ describe('Simulation results', () => {
     const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
     await fillRequired();
     const field = screen.getByLabelText(/state income tax/i);
-    expect(field).toHaveAttribute('placeholder', 'Default: 5%');
     await userEvent.type(field, '7.15');
     await userEvent.click(screen.getByRole('button', { name: 'Simulate' }));
     await screen.findByRole('status');
     expect(sentForm(server, '/api/simulation/runs')!.taxes.stateTaxBps).toBe(715);
+  });
+
+  it('shows the rate a blank state income tax field will use for the chosen state', async () => {
+    await openSimulation();
+    const state = screen.getByLabelText(/^state$/i);
+    const rate = screen.getByLabelText(/state income tax/i);
+    expect(rate).toHaveAttribute('placeholder', 'Default: 5%');
+    await userEvent.type(state, 'oh');
+    expect(rate).toHaveAttribute('placeholder', 'Default: 3.5%');
+    await userEvent.clear(state);
+    await userEvent.type(state, 'tx');
+    expect(rate).toHaveAttribute('placeholder', 'Default: 0%');
+  });
+
+  describe('with a state and tax rate pre-filled from the profile', () => {
+    const openPrefilled = () => {
+      const form = blankForm();
+      Object.assign(form.taxes, { state: 'OR', stateTaxBps: 810 });
+      const profile = {
+        userId: 'u_alex', incomeCents: null, payFrequency: null, bonusCents: null, bonusMonths: [], taxState: 'OR', effectiveStateTaxBps: 810,
+        manualAssets: { cashCents: 0, taxableCents: 0, traditionalCents: 0, rothCents: 0, hsaCents: 0 },
+      };
+      return openSimulation({ 'GET /api/simulation': simulationView({ form, profile }), 'PUT /api/simulation/form': reply(200, form) });
+    };
+    const chooseState = async (code: string) => {
+      const state = screen.getByLabelText(/^state$/i);
+      await userEvent.clear(state);
+      await userEvent.type(state, code);
+    };
+    const rate = () => screen.getByLabelText(/state income tax/i);
+
+    it('drops the rate when another state is chosen, and brings it back with the state', async () => {
+      const server = await openPrefilled();
+      expect(rate()).toHaveValue('8.1');
+      await chooseState('tx');
+      expect(rate()).toHaveValue('');
+      expect(rate()).toHaveAttribute('placeholder', 'Default: 0%');
+      await userEvent.click(screen.getByRole('button', { name: /save draft/i }));
+      await waitFor(() => expect(sentForm(server, '/api/simulation/form')?.taxes).toMatchObject({ state: 'TX', stateTaxBps: null }));
+
+      await chooseState('or');
+      expect(rate()).toHaveValue('8.1');
+    });
+
+    it('keeps a rate typed over it when another state is chosen', async () => {
+      await openPrefilled();
+      await userEvent.clear(rate());
+      await userEvent.type(rate(), '3');
+      await chooseState('tx');
+      expect(rate()).toHaveValue('3');
+    });
   });
 });
