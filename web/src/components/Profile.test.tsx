@@ -352,6 +352,28 @@ describe('Financial profile setup and Profile page', () => {
     await waitFor(() => expect(screen.queryByText('Family loan')).not.toBeInTheDocument());
   });
 
+  it('sends a debt’s balance only when it was changed', async () => {
+    const debt = account({ id: 'd1', name: 'Family loan', mask: null, type: 'loan', subtype: 'personal', currentBalanceCents: 200_000 });
+    const server = fakeServer({
+      'GET /api/users/u_alex/connections': [connection({ id: 'man', provider: 'manual', institutionName: 'Added by hand', accounts: [debt] })],
+      'PATCH /api/accounts/d1/manual-debt': {},
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+    const edit = async (label: RegExp, value: string) => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit Family loan' }));
+      const dialog = within(screen.getByRole('dialog', { name: 'Edit Family loan' }));
+      await userEvent.clear(dialog.getByLabelText(label));
+      await userEvent.type(dialog.getByLabelText(label), value);
+      await userEvent.click(dialog.getByRole('button', { name: 'Save account' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    };
+    await edit(/account name/i, 'Loan from Sam');
+    await edit(/balance owed/i, '1500');
+    const bodies = server.mutations().filter((r) => r.path === '/api/accounts/d1/manual-debt').map((r) => r.body);
+    expect(bodies).toEqual([{ userId: 'u_alex', name: 'Loan from Sam' }, { userId: 'u_alex', name: 'Family loan', balanceCents: 150_000 }]);
+  });
+
   it('counts accounts added by hand in the Summary and lists them on Accounts', async () => {
     const server = fakeServer({
       'GET /api/users/u_alex/connections': [

@@ -134,6 +134,9 @@ model Account {
   /// Deposit accounts: APY in basis points, when the institution reports it.
   apyBps                Int?
   balanceAsOf           DateTime?
+  /// Debts added by hand: when a new balance was last typed in; null = not since it was added. Payment
+  /// rules take nothing off for payments dated before that day. Linked payments don't move it.
+  balanceTypedAt        DateTime?
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
   balances              BalanceSnapshot[]
@@ -217,7 +220,7 @@ model Transaction {
   debtLinkRule         DebtLinkRule?       @relation(fields: [debtLinkRuleId], references: [id], onDelete: SetNull)
   /// Cents this link took off a manual debt's balance (never more than it owed); 0 for a bank's debt.
   /// Null on a linked payment: it doesn't count toward the balance, whatever its amount becomes (a rule
-  /// linked it, and it is dated before the debt was added).
+  /// linked it, and it is dated before the day the balance was last typed in).
   debtLinkAppliedCents Int?
   debtLinkedAt         DateTime?
   /// The bill or subscription this payment is an occurrence of (one of the owner's active RecurringSeries),

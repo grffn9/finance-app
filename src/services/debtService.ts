@@ -236,7 +236,7 @@ export class DebtService {
           currentBalanceCents: balanceCents,
           creditLimitCents: creditLimitCents ?? null,
           balanceAsOf: now,
-          createdAt: now, // payment rules compare payments to this day
+          createdAt: now, // payment rules compare payments to this day, until a new balance is typed in
           balances: { create: { currentCents: balanceCents, limitCents: creditLimitCents ?? null, capturedAt: now } },
           ...(hasTerms ? { manualDebtTerms: { create: terms } } : {}),
         },
@@ -260,6 +260,7 @@ export class DebtService {
           currentBalanceCents: changes.balanceCents,
           creditLimitCents: changes.creditLimitCents,
           ...(amountsChanged ? { balanceAsOf: now } : {}),
+          ...(changes.balanceCents !== undefined ? { balanceTypedAt: now } : {}), // even the same balance: it was confirmed today
         },
       });
       if (count === 0) return false;

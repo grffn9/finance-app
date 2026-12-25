@@ -373,7 +373,9 @@ function ManualAccountForm({
       onSavingChange(true);
       if (editing.what === 'debt') {
         const limit = isCard ? { creditLimitCents: debt.creditLimitCents ?? null } : {};
-        await api.updateManualDebt(editing.debt.id, user.id, { name: debt.name, balanceCents: debt.balanceCents, ...limit });
+        // Sending a balance says it is right as of today, so a rename leaves it out.
+        const balance = debt.balanceCents === editing.debt.currentBalanceCents ? {} : { balanceCents: debt.balanceCents };
+        await api.updateManualDebt(editing.debt.id, user.id, { name: debt.name, ...balance, ...limit });
       } else {
         await api.addManualDebt(user.id, debt);
       }
