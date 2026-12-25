@@ -21,6 +21,7 @@ const tx = (over: Partial<DeriveTxn>): DeriveTxn => ({
   category: null,
   categoryDetailed: null,
   pending: false,
+  linkedDebtAccountId: null,
   ...over,
 });
 
@@ -160,6 +161,16 @@ describe('summarizeSpending', () => {
 
     expect(summarizeSpending(txns, today)!.months.at(-1)!.essentialCents).toBe(50_000 + 110_000 + 5_000 + 38_000);
     expect(summarizeSpending(txns, today, ['irs usataxpymt'])!.months.at(-1)!.essentialCents).toBe(50_000 + 38_000);
+  });
+
+  it('leaves out a payment linked to a debt, whatever category the bank gave it', () => {
+    const txns = [
+      spend('2026-10-03', 50_000, 'RENT_AND_UTILITIES'),
+      spend('2026-10-10', 7_000, 'GENERAL_SERVICES'),
+      { ...spend('2026-10-15', 40_000, 'GENERAL_SERVICES'), linkedDebtAccountId: 'loan' },
+      { ...spend('2026-10-16', 30_000, null), linkedDebtAccountId: 'loan' },
+    ];
+    expect(summarizeSpending(txns, today)!.months.at(-1)).toEqual({ month: '2026-10', essentialCents: 57_000, discretionaryCents: 0 });
   });
 
   it('ignores blank payment-match text rather than matching everything', () => {

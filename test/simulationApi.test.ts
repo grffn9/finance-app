@@ -151,6 +151,19 @@ describe('GET /api/simulation', () => {
     expect(defaults.simulation.runs).toBe(1000);
     expect(body.missing.map((m: any) => m.path)).toContain('taxes.state');
   });
+
+  it('does not count a payment linked to a debt as spending on top of the debt itself', async () => {
+    const before = (await get()).derived;
+    await db.transaction.create({
+      data: {
+        accountId: ids.checking, externalId: 'loanpay', amountCents: 40_000, date: '2026-10-28', description: 'ACH DEBIT 0042',
+        category: 'GENERAL_SERVICES', linkedDebtAccountId: ids.loan, debtLinkSource: 'user',
+      },
+    });
+    const { derived } = await get();
+    expect(derived.spending).toEqual(before.spending);
+    expect(derived.debts.find((d: any) => d.accountId === ids.loan)).toMatchObject({ minimumPaymentCents: 21_000 });
+  });
 });
 
 describe('PUT /api/simulation/form', () => {

@@ -62,7 +62,7 @@ The IRS plan, roof loan and SBA loan are **added by hand**, the way you would ad
 - **A typical month's spending:** about $4.2k essential and $4.8k discretionary.
 - **Seasonal spikes:** March (the annual car-insurance bill plus heating) and December (holidays plus heating). Smaller bumps: the July vacation and the June excise tax.
 - **Debt payments and transfers** are filed as loan payments and transfers, so the spending summary leaves them out, the same way it would with real Plaid data.
-- **IRS payments** are filed as tax payments, as real Plaid data does. The spending summary still leaves them out, because they match the IRS plan's payment text. Without that text they'd count as essential spending *and* as the plan's minimum payment.
+- **IRS payments** are filed as tax payments, as real Plaid data does. The spending summary still leaves them out, because they are linked to the IRS plan and match its payment text. With neither, they'd count as essential spending *and* as the plan's minimum payment.
 - **Monthly balance snapshots** for every account cover the past year. Card debt crept up over the year while the loans amortized down.
 
 Take-home pay averages about $16.7k a month before the bonus, against about $4.6k of minimum payments and $9k of typical spending. 2028 stacks up two things a few months apart: the graduate loan's payments start in February and Sam's contract ends in May, with college tuition already running. That is meant to exercise the shortfall, missed-payment and bonus-dependency outputs.

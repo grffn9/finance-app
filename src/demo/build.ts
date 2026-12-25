@@ -33,6 +33,7 @@ export function buildDemoForm(rows: DemoRows, today: Date): SimulationForm {
     rows.transactions.map((t) => ({
       id: t.id!, accountId: t.accountId!, amountCents: t.amountCents, date: t.date, description: t.description,
       merchantName: t.merchantName ?? null, category: t.category ?? null, categoryDetailed: t.categoryDetailed ?? null, pending: t.pending ?? false,
+      linkedDebtAccountId: t.linkedDebtAccountId ?? null,
     })),
     today,
     rows.manualTerms.flatMap((m) => (m.paymentMatch ? [m.paymentMatch] : [])),
