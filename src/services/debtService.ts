@@ -86,13 +86,14 @@ export interface ManualDebtChanges {
 
 /**
  * Next occurrence of a "due on the Nth" rule, clamped to short months (31st → Feb 28/29).
+ * Counted from the local day, as payment cycles are. UTC below is only for calendar arithmetic.
  */
 export function nextDueDateFromDay(day: number, today: Date = new Date()): string {
-  const y = today.getUTCFullYear();
-  const m = today.getUTCMonth();
+  const y = today.getFullYear();
+  const m = today.getMonth();
   // Date.UTC normalizes month overflow (month 12 → next January), so year rollover is free.
   const clamp = (year: number, month: number) => Math.min(day, new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
-  const todayUtc = Date.UTC(y, m, today.getUTCDate());
+  const todayUtc = Date.UTC(y, m, today.getDate());
   let candidate = Date.UTC(y, m, clamp(y, m));
   if (candidate < todayUtc) candidate = Date.UTC(y, m + 1, clamp(y, m + 1));
   return new Date(candidate).toISOString().slice(0, 10);

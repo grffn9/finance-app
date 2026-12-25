@@ -9,6 +9,8 @@ services:
       NODE_ENV: ${NODE_ENV:-production}
       HOST: 0.0.0.0
       PORT: ${PORT:-3000}
+      # Decides which day is "today", for example for due dates. Node has its own time zone data.
+      TZ: ${TZ:-UTC}
       DATABASE_URL: file:/data/finance.db
       APP_API_KEY: "${APP_API_KEY:?Set APP_API_KEY (run npm run keys:generate)}"
       TOKEN_ENCRYPTION_KEY: "${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY (run npm run keys:generate)}"

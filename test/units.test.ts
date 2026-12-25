@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { tmpdir } from 'node:os';
 import { assertDisposableTestDb } from './globalSetup.js';
+import { loadEnv } from '../src/config/env.js';
 import { TokenCipher } from '../src/lib/crypto.js';
 import { KeyedSerializer } from '../src/lib/keyedSerializer.js';
 import { percentToBps, toCents } from '../src/lib/money.js';
@@ -251,6 +253,21 @@ describe('Plaid mappers', () => {
   });
 });
 
+describe('TZ', () => {
+  const load = (TZ?: string) =>
+    loadEnv({ DATABASE_URL: 'file:./x.db', APP_API_KEY: 'k'.repeat(32), TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), TZ });
+
+  it('accepts a time zone name, or none', () => {
+    expect(load('America/New_York').TZ).toBe('America/New_York');
+    expect(load('UTC').TZ).toBe('UTC');
+    expect(load('').TZ).toBeUndefined();
+    expect(load().TZ).toBeUndefined();
+  });
+
+  // Node would quietly run in UTC.
+  it('refuses a name Node does not know', () => expect(() => load('America/New_Yrok')).toThrow(/TZ: must be a time zone name/));
+});
+
 describe('nextDueDateFromDay', () => {
   const d = (s: string) => new Date(`${s}T12:00:00Z`);
   it('this month if not passed', () => expect(nextDueDateFromDay(25, d('2026-11-05'))).toBe('2026-11-25'));
@@ -258,6 +275,29 @@ describe('nextDueDateFromDay', () => {
   it('next month if passed', () => expect(nextDueDateFromDay(1, d('2026-11-05'))).toBe('2026-12-01'));
   it('clamps short months', () => expect(nextDueDateFromDay(31, d('2027-02-10'))).toBe('2027-02-28'));
   it('rolls the year', () => expect(nextDueDateFromDay(3, d('2026-12-20'))).toBe('2027-01-03'));
+
+  // Tests run in worker threads, where setting process.env.TZ does nothing, so this needs its own process.
+  it('uses the local day, like the payment cycle, when UTC is a day ahead or behind', () => {
+    const script = `
+      const { nextDueDateFromDay } = await import(${JSON.stringify(new URL('../src/services/debtService.ts', import.meta.url).href)});
+      const { paymentCycle } = await import(${JSON.stringify(new URL('../src/domain/debtPayments.ts', import.meta.url).href)});
+      const { localIsoDay } = await import(${JSON.stringify(new URL('../src/domain/spending.ts', import.meta.url).href)});
+      const now = new Date(process.env.TEST_NOW);
+      const due = nextDueDateFromDay(23, now);
+      console.log(JSON.stringify({ today: localIsoDay(now), due, cycleEnd: paymentCycle(due, localIsoDay(now)).end }));
+    `;
+    const at = (TZ: string, now: string) =>
+      JSON.parse(
+        execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+          env: { ...process.env, TZ, TEST_NOW: now },
+          encoding: 'utf8',
+        }),
+      );
+    // 8 pm on the 23rd in New York, already the 24th in UTC: still due today.
+    expect(at('America/New_York', '2026-12-24T01:00:00Z')).toEqual({ today: '2026-12-23', due: '2026-12-23', cycleEnd: '2026-12-23' });
+    // 5 am on the 24th in Tokyo, still the 23rd in UTC: due next month.
+    expect(at('Asia/Tokyo', '2026-12-23T20:00:00Z')).toEqual({ today: '2026-12-24', due: '2027-01-23', cycleEnd: '2027-01-23' });
+  });
 });
 
 describe('KeyedSerializer', () => {
