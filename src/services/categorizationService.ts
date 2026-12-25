@@ -102,6 +102,14 @@ export async function debtPaymentMatches(db: DbLike, ownerIds: readonly string[]
   return byOwner;
 }
 
+/** One of `userId`'s active targets, or a 404 (not theirs / doesn't exist) or 400 (archived). */
+export async function ownActiveTarget(db: DbLike, userId: string, targetId: string): Promise<{ id: string; name: string }> {
+  const target = await db.categoryTarget.findUnique({ where: { id: targetId }, select: { id: true, userId: true, name: true, isArchived: true } });
+  if (!target || target.userId !== userId) throw new HttpError(404, 'Category target not found');
+  if (target.isArchived) throw new HttpError(400, 'That category target is archived; restore it first');
+  return { id: target.id, name: target.name };
+}
+
 export interface AutoCategory {
   ruleId: string;
   categoryTargetId: string;
@@ -163,14 +171,6 @@ export class CategorizationService {
     private readonly records: RecordsService,
   ) {}
 
-  /** One of `userId`'s active targets, or a 404 (not theirs / doesn't exist) or 400 (archived). */
-  private async ownActiveTarget(userId: string, targetId: string) {
-    const target = await this.db.categoryTarget.findUnique({ where: { id: targetId }, select: { id: true, userId: true, isArchived: true } });
-    if (!target || target.userId !== userId) throw new HttpError(404, 'Category target not found');
-    if (target.isArchived) throw new HttpError(400, 'That category target is archived; restore it first');
-    return target;
-  }
-
   /** The owner of a rule `viewer` may change, or a 404: rules are never visible to anyone else. */
   private async authorizeRule(viewer: Viewer, ruleId: string, claimedUserId?: string): Promise<string> {
     const rule = await this.db.categorizationRule.findUnique({ where: { id: ruleId }, select: { userId: true } });
@@ -201,7 +201,7 @@ export class CategorizationService {
   async createRule(userId: string, input: RuleCreateInput): Promise<CategorizationRuleView> {
     const parsed = ruleCreateSchema.parse(input);
     if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
-    await this.ownActiveTarget(userId, parsed.categoryTargetId);
+    await ownActiveTarget(this.db, userId, parsed.categoryTargetId);
     try {
       const row = await this.db.categorizationRule.create({
         data: { userId, field: parsed.field, pattern: parsed.pattern, patternKey: matchKey(parsed.pattern), categoryTargetId: parsed.categoryTargetId },
@@ -216,7 +216,7 @@ export class CategorizationService {
 
   async updateRule(viewer: Viewer, ruleId: string, changes: RuleUpdateInput, claimedUserId?: string): Promise<CategorizationRuleView> {
     const ownerId = await this.authorizeRule(viewer, ruleId, claimedUserId);
-    if (changes.categoryTargetId !== undefined) await this.ownActiveTarget(ownerId, changes.categoryTargetId);
+    if (changes.categoryTargetId !== undefined) await ownActiveTarget(this.db, ownerId, changes.categoryTargetId);
     const { pattern, ...rest } = changes;
     try {
       const row = await this.db.categorizationRule.update({
@@ -258,9 +258,9 @@ export class CategorizationService {
       const error = splitError(tx.amountCents, splits);
       if (error) throw new HttpError(400, error);
       if (new Set(splits.map((s) => s.categoryTargetId)).size !== splits.length) throw new HttpError(400, 'Use each category only once in a split');
-      for (const s of splits) await this.ownActiveTarget(ownerId, s.categoryTargetId);
+      for (const s of splits) await ownActiveTarget(this.db, ownerId, s.categoryTargetId);
     } else if (input.categoryTargetId) {
-      await this.ownActiveTarget(ownerId, input.categoryTargetId);
+      await ownActiveTarget(this.db, ownerId, input.categoryTargetId);
     }
 
     await this.db.$transaction([

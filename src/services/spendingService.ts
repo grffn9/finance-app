@@ -24,7 +24,7 @@ import {
 } from '../domain/spending.js';
 import { estimateMonthlyAfterTaxCents } from '../simulation/tax.js';
 import { effectiveStateTaxBps } from '../simulation/taxTables.js';
-import { debtPaymentMatches } from './categorizationService.js';
+import { debtPaymentMatches, ownActiveTarget } from './categorizationService.js';
 import { unlinkPayment } from './debtPaymentService.js';
 import { refreshSeries } from './recurringService.js';
 import { HttpError } from './connectionService.js';
@@ -265,10 +265,8 @@ export class SpendingService {
   async createManualTransaction(userId: string, input: ManualTransactionCreateInput, today: Date = new Date()): Promise<TransactionView> {
     if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
     // RecordsService resolves the linked name only for viewers who may read the target.
-    const target = input.categoryTargetId
-      ? await this.db.categoryTarget.findUnique({ where: { id: input.categoryTargetId }, select: { id: true, userId: true, name: true } })
-      : null;
-    if (input.categoryTargetId && target?.userId !== userId) throw new HttpError(404, 'Category target not found');
+    const target = input.categoryTargetId ? await ownActiveTarget(this.db, userId, input.categoryTargetId) : null;
+    const matches = (await debtPaymentMatches(this.db, [userId])).get(userId);
 
     const row = await this.db.transaction.create({
       data: {
@@ -288,7 +286,7 @@ export class SpendingService {
     return {
       id, userId, accountId: null, accountName: null, amountCents, currency, date, description, merchantName, category,
       categoryTargetId: target?.id ?? null, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null,
-      spendingExclusion: null, linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null,
+      spendingExclusion: spendingExclusion(row, matches), linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null,
       pending, isShared, accountShared: false, isManual: true,
     };
   }

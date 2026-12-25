@@ -262,6 +262,45 @@ describe('Assigning and splitting categories', () => {
   });
 });
 
+describe('Logging a purchase by hand', () => {
+  it('refuses an archived category like categorizing does, and saves nothing', async () => {
+    const old = await newTarget(alex, 'Old');
+    const purchase = { description: 'Market', amountCents: 1_500, categoryTargetId: old.id };
+    expect(await status(alex, 'POST', `/api/category-targets/${old.id}/archive`, {})).toBe(200);
+
+    const res = await call(alex, 'POST', '/api/transactions', purchase);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/archived/i);
+    // Someone else's archived target is still a 404, so its state doesn't leak.
+    expect(await status(blair, 'POST', '/api/transactions', purchase)).toBe(404);
+    expect(await db.transaction.count()).toBe(0);
+  });
+
+  it('answers with the same spendingExclusion as the list', async () => {
+    expect(
+      await status(alex, 'POST', `/api/users/${alex.id}/manual-debts`, {
+        name: 'IRS plan', type: 'loan', balanceCents: 300_000, minimumPaymentCents: 6_000, paymentMatch: 'IRS USATAXPYMT',
+      }),
+    ).toBe(201);
+    const log = async (description: string, category?: string) => {
+      const res = await call(alex, 'POST', '/api/transactions', { description, amountCents: 1_000, category });
+      expect(res.statusCode).toBe(201);
+      return res.json() as { id: string; spendingExclusion: string | null };
+    };
+    const logged = [
+      await log('To savings', 'TRANSFER_OUT'),
+      await log('Card payment', 'LOAN_PAYMENTS'),
+      await log('irs usataxpymt 1234'),
+      await log('Market', 'Groceries'),
+    ];
+    expect(logged.map((t) => t.spendingExclusion)).toEqual(['transfer', 'debtPayment', 'debtPayment', null]);
+
+    const list = (await call(alex, 'GET', '/api/transactions?scope=personal')).json() as typeof logged;
+    const verdicts = (rows: typeof logged) => Object.fromEntries(rows.map((t) => [t.id, t.spendingExclusion]));
+    expect(verdicts(logged)).toEqual(verdicts(list));
+  });
+});
+
 describe('Ownership of categories and rules', () => {
   it('lets only the owner categorize, and hides private split categories from the household', async () => {
     const groceries = await newTarget(alex, 'Alex Groceries');

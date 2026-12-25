@@ -343,6 +343,7 @@ function spendingRoutes(
       const targetId = typeof b.categoryTargetId === 'string' ? b.categoryTargetId : null;
       const target = targets.find((t) => t.id === targetId && t.userId === me().id);
       if (targetId && !target) return reply(404, { error: 'Category target not found' });
+      if (target?.isArchived) return reply(400, { error: 'That category target is archived; restore it first' });
       if (b.date !== undefined && !(typeof b.date === 'string' && isIsoCalendarDay(b.date))) return reply(400, { error: 'Use a real date written YYYY-MM-DD' });
       const created: Transaction = {
         id: `tx_${seq++}`, userId: me().id, accountId: null, accountName: null, amountCents: Number(b.amountCents ?? 0), currency: 'USD',
@@ -352,6 +353,7 @@ function spendingRoutes(
         categoryTargetId: targetId, categoryTargetName: target?.name ?? null, splits: [], categorySource: target ? 'user' : null, spendingExclusion: null,
         linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, recurringSeriesId: null, recurringCadence: null, pending: false, isShared: Boolean(b.isShared), accountShared: false, isManual: true,
       };
+      created.spendingExclusion = spendingExclusion(created);
       transactions.push(created);
       return reply(201, created);
     },
