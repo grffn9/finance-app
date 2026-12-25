@@ -34,6 +34,8 @@ function fakePlaid() {
   };
 }
 
+const savedLink = () => sessionStorage.getItem('financeApp.plaidLink');
+
 const bank = (name: RegExp) => within(screen.getByRole('region', { name: /accounts/i })).getByRole('article', { name });
 
 afterEach(() => {
@@ -169,11 +171,50 @@ describe('returning from an OAuth bank', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/start again/i);
     expect(plaid.configs).toHaveLength(0);
   });
+
+  /** Opens the dashboard the way a bank's redirect does, with the link it belongs to still saved. */
+  async function returnToDashboard(routes: Routes = {}) {
+    sessionStorage.setItem('financeApp.plaidLink', JSON.stringify({ linkToken: 'link-oauth-1', connectionId: null, userId: 'u_alex' }));
+    window.history.replaceState(null, '', '/?oauth_state_id=state-123');
+    await renderApp(routes);
+  }
+
+  it.each([
+    ['without an error', null],
+    ['with an error', { error_code: 'INSTITUTION_DOWN', display_message: 'Chase is not responding.' }],
+  ])('forgets the saved link and the query string when Plaid is closed %s', async (_how, err) => {
+    const plaid = fakePlaid();
+    await returnToDashboard();
+    await waitFor(() => expect(plaid.open).toHaveBeenCalled());
+
+    act(() => plaid.last().onExit(err, {}));
+
+    expect(savedLink()).toBeNull();
+    expect(window.location.search).toBe('');
+    if (err) expect(await screen.findByRole('alert')).toHaveTextContent(err.display_message);
+    else expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps the saved link and the query string when the Plaid script failed to load, so a reload can retry', async () => {
+    await returnToDashboard();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/plaid link didn't load/i);
+    expect(savedLink()).toContain('link-oauth-1');
+    expect(window.location.search).toBe('?oauth_state_id=state-123');
+  });
+
+  it('starting another link drops the old bank return, so a reload cannot mix the two', async () => {
+    await returnToDashboard({ 'POST /api/link/plaid/token': { linkToken: 'link-new' } });
+    await screen.findByRole('alert'); // the return failed: no Plaid script
+
+    await userEvent.click(screen.getByRole('button', { name: /connect a bank/i }));
+
+    await waitFor(() => expect(savedLink()).toContain('link-new'));
+    expect(window.location.search).toBe('');
+  });
 });
 
 describe('returning from an OAuth bank during setup', () => {
-  const savedLink = () => sessionStorage.getItem('financeApp.plaidLink');
-
   /** Opens the app at setup's accounts step, the way a bank's redirect does. */
   async function returnToSetup(routes: Routes = {}) {
     sessionStorage.setItem('financeApp.plaidLink', JSON.stringify({ linkToken: 'link-oauth-1', connectionId: null, userId: 'u_alex' }));
