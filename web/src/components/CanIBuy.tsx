@@ -22,11 +22,13 @@ function parseAmount(text: string): { cents: number } | { error: string } {
 }
 
 /** "Can I buy this?" against a category's remaining target and the cash buffer, plus quick purchase logging. */
-export function CanIBuy({ api, targets, scope, onLogged, onUnauthorized }: {
+export function CanIBuy({ api, targets, scope, day, onLogged, onUnauthorized }: {
   api: Api;
   /** The member's own active targets: purchases can only be logged to these. */
   targets: CategoryTargetSummary[];
   scope: Scope;
+  /** The local calendar day; a new one answers an open check again. */
+  day: string;
   /** Called after a purchase is saved so the target totals can refresh. */
   onLogged: () => void;
   onUnauthorized: () => void;
@@ -109,10 +111,11 @@ export function CanIBuy({ api, targets, scope, onLogged, onUnauthorized }: {
       setAnswer(null);
       return;
     }
+    setAnswer(null); // yesterday's verdict must not outlive a check that fails
     void runCheck(amount.cents, selectedId, false);
     return () => { latestCheck.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panel, amountText, selectedId, scope]);
+  }, [panel, amountText, selectedId, scope, day]);
 
   const logOnly = async (e: FormEvent) => {
     e.preventDefault();
