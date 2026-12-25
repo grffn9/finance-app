@@ -1,5 +1,5 @@
 import type { Db } from '../db.js';
-import { MANUAL_PROVIDER } from '../domain/types.js';
+import { MANUAL_PROVIDER, UNKNOWN_INSTITUTION_NAME } from '../domain/types.js';
 import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import type { Providers } from '../providers/registry.js';
 import { rememberRemovedPayments } from './debtPaymentService.js';
@@ -42,7 +42,7 @@ export class ConnectionService {
         provider: 'plaid',
         externalId: r.itemId,
         institutionId: r.institutionId,
-        institutionName: r.institutionName ?? 'Unknown institution',
+        institutionName: r.institutionName ?? UNKNOWN_INSTITUTION_NAME,
         accessTokenCiphertext,
       },
       // Re-linking the same Item: keep history, refresh the token, clear error state.
@@ -62,7 +62,9 @@ export class ConnectionService {
     await this.db.account.updateMany({ where: { connectionId: conn.id, ...notTheirs }, data: { userId } });
     await this.db.transaction.updateMany({ where: { account: { connectionId: conn.id }, ...notTheirs }, data: { userId } });
     const sync = await this.sync.syncConnection(conn.id);
-    return { connectionId: conn.id, institutionName: conn.institutionName, sync };
+    // The sync may have found a name the exchange couldn't.
+    const synced = await this.db.connection.findUnique({ where: { id: conn.id }, select: { institutionName: true } });
+    return { connectionId: conn.id, institutionName: synced?.institutionName ?? conn.institutionName, sync };
   }
 
   /** Call after the user finishes Plaid Link update mode. */
