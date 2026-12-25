@@ -81,6 +81,13 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
     }
   }, [api, scope, onError]);
 
+  // A change can finish after a view switch. Reload the view now on screen.
+  const loadCurrent = useRef(load);
+  useEffect(() => {
+    loadCurrent.current = load;
+  }, [load]);
+  const reload = useCallback(() => loadCurrent.current(), []);
+
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
@@ -88,12 +95,12 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
   // Drop any response still in flight when the page goes away.
   useEffect(() => () => void (latestLoad.current += 1), []);
 
-  /** Runs a change, then reloads; failures go to `onError`. */
+  /** Runs a change, then reloads what is on screen; failures go to `onError`. */
   const change = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
     try {
       await fn();
-      await load();
+      await reload();
     } catch (err) {
       onError(err);
     } finally {
@@ -135,7 +142,7 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
             if (editing.bill) await api.updateRecurringBill(editing.bill.id, values);
             else await api.createRecurringBill({ ...values, isShared });
             setEditing(null);
-            await load();
+            await reload();
           }}
         />
       )}
