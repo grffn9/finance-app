@@ -198,7 +198,7 @@ export function App() {
       api={api}
       user={auth.user}
       profileData={profileGate.data}
-      onProfileChanged={(data) => setProfileGate((prev) => (prev.status === 'ready' ? { ...prev, data } : prev))}
+      onProfileChanged={(change) => setProfileGate((prev) => (prev.status === 'ready' ? { ...prev, data: change(prev.data) } : prev))}
       onLogout={logOut}
       onUnauthorized={onUnauthorized}
     />

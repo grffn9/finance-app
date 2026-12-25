@@ -75,9 +75,13 @@ export function ProfileSetup({
     [onUnauthorized],
   );
 
+  /** Bumped on every load, so a slow response can't put back an account removed since. */
+  const connectionsLoad = useRef(0);
   const loadConnections = useCallback(async () => {
+    const load = ++connectionsLoad.current;
     try {
-      setConnections(await api.getConnections(user.id));
+      const list = await api.getConnections(user.id);
+      if (load === connectionsLoad.current) setConnections(list);
     } catch (err) {
       handleError(err);
     }

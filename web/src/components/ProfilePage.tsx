@@ -30,7 +30,8 @@ export function ProfilePage({
   config: AppConfig | null;
   profileData: ProfileData;
   linkRevision?: number;
-  onProfileChanged: (next: ProfileData) => void;
+  /** Takes a change to the latest data, not a new copy: two requests can finish between renders. */
+  onProfileChanged: (change: (prev: ProfileData) => ProfileData) => void;
   onStartLink: () => Promise<boolean> | void;
   /** A debt was added, changed or removed here; bumps `linkRevision`, which reloads the list. */
   onDebtsChanged: () => Promise<unknown>;
@@ -101,7 +102,7 @@ export function ProfilePage({
         taxState: taxState || null,
         taxRateOverrideBps: parsedOverride.value,
       });
-      onProfileChanged(next);
+      onProfileChanged(() => next);
       setSavedNotice(true);
     } catch (err) {
       if (err instanceof UnauthorizedError) onError(err);
@@ -231,7 +232,7 @@ export function ProfilePage({
           useModal
           onFormOpenChange={setAccountModalOpen}
           onConnect={() => void onStartLink()}
-          onAssetsChange={(change) => onProfileChanged({ ...profileData, accounts: change(accounts) })}
+          onAssetsChange={(change) => onProfileChanged((prev) => ({ ...prev, accounts: change(prev.accounts) }))}
           onDebtsChange={onDebtsChanged}
           onError={onError}
         />

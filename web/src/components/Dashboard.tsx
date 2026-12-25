@@ -56,7 +56,7 @@ interface DashboardProps {
   /** Who is signed in. */
   user: SessionUser;
   profileData?: ProfileData | null;
-  onProfileChanged?: (next: ProfileData) => void;
+  onProfileChanged?: (change: (prev: ProfileData) => ProfileData) => void;
   onLogout: () => void;
   /** The server no longer recognises this session; the app returns to the login form. */
   onUnauthorized: () => void;
@@ -85,9 +85,9 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
 
   const profileData = externalProfile ?? localProfile;
   const updateProfileData = useCallback(
-    (next: ProfileData) => {
-      setLocalProfile(next);
-      onProfileChanged?.(next);
+    (change: (prev: ProfileData) => ProfileData) => {
+      setLocalProfile((prev) => prev && change(prev));
+      onProfileChanged?.(change);
     },
     [onProfileChanged],
   );

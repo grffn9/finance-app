@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -209,6 +209,89 @@ describe('Financial profile setup and Profile page', () => {
       failSave();
       expect(await form('Edit First').findByRole('alert')).toHaveTextContent('Could not save the account.');
       expect(screen.getByRole('button', { name: 'Edit Second' })).toBeEnabled();
+    });
+  });
+
+  describe('removing two accounts before the first request returns', () => {
+    const asset = { userId: 'u_alex', kind: 'savings' as const, subtype: null, createdAt: '2026-11-05T12:00:00.000Z', updatedAt: '2026-11-05T12:00:00.000Z' };
+    const accounts = [
+      { ...asset, id: 'a1', name: 'First', balanceCents: 100_000 },
+      { ...asset, id: 'a2', name: 'Second', balanceCents: 200_000 },
+    ];
+    const profile = {
+      userId: 'u_alex', incomeCents: null, payFrequency: null, bonusCents: null, bonusMonths: [], taxState: null, taxRateOverrideBps: null,
+      builtinStateTaxBps: null, effectiveStateTaxBps: null, setupStep: 2, setupCompletedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const removeButton = (name: string) => screen.queryByRole('button', { name: `Remove ${name}` });
+
+    it.each([
+      ['First', 'Second'],
+      ['Second', 'First'],
+    ])('drops both on Profile when %s finishes before %s, each disabled until its own request is done', async (early, late) => {
+      const server = fakeServer();
+      server.profiles.set('u_alex', { profile, accounts: [...accounts] });
+      const finish: Record<string, () => void> = {};
+      const removeOnServer = server.routes['DELETE /api/profile/accounts/:accountId'] as (req: FakeRequest) => unknown;
+      server.routes['DELETE /api/profile/accounts/:accountId'] = async (req: FakeRequest) => {
+        const { name } = accounts.find((a) => req.path.endsWith(a.id))!;
+        await new Promise<void>((resolve) => { finish[name] = resolve; });
+        return removeOnServer(req);
+      };
+      render(<App />);
+      await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Remove First' }));
+      expect(removeButton('Second')).toBeEnabled();
+      await userEvent.click(removeButton('Second')!);
+      expect(removeButton('First')).toBeDisabled();
+      expect(removeButton('Second')).toBeDisabled();
+
+      finish[early]!();
+      await waitFor(() => expect(removeButton(early)).not.toBeInTheDocument());
+      expect(removeButton(late)).toBeDisabled();
+      finish[late]!();
+      await waitFor(() => expect(removeButton(late)).not.toBeInTheDocument());
+      expect(removeButton(early)).not.toBeInTheDocument();
+      expect(server.profiles.get('u_alex')?.accounts).toEqual([]);
+    });
+
+    it('drops both debts during setup when the first reload of the list arrives last', async () => {
+      const loan = (id: string, name: string) => account({ id, name, mask: null, type: 'loan', subtype: 'personal', currentBalanceCents: 100_000 });
+      let debts = [loan('d1', 'First'), loan('d2', 'Second')];
+      const reloads: Array<() => void> = [];
+      let hold = false;
+      const remove = (id: string) => () => ((debts = debts.filter((d) => d.id !== id)), reply(204));
+      const server = fakeServer(
+        {
+          'GET /api/users/u_alex/connections': async () => {
+            const list = [connection({ id: 'man', provider: 'manual', institutionName: 'Added by hand', accounts: debts })];
+            if (hold) await new Promise<void>((resolve) => { reloads.push(resolve); });
+            return list;
+          },
+          'DELETE /api/accounts/d1': remove('d1'),
+          'DELETE /api/accounts/d2': remove('d2'),
+        },
+        { setupCompleted: false },
+      );
+      server.profiles.set('u_alex', { profile: { ...profile, setupCompletedAt: null }, accounts: [] });
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      render(<App />);
+      await screen.findByRole('button', { name: 'Remove First' });
+
+      hold = true;
+      await userEvent.click(removeButton('First')!);
+      await waitFor(() => expect(reloads).toHaveLength(1));
+      await userEvent.click(removeButton('Second')!);
+      await waitFor(() => expect(reloads).toHaveLength(2));
+
+      reloads[1]!();
+      await waitFor(() => expect(removeButton('Second')).not.toBeInTheDocument());
+      await act(async () => {
+        reloads[0]!();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(removeButton('First')).not.toBeInTheDocument();
+      expect(removeButton('Second')).not.toBeInTheDocument();
     });
   });
 
