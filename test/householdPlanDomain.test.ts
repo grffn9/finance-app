@@ -34,9 +34,9 @@ const bill = (over: Partial<BillInput> = {}): BillInput => ({
 const debt = (over: Partial<HouseholdDebt> = {}, today = TODAY): HouseholdDebt => {
   const base = {
     accountId: 'd', name: 'Car loan', balanceOwedCents: 1_000_000, aprBps: 600, minimumPaymentCents: 30_000, nextPaymentDueDate: '2026-12-28' as string | null,
-    dueDateSource: 'provider' as const, paymentMatch: null, responsibility: null, payments: [] as HouseholdDebt['payments'], ...over,
+    dueDateSource: 'provider' as const, manualPaymentDueDay: null, paymentMatch: null, responsibility: null, payments: [] as HouseholdDebt['payments'], ...over,
   };
-  const cycle = paymentCycle(base.nextPaymentDueDate, today);
+  const cycle = paymentCycle(base.nextPaymentDueDate, today, base.manualPaymentDueDay);
   const paid = base.payments.filter((p) => p.date >= cycle.start && p.date <= cycle.end).reduce((s, p) => s + p.cents, 0);
   return { ...base, cycleStart: cycle.start, cycleEnd: cycle.end, paidThisCycleCents: paid, paidThisCycle: paid > 0 && paid >= (base.minimumPaymentCents ?? 0) };
 };
@@ -220,6 +220,25 @@ describe('debt minimums', () => {
     const ticked = [check('debt:d', { amountCents: 30_000 })];
     expect(safe({ debts: [debt({ nextPaymentDueDate: '2027-01-20' })], checks: ticked, incomes: [income({ netCents: 1 })] })).toBe(70_002);
     expect(amount(debt({ nextPaymentDueDate: '2027-01-20' }), { checks: ticked })).toMatchObject({ done: true, doneBy: 'Blair', amountCents: 30_000 });
+  });
+  describe('due on the 31st', () => {
+    const on = (today: string, anchorPayday: string, nextPaymentDueDate: string, over: Partial<HouseholdDebt> = {}, checks: CheckInput[] = []) =>
+      amount(debt({ nextPaymentDueDate, dueDateSource: 'manual', manualPaymentDueDay: 31, ...over }, today), {
+        today, startDate: '2027-01-01', incomes: [income({ payFrequency: 'MONTHLY', anchorPayday })], checks,
+      });
+    it("does not take a second payment in January for February's", () => {
+      const payments = [{ date: '2027-01-05', cents: 30_000 }, { date: '2027-01-30', cents: 30_000 }];
+      expect(on('2027-02-10', '2027-02-05', '2027-02-28', { payments }))
+        .toMatchObject({ dueDate: '2027-02-28', amountCents: 30_000, done: false });
+    });
+    it("does not take January's tick for February's", () => {
+      expect(on('2027-03-10', '2027-03-05', '2027-03-31', {}, [check('debt:d', { periodStart: '2027-01-05', day: '2027-01-30' })]))
+        .toMatchObject({ dueDate: '2027-02-28', amountCents: 60_000, done: false });
+    });
+    it('is due on the 31st again after a short month', () => {
+      // February's only: the next one, on March 31, is after this pay period, which ends on March 28.
+      expect(on('2027-02-28', '2027-01-29', '2027-02-28', { payments: [{ date: '2027-01-31', cents: 30_000 }] })).toMatchObject({ dueDate: '2027-02-28', amountCents: 30_000 });
+    });
   });
   it('leaves out cosigned debts and never asks for more than is owed', () => {
     const plan = build({ debts: [debt({ responsibility: { paidBy: 'Sam' } }), debt({ accountId: 'small', balanceOwedCents: 5_000 })] });
