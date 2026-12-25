@@ -2,6 +2,7 @@ import type { Db } from '../db.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
 import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import type { Providers } from '../providers/registry.js';
+import { rememberRemovedPayments } from './debtPaymentService.js';
 import type { SyncService } from './syncService.js';
 
 export class HttpError extends Error {
@@ -82,7 +83,10 @@ export class ConnectionService {
     // created counts toward the cap. To fix a broken login, use update mode (plaidLinkToken with
     // connectionId) instead of remove + re-add.
     await this.requirePlaid().revoke({ accessToken: this.decrypt(conn), externalId: conn.externalId });
-    await this.db.connection.delete({ where: { id: connectionId } });
+    await this.db.$transaction(async (tx) => {
+      await rememberRemovedPayments(tx, connectionId);
+      await tx.connection.delete({ where: { id: connectionId } });
+    });
   }
 
   private decrypt(conn: { accessTokenCiphertext: string | null; provider: string; externalId: string }) {

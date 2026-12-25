@@ -145,6 +145,8 @@ model Account {
   linkedPayments        Transaction[]       @relation("DebtPayments")
   /// Debts: the owner's rules that link future synced payments to this debt.
   debtLinkRules         DebtLinkRule[]
+  /// Debts added by hand: linked payments whose bank was removed.
+  removedDebtPayments   RemovedDebtPayment[]
 
   @@unique([connectionId, externalId])
   @@index([userId])
@@ -214,6 +216,8 @@ model Transaction {
   debtLinkRuleId       String?
   debtLinkRule         DebtLinkRule?       @relation(fields: [debtLinkRuleId], references: [id], onDelete: SetNull)
   /// Cents this link took off a manual debt's balance (never more than it owed); 0 for a bank's debt.
+  /// Null on a linked payment: it doesn't count toward the balance, whatever its amount becomes (a rule
+  /// linked it, and it is dated before the debt was added).
   debtLinkAppliedCents Int?
   debtLinkedAt         DateTime?
   /// The bill or subscription this payment is an occurrence of (one of the owner's active RecurringSeries),
@@ -273,6 +277,21 @@ model CategorizationRule {
 
   @@unique([userId, field, patternKey])
   @@index([userId])
+}
+
+/// A payment that was linked to a debt added by hand when its bank was removed. The debt's balance keeps
+/// what it took off, so if the bank is added again and imports it under a new id, the payment rule that
+/// links it uses up this row instead of taking it off a second time.
+model RemovedDebtPayment {
+  id            String  @id @default(cuid())
+  debtAccountId String
+  debtAccount   Account @relation(fields: [debtAccountId], references: [id], onDelete: Cascade)
+  date          String // YYYY-MM-DD
+  amountCents   Int
+  /// The transaction's debtLinkAppliedCents, which the re-imported payment gets back.
+  appliedCents  Int?
+
+  @@index([debtAccountId, date, amountCents])
 }
 
 /// A member's deterministic auto-link rule: synced payments (money out) whose merchant name and/or
