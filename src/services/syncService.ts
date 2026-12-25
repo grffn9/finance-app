@@ -13,7 +13,7 @@ import { connectionAad, type TokenCipher } from '../lib/crypto.js';
 import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
-import { loadAutoCategorizer } from './categorizationService.js';
+import { changeSplitAmount, loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
 import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
 import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
@@ -205,7 +205,8 @@ export class SyncService {
     for (const t of txns.upserted) {
       const accountId = accountIds.get(t.accountExternalId);
       if (!accountId) continue; // transaction for an account the user didn't share
-      if (t.pendingExternalId) await adoptPending(tx, accountId, t.pendingExternalId, t, now);
+      if (t.pendingExternalId) await adoptPending(tx, accountId, t.pendingExternalId, t.externalId);
+      await followAmount(tx, accountId, t, now);
       const data = {
         amountCents: t.amountCents,
         currency: t.currency,
@@ -338,25 +339,37 @@ export class SyncService {
 
 /**
  * A pending payment can post under a new id. Gives the stored pending row that id, so its category,
- * sharing, splits and debt link stay, and a linked debt's balance follows the posted amount. Does
+ * sharing, splits and debt link stay (`followAmount` then moves them to the posted amount). Does
  * nothing on a replay: the posted row is already stored, and the pending one is removed by itself.
  */
 async function adoptPending(
   tx: Tx,
   accountId: string,
   pendingExternalId: string,
-  posted: { externalId: string; amountCents: number },
-  now: Date,
+  postedExternalId: string,
 ): Promise<void> {
   const pending = await tx.transaction.findUnique({
     where: { accountId_externalId: { accountId, externalId: pendingExternalId } },
     select: { id: true },
   });
   if (!pending) return;
-  const alreadyPosted = await tx.transaction.count({ where: { accountId, externalId: posted.externalId } });
+  const alreadyPosted = await tx.transaction.count({ where: { accountId, externalId: postedExternalId } });
   if (alreadyPosted > 0) return;
-  await changeLinkedAmount(tx, pending.id, posted.amountCents, now);
-  await tx.transaction.update({ where: { id: pending.id }, data: { externalId: posted.externalId } });
+  await tx.transaction.update({ where: { id: pending.id }, data: { externalId: postedExternalId } });
+}
+
+/**
+ * When the bank sends a new amount for a stored transaction, moves what depends on it: a linked
+ * debt's balance and the split lines. Call before the new amount is written.
+ */
+async function followAmount(tx: Tx, accountId: string, t: { externalId: string; amountCents: number }, now: Date): Promise<void> {
+  const stored = await tx.transaction.findUnique({
+    where: { accountId_externalId: { accountId, externalId: t.externalId } },
+    select: { id: true, amountCents: true },
+  });
+  if (!stored || stored.amountCents === t.amountCents) return;
+  await changeLinkedAmount(tx, stored.id, t.amountCents, now);
+  await changeSplitAmount(tx, stored.id, t.amountCents);
 }
 
 async function deleteInChunks(

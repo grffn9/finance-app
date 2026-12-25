@@ -304,6 +304,45 @@ describe('SyncService', () => {
     }
   });
 
+  it('keeps a split adding up when the bank changes the amount, and clears one it cannot scale', async () => {
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p);
+    const target = (name: string) =>
+      db.categoryTarget.create({ data: { userId: user.id, name, cadence: 'monthly', amountCents: 10_000, activeNameKey: name.toLowerCase() } });
+    const gifts = await target('Gifts');
+    const food = await target('Food');
+    const row = (externalId: string) => db.transaction.findFirstOrThrow({ where: { externalId }, include: { splits: { orderBy: { position: 'asc' } } } });
+    const lines = async (externalId: string) => (await row(externalId)).splits.map((s) => [s.categoryTargetId, s.amountCents]);
+    const sent = async (...txns: NormalizedTransaction[]) => {
+      p.script.push(delta(txns, [], 'c'));
+      expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true });
+    };
+
+    await sent(txn('modified', '2026-10-01', 10_000), txn('p-tip', '2026-10-01', 10_000, true), txn('refunded', '2026-10-01', 10_000));
+    for (const externalId of ['modified', 'p-tip', 'refunded']) {
+      await db.transaction.update({
+        where: { id: (await row(externalId)).id },
+        data: { categorySource: 'user', splits: { create: [{ categoryTargetId: gifts.id, amountCents: 4_000, position: 0 }, { categoryTargetId: food.id, amountCents: 6_000, position: 1 }] } },
+      });
+    }
+    const original = await row('modified');
+
+    // The same amount again: the very same lines.
+    await sent(txn('modified', '2026-10-02', 10_000));
+    expect((await row('modified')).splits).toEqual(original.splits);
+
+    // Modified in place, and a pending one that posts under a new id with a tip.
+    await sent(txn('modified', '2026-10-02', 12_000), { ...txn('tip', '2026-10-02', 12_001), pendingExternalId: 'p-tip' });
+    expect(await lines('modified')).toEqual([[gifts.id, 4_800], [food.id, 7_200]]);
+    expect(await lines('tip')).toEqual([[gifts.id, 4_800], [food.id, 7_201]]);
+    expect(await row('modified')).toMatchObject({ categorySource: 'user', categoryTargetId: null });
+
+    // Money out that becomes money in has no split to keep: it is uncategorized, so a rule may file it.
+    await db.categorizationRule.create({ data: { userId: user.id, pattern: 'refunded', patternKey: 'refunded', categoryTargetId: food.id } });
+    await sent(txn('refunded', '2026-10-02', -10_000));
+    expect(await row('refunded')).toMatchObject({ splits: [], categorySource: 'rule', categoryTargetId: food.id });
+  });
+
   it('leaves a posted purchase alone when its pending version is still stored beside it', async () => {
     const p = new FakeProvider();
     const posted = { ...txn('t1', '2026-10-03'), pendingExternalId: 'p1' };

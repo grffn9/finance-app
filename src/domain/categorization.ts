@@ -105,3 +105,23 @@ export function splitError(transactionCents: number, lines: ReadonlyArray<{ amou
   if (total !== transactionCents) return 'The split amounts must add up to the transaction amount';
   return null;
 }
+
+/**
+ * Split amounts scaled in proportion to a new total, adding up to it exactly (each is within a cent of
+ * its share). Null when the split can't be kept: the total changed sign or is 0, or a line would be left with $0.00.
+ */
+export function scaleSplit(amounts: readonly number[], newTotalCents: number): number[] | null {
+  const total = amounts.reduce((s, a) => s + a, 0);
+  if (total === 0 || Math.sign(total) !== Math.sign(newTotalCents)) return null;
+  // Rounding the running total, not each line, is what makes the lines add up.
+  let before = 0;
+  let running = 0;
+  const scaled = amounts.map((a) => {
+    running += a;
+    const upTo = Math.round((running * newTotalCents) / total);
+    const line = upTo - before;
+    before = upTo;
+    return line;
+  });
+  return scaled.some((a) => a === 0) ? null : scaled;
+}
