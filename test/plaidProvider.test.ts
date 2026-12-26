@@ -2,7 +2,7 @@ import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PlaidApi } from 'plaid';
+import { Plaid, type PlaidClient } from 'plaid';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Env, loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
@@ -17,24 +17,33 @@ const db = createDb();
 const cipher = new TokenCipher(Buffer.alloc(32, 1).toString('base64'));
 const silent = { info() {}, warn() {}, error() {} };
 
-/** An error shaped like the ones the Plaid client throws. */
+/** An error like the ones the Plaid client throws. */
 const plaidError = (error_type: string, error_code: string) =>
-  Object.assign(new Error(error_code), { response: { data: { error_type, error_code, error_message: error_code } } });
+  new Plaid.BadRequestError({ error_type, error_code, error_message: error_code } as Plaid.PlaidError);
 
 /** A Plaid client that never leaves the process: a bank with no accounts. Override a call to change what it answers. */
-function fakeClient(over: Record<string, () => Promise<unknown>> = {}): PlaidApi {
-  return {
-    itemPublicTokenExchange: async () => ({ data: { access_token: 'access-1', item_id: 'item-1' } }),
-    itemGet: async () => ({ data: { item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } } }),
-    institutionsGetById: async () => ({ data: { institution: { institution_id: 'ins_1', name: 'Looked Up Bank' } } }),
-    accountsGet: async () => ({ data: { accounts: [] } }),
-    transactionsSync: async () => ({ data: { added: [], modified: [], removed: [], next_cursor: 'c1', has_more: false } }),
-    liabilitiesGet: async () => ({ data: { liabilities: { credit: null, mortgage: null, student: null } } }),
+function fakeClient(over: Record<string, () => Promise<unknown>> = {}): PlaidClient {
+  const calls = {
+    linkTokenCreate: async () => ({ link_token: 'link-1' }),
+    itemPublicTokenExchange: async () => ({ access_token: 'access-1', item_id: 'item-1' }),
+    itemGet: async () => ({ item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } }),
+    institutionsGetById: async () => ({ institution: { institution_id: 'ins_1', name: 'Looked Up Bank' } }),
+    accountsGet: async () => ({ accounts: [] }),
+    transactionsSync: async () => ({ added: [], modified: [], removed: [], next_cursor: 'c1', has_more: false }),
+    liabilitiesGet: async () => ({ liabilities: { credit: null, mortgage: null, student: null } }),
     ...over,
-  } as unknown as PlaidApi;
+  };
+  return {
+    link: { createToken: calls.linkTokenCreate },
+    item: { exchangePublicToken: calls.itemPublicTokenExchange, get: calls.itemGet },
+    institutions: { getById: calls.institutionsGetById },
+    accounts: { get: calls.accountsGet },
+    transactions: { sync: calls.transactionsSync },
+    liabilities: { get: calls.liabilitiesGet },
+  } as unknown as PlaidClient;
 }
 
-function connectionService(client: PlaidApi) {
+function connectionService(client: PlaidClient) {
   const plaid = new PlaidProvider(client, {} as Env);
   const providers = { plaid, get: () => plaid } as Providers;
   return new ConnectionService(db, providers, cipher, new SyncService(db, providers, cipher, silent));
@@ -49,7 +58,7 @@ afterAll(async () => {
 });
 
 describe('linking a bank through Plaid', () => {
-  const link = async (client: PlaidApi) => {
+  const link = async (client: PlaidClient) => {
     const user = await db.user.create({ data: { displayName: 'Test User' } });
     return connectionService(client).plaidExchange(user.id, 'public-1');
   };
@@ -118,7 +127,7 @@ describe('a bank whose name could not be looked up while linking', () => {
     return { itemGet, connectionId, reconnect: () => service.reauthComplete(user.id, connectionId) };
   }
   const stored = () => db.connection.findFirstOrThrow();
-  const sync = (client: PlaidApi, connectionId: string) => {
+  const sync = (client: PlaidClient, connectionId: string) => {
     const plaid = new PlaidProvider(client, {} as Env);
     return new SyncService(db, { plaid, get: () => plaid } as Providers, cipher, silent).syncConnection(connectionId);
   };
@@ -133,7 +142,7 @@ describe('a bank whose name could not be looked up while linking', () => {
 
   it('gets its real name and ID from Reconnect', async () => {
     const { itemGet, reconnect } = await linkUnnamed();
-    itemGet.mockResolvedValue({ data: { item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } } });
+    itemGet.mockResolvedValue({ item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } });
 
     expect(await reconnect()).toMatchObject({ ok: true });
 
@@ -141,7 +150,7 @@ describe('a bank whose name could not be looked up while linking', () => {
   });
 
   it('is linked under its real name when the first sync can look it up', async () => {
-    const itemGet = vi.fn(async (): Promise<unknown> => ({ data: { item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } } }));
+    const itemGet = vi.fn(async (): Promise<unknown> => ({ item: { item_id: 'item-1', institution_id: 'ins_1', institution_name: 'Item Bank' } }));
     itemGet.mockImplementationOnce(down);
     const user = await db.user.create({ data: { displayName: 'Test User' } });
 
@@ -153,7 +162,7 @@ describe('a bank whose name could not be looked up while linking', () => {
   it('keeps the placeholder, and the synced data, when the lookup fails again', async () => {
     const { connectionId } = await linkUnnamed();
     const itemGet = vi.fn(down);
-    const transactionsSync = async () => ({ data: { added: [], modified: [], removed: [], next_cursor: 'c2', has_more: false } });
+    const transactionsSync = async () => ({ added: [], modified: [], removed: [], next_cursor: 'c2', has_more: false });
 
     expect(await sync(fakeClient({ itemGet, transactionsSync }), connectionId)).toMatchObject({ ok: true, status: 'active' });
 
@@ -164,16 +173,16 @@ describe('a bank whose name could not be looked up while linking', () => {
   it('is looked up only after the synced data is stored, and without a long wait', async () => {
     const { connectionId } = await linkUnnamed();
     let cursorAtLookup: string | null = null;
-    const itemGet = vi.fn(async (_request?: unknown, _options?: { timeout?: number }) => {
+    const itemGet = vi.fn(async (_request?: unknown, _options?: { timeoutInSeconds?: number }) => {
       cursorAtLookup = (await stored()).transactionsCursor;
       return down();
     });
-    const transactionsSync = async () => ({ data: { added: [], modified: [], removed: [], next_cursor: 'c2', has_more: false } });
+    const transactionsSync = async () => ({ added: [], modified: [], removed: [], next_cursor: 'c2', has_more: false });
 
     await sync(fakeClient({ itemGet, transactionsSync }), connectionId);
 
     expect(cursorAtLookup).toBe('c2');
-    expect(itemGet.mock.calls[0]![1]?.timeout).toBeLessThanOrEqual(5_000);
+    expect(itemGet.mock.calls[0]![1]?.timeoutInSeconds).toBeLessThanOrEqual(5);
   });
 
   it('is not looked up again once it has a name', async () => {
@@ -199,7 +208,7 @@ describe('the webhook address given to Plaid', () => {
       TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
       PUBLIC_BASE_URL,
     });
-    const linkTokenCreate = vi.fn(async (_request: { webhook?: string }) => ({ data: { link_token: 'link-1' } }));
+    const linkTokenCreate = vi.fn(async (_request: { webhook?: string }) => ({ link_token: 'link-1' }));
     await new PlaidProvider(fakeClient({ linkTokenCreate } as never), env).createLinkToken({ userId: 'user-1' });
     return linkTokenCreate.mock.calls[0]![0].webhook;
   };
@@ -229,7 +238,7 @@ describe('Plaid webhooks about revoked access', () => {
   /** What the bank answers when asked for its accounts; a test changes it to change the bank. */
   let accountsGet: () => Promise<unknown>;
   const bankReturns = (...accounts: unknown[]) => {
-    accountsGet = async () => ({ data: { accounts } });
+    accountsGet = async () => ({ accounts });
   };
 
   beforeEach(async () => {
@@ -290,9 +299,9 @@ describe('Plaid webhooks about revoked access', () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     accountsGet = async () => {
-      if (++calls > 1) return { data: { accounts: [bankAccount('kept', 100)] } };
+      if (++calls > 1) return { accounts: [bankAccount('kept', 100)] };
       await held;
-      return { data: { accounts: before } };
+      return { accounts: before };
     };
     const running = services.sync.syncByExternalId('plaid', 'item-1');
     await eventually(async () => expect(calls).toBe(1));

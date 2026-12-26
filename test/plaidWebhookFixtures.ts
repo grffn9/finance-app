@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import type { PlaidApi } from 'plaid';
+import type { PlaidClient } from 'plaid';
 import { vi } from 'vitest';
 
 /** The claim Plaid makes about the body: the SHA-256 of its exact bytes. */
@@ -29,7 +29,7 @@ export function fakeKeyClient(...keys: Awaited<ReturnType<typeof webhookKey>>[])
   const fetchKey = vi.fn(async ({ key_id }: { key_id: string }) => {
     const key = keys.find((k) => k.kid === key_id);
     if (!key) throw new Error('INVALID_WEBHOOK_VERIFICATION_KEY_ID');
-    return { data: { key: { ...key.jwk } } };
+    return { key: { ...key.jwk } };
   });
-  return { client: { webhookVerificationKeyGet: fetchKey } as unknown as PlaidApi, fetchKey };
+  return { client: { webhook: { getVerificationKey: fetchKey } } as unknown as PlaidClient, fetchKey };
 }

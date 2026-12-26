@@ -1,17 +1,17 @@
-import type { PlaidApi } from 'plaid';
+import { Plaid, type PlaidClient } from 'plaid';
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/config/env.js';
 import { PlaidProvider } from '../src/providers/plaid/provider.js';
 
 const creds = { accessToken: 'access-1', externalId: 'item-1' };
 
-/** An error shaped like the ones the Plaid client throws. */
+/** An error like the ones the Plaid client throws. */
 const plaidError = (error_type: string, error_code: string) =>
-  Object.assign(new Error(error_code), { response: { data: { error_type, error_code, error_message: error_code } } });
+  new Plaid.BadRequestError({ error_type, error_code, error_message: error_code } as Plaid.PlaidError);
 
 /** A provider whose Plaid client has only this one call, and never leaves the process. */
-const providerWith = (call: string, answer: (request: never) => Promise<unknown>) =>
-  new PlaidProvider({ [call]: answer } as unknown as PlaidApi, {} as Env);
+const providerWith = (product: string, call: string, answer: (request: never) => Promise<unknown>) =>
+  new PlaidProvider({ [product]: { [call]: answer } } as unknown as PlaidClient, {} as Env);
 
 describe('PlaidProvider.syncTransactions', () => {
   const MUTATION = plaidError('TRANSACTIONS_ERROR', 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION');
@@ -29,11 +29,11 @@ describe('PlaidProvider.syncTransactions', () => {
   /** Plaid answers each call with the next of these, and fails the test's sync if it is asked for more. */
   function scripted(...answers: (ReturnType<typeof page> | Error)[]) {
     const cursors: (string | undefined)[] = [];
-    const provider = providerWith('transactionsSync', async ({ cursor }: { cursor?: string }) => {
+    const provider = providerWith('transactions', 'sync', async ({ cursor }: { cursor?: string }) => {
       cursors.push(cursor);
       const next = answers.shift() ?? new Error('asked for too many pages');
       if (next instanceof Error) throw next;
-      return { data: next };
+      return next;
     });
     const sync = async (cursor: string | null) => {
       const { upserted, ...rest } = await provider.syncTransactions(creds, cursor);
@@ -90,13 +90,13 @@ describe('PlaidProvider.syncTransactions', () => {
 
 describe('PlaidProvider.fetchDebtProfiles', () => {
   const failing = (type: string, code: string) =>
-    providerWith('liabilitiesGet', async () => {
+    providerWith('liabilities', 'get', async () => {
       throw plaidError(type, code);
     }).fetchDebtProfiles(creds);
 
   it('returns the cards, mortgages and student loans together', async () => {
     const liabilities = { credit: [{ account_id: 'card' }], mortgage: [{ account_id: 'home' }], student: [{ account_id: 'school' }] };
-    const provider = providerWith('liabilitiesGet', async () => ({ data: { liabilities } }));
+    const provider = providerWith('liabilities', 'get', async () => ({ liabilities }));
 
     expect((await provider.fetchDebtProfiles(creds)).map((d) => d.accountExternalId)).toEqual(['card', 'home', 'school']);
   });
@@ -115,7 +115,7 @@ describe('PlaidProvider.fetchDebtProfiles', () => {
 
 describe('PlaidProvider.fetchAccounts', () => {
   it("reports Plaid's error as a provider error", async () => {
-    const provider = providerWith('accountsGet', async () => {
+    const provider = providerWith('accounts', 'get', async () => {
       throw plaidError('ITEM_ERROR', 'ITEM_LOGIN_REQUIRED');
     });
 
@@ -125,14 +125,14 @@ describe('PlaidProvider.fetchAccounts', () => {
 
 describe('PlaidProvider.revoke', () => {
   const failing = (type: string, code: string) =>
-    providerWith('itemRemove', async () => {
+    providerWith('item', 'remove', async () => {
       throw plaidError(type, code);
     }).revoke(creds);
 
   it('removes the Item at Plaid', async () => {
-    const itemRemove = vi.fn(async () => ({ data: {} }));
+    const itemRemove = vi.fn(async () => ({}));
 
-    await providerWith('itemRemove', itemRemove).revoke(creds);
+    await providerWith('item', 'remove', itemRemove).revoke(creds);
 
     expect(itemRemove).toHaveBeenCalledExactlyOnceWith({ access_token: 'access-1' });
   });

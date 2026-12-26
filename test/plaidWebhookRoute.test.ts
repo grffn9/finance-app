@@ -2,7 +2,7 @@ import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PlaidApi } from 'plaid';
+import type { PlaidClient } from 'plaid';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
@@ -37,15 +37,19 @@ beforeEach(async () => {
 
   // Plaid, without leaving the process. The public token 'n' links the Item 'item-n'.
   const client = {
-    itemPublicTokenExchange: async ({ public_token }: { public_token: string }) => ({ data: { access_token: `access-${public_token}`, item_id: `item-${public_token}` } }),
-    itemGet: async () => ({ data: { item: { institution_id: null, institution_name: 'Test Bank' } } }),
-    accountsGet: async ({ access_token }: { access_token: string }) => {
-      synced.push(access_token);
-      return { data: { accounts: [] } };
+    item: {
+      exchangePublicToken: async ({ public_token }: { public_token: string }) => ({ access_token: `access-${public_token}`, item_id: `item-${public_token}` }),
+      get: async () => ({ item: { institution_id: null, institution_name: 'Test Bank' } }),
     },
-    transactionsSync: async () => ({ data: { added: [], modified: [], removed: [], next_cursor: 'c1', has_more: false } }),
-    liabilitiesGet: async () => ({ data: { liabilities: { credit: null, mortgage: null, student: null } } }),
-  } as unknown as PlaidApi;
+    accounts: {
+      get: async ({ access_token }: { access_token: string }) => {
+        synced.push(access_token);
+        return { accounts: [] };
+      },
+    },
+    transactions: { sync: async () => ({ added: [], modified: [], removed: [], next_cursor: 'c1', has_more: false }) },
+    liabilities: { get: async () => ({ liabilities: { credit: null, mortgage: null, student: null } }) },
+  } as unknown as PlaidClient;
   const plaid = new PlaidProvider(client, env);
   const providers: Providers = { plaid, plaidWebhooks: new PlaidWebhookVerifier(fakeKeyClient(key).client), get: () => plaid };
   services = createServices(env, silent, { providers });
