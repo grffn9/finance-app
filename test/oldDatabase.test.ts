@@ -1,6 +1,5 @@
 // A database from before logins existed, taken through the real steps: the schema update the app runs
 // at start, the server itself, `npm run user:login`, and signing in. Every row here is made up.
-import { PrismaClient } from '@prisma/client';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -8,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, type Db } from '../src/db.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
 import { SyncService } from '../src/services/syncService.js';
@@ -40,8 +40,8 @@ const node = (args: string[], env: NodeJS.ProcessEnv = {}) => {
 const userLogin = (args: string[], password?: string) =>
   node(['--import', 'tsx', 'src/jobs/userLogin.ts', ...args], password === undefined ? {} : { NEW_USER_PASSWORD: password });
 
-async function withDb<T>(body: (db: PrismaClient) => Promise<T>): Promise<T> {
-  const db = new PrismaClient({ datasourceUrl: databaseUrl });
+async function withDb<T>(body: (db: Db) => Promise<T>): Promise<T> {
+  const db = createDb(databaseUrl);
   try {
     return await body(db);
   } finally {
@@ -99,7 +99,7 @@ const oldRows: Record<string, Record<string, string | number>[]> = {
 
 /** Every row of every old table, with the columns it had then. */
 type Contents = Record<string, Record<string, unknown>[]>;
-async function readContents(db: PrismaClient, columns: Record<string, string[]>): Promise<Contents> {
+async function readContents(db: Db, columns: Record<string, string[]>): Promise<Contents> {
   const out: Contents = {};
   for (const [table, names] of Object.entries(columns)) {
     out[table] = await db.$queryRawUnsafe(`SELECT ${names.map((n) => `"${n}"`).join(', ')} FROM "${table}" ORDER BY 1`);
@@ -180,7 +180,7 @@ beforeAll(async () => {
   });
   tooEarly = userLogin(['--username', 'example'], 'made-up-password');
   // The same command the container runs before the server (see Dockerfile).
-  push = node(['node_modules/prisma/build/index.js', 'db', 'push', '--skip-generate']);
+  push = node(['node_modules/prisma/build/index.js', 'db', 'push']);
   if (push.status !== 0) return;
   afterPush = await withDb((db) => readContents(db, oldColumns));
   await startServer();

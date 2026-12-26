@@ -10,7 +10,9 @@ WORKDIR /app
 FROM base AS build
 
 COPY package.json package-lock.json ./
+COPY prisma.config.ts ./
 COPY prisma/schema.prisma ./prisma/
+COPY src/lib/databaseUrl.ts ./src/lib/
 RUN npm ci && npx prisma generate
 
 COPY tsconfig.json ./
@@ -35,7 +37,7 @@ FROM base
 # Everything here stays owned by root, so the app can't change its own code.
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist/web ./dist/web
-COPY package.json tsconfig.json ./
+COPY package.json tsconfig.json prisma.config.ts ./
 COPY prisma/schema.prisma ./prisma/
 COPY src ./src
 COPY public ./public
@@ -68,5 +70,5 @@ CMD ["sh", "-c", "\
       exit 1; \
     fi; \
   done; \
-  ./node_modules/.bin/prisma db push --skip-generate \
+  ./node_modules/.bin/prisma db push \
   && exec node --import tsx src/server.ts"]

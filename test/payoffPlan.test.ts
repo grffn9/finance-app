@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import type { Providers } from '../src/providers/registry.js';
 import type { DataProvider } from '../src/providers/types.js';
 import { estimateMonthlyAfterTaxCents } from '../src/simulation/tax.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const apiKey = 'k'.repeat(32);
 const encryptionKey = Buffer.alloc(32, 1).toString('base64');
 const env = loadEnv({ NODE_ENV: 'test', DATABASE_URL: process.env.DATABASE_URL, APP_API_KEY: apiKey, TOKEN_ENCRYPTION_KEY: encryptionKey });

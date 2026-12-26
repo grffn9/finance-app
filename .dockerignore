@@ -4,6 +4,7 @@
 !package.json
 !package-lock.json
 !tsconfig.json
+!prisma.config.ts
 !prisma/schema.prisma
 !public
 !src

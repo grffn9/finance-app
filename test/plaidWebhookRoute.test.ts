@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ import { fakeKeyClient, webhookKey } from './plaidWebhookFixtures.js';
 
 // The webhooks about revoked access are in plaidProvider.test.ts.
 
-const db = new PrismaClient();
+const db = createDb();
 const silent = { info() {}, warn() {}, error() {} };
 const env = loadEnv({
   NODE_ENV: 'test',

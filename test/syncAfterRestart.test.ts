@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startSyncScheduler, type SyncScheduler } from '../src/jobs/syncScheduler.js';
 import { TokenCipher } from '../src/lib/crypto.js';
@@ -42,7 +42,7 @@ describe('the first run after a start', () => {
 });
 
 describe('when the first run is due', () => {
-  const db = new PrismaClient();
+  const db = createDb();
   const now = Date.parse('2026-12-25T22:09:00Z');
   const service = (allowed: string[] | null = null) =>
     new SyncService(db, {} as Providers, new TokenCipher(Buffer.alloc(32, 1).toString('base64')), silent, allowed && new Set(allowed));

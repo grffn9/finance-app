@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
@@ -6,7 +6,7 @@ import type { NormalizedAccount } from '../src/domain/types.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const encryptionKey = Buffer.alloc(32, 1).toString('base64');
 const cipher = new TokenCipher(encryptionKey);
 

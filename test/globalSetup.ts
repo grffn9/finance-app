@@ -21,6 +21,6 @@ export default function setup() {
   const url = process.env.TEST_DATABASE_URL;
   const file = assertDisposableTestDb(url);
   // Creates the schema in the fresh, empty file.
-  execSync('npx prisma db push --skip-generate', { env: { ...process.env, DATABASE_URL: url }, stdio: 'pipe' });
+  execSync('npx prisma db push', { env: { ...process.env, DATABASE_URL: url }, stdio: 'pipe' });
   return () => rmSync(file, { force: true });
 }

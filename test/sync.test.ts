@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { NormalizedAccount, NormalizedDebtProfile, NormalizedTransaction, TransactionSyncResult } from '../src/domain/types.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
@@ -7,7 +7,7 @@ import { type DataProvider, ProviderError } from '../src/providers/types.js';
 import { DebtService } from '../src/services/debtService.js';
 import { SyncService } from '../src/services/syncService.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const cipher = new TokenCipher(Buffer.alloc(32, 1).toString('base64'));
 const silent = { info() {}, warn() {}, error() {} };
 

@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb, type Db } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { createServices } from '../src/container.js';
 import { DEMO_PASSWORD, seedDemo } from '../src/demo/seed.js';
 import { buildApp } from '../src/http/app.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const TODAY = new Date('2026-11-07T12:00:00Z');
 const env = loadEnv({
   NODE_ENV: 'test',
@@ -59,7 +59,7 @@ describe('seeding safety', () => {
     const racing = new Proxy(db, {
       get(target, prop, receiver) {
         if (prop !== '$transaction') return Reflect.get(target, prop, receiver);
-        return async (...args: Parameters<PrismaClient['$transaction']>) => {
+        return async (...args: Parameters<Db['$transaction']>) => {
           await target.user.create({ data: { displayName: 'Jordan' } });
           await target.simulationForm.create({ data: { id: 'household', formJson: '{"owner":"Jordan"}' } });
           return (target.$transaction as (...a: unknown[]) => Promise<unknown>)(...args);

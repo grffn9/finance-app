@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { hashPassword, verifyPassword } from '../src/lib/password.js';
 import type { Providers } from '../src/providers/registry.js';
 import { hashToken, SESSION_DAYS } from '../src/services/authService.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const apiKey = 'k'.repeat(32);
 const env = loadEnv({
   NODE_ENV: 'test',

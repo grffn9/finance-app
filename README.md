@@ -179,8 +179,8 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
   built on a Mac yet.
 - It runs as a single server process. Several instances would need a queue and a database lease in
   place of the in-process `KeyedSerializer`.
-- SQLite is the only database set up. For Postgres, change `provider` in `prisma/schema.prisma` and
-  switch from `db push` to `prisma migrate`.
+- SQLite is the only database set up. For Postgres, change `provider` in `prisma/schema.prisma`, run
+  `npx prisma generate`, put a `postgresql://` address in `DATABASE_URL`, and switch from `db push` to `prisma migrate`.
 
 ## How it was built
 

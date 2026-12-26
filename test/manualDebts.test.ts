@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import type { FastifyInstance } from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { createServices } from '../src/container.js';
 import { buildApp } from '../src/http/app.js';
 import type { Providers } from '../src/providers/registry.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const env = loadEnv({
   NODE_ENV: 'test',
   DATABASE_URL: process.env.DATABASE_URL,

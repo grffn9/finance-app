@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { createDb } from '../src/db.js';
 import { spawnSync } from 'node:child_process';
 import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { withHiddenPrompt } from '../src/lib/hiddenPrompt.js';
 import { AuthService } from '../src/services/authService.js';
 
-const db = new PrismaClient();
+const db = createDb();
 const auth = new AuthService(db);
 
 beforeEach(async () => {
