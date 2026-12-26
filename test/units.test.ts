@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { Plaid } from 'plaid';
 import { describe, expect, it } from 'vitest';
 import { tmpdir } from 'node:os';
 import { assertDisposableTestDb } from './globalSetup.js';
@@ -139,7 +140,8 @@ describe('Plaid mappers', () => {
       mask: '7777',
       type: 'depository',
       subtype: 'savings',
-      balances: { current: 5000, available: 5000, limit: null, iso_currency_code: 'USD', unofficial_currency_code: null, apy: 4.25 },
+      balances: { current: 5000, available: 5000, limit: null, iso_currency_code: 'USD', unofficial_currency_code: null },
+      apy: 4.25,
     } as never);
     expect(a.apyBps).toBe(425);
     const noApy = mapPlaidAccount({
@@ -244,7 +246,7 @@ describe('Plaid mappers', () => {
   });
 
   it('classifies errors', () => {
-    const err = (error_type: string, error_code: string) => ({ response: { data: { error_type, error_code, error_message: 'm' } } });
+    const err = (error_type: string, error_code: string) => new Plaid.BadRequestError({ error_type, error_code, error_message: 'm' } as Plaid.PlaidError);
     expect(toPlaidProviderError(err('ITEM_ERROR', 'ITEM_LOGIN_REQUIRED')).kind).toBe('reauth_required');
     expect(toPlaidProviderError(err('INVALID_INPUT', 'INVALID_ACCESS_TOKEN')).kind).toBe('disconnected');
     expect(toPlaidProviderError(err('RATE_LIMIT_EXCEEDED', 'TRANSACTIONS_LIMIT')).kind).toBe('rate_limited');
