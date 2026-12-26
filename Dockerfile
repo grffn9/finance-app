@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS base
+FROM node:26-bookworm-slim AS base
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends openssl ca-certificates \
@@ -21,12 +21,13 @@ RUN npm run web:build
 
 # Drop the dev dependencies, except tsx, which runs the server, and esbuild, its only dependency.
 # The Prisma CLI stays by itself, as an optional peer of @prisma/client.
+# Some npm versions leave tsx's .bin link behind when they prune and others remove it, so -f covers both.
 RUN mkdir /keep \
   && mv node_modules/tsx node_modules/esbuild node_modules/@esbuild /keep/ \
   && npm prune --omit=dev --no-audit --no-fund \
   && rm -rf node_modules/@esbuild \
   && mv /keep/* node_modules/ \
-  && ln -s ../tsx/dist/cli.mjs node_modules/.bin/tsx
+  && ln -sf ../tsx/dist/cli.mjs node_modules/.bin/tsx
 
 
 FROM base
