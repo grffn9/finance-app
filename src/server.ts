@@ -25,7 +25,12 @@ app.log.info(
 );
 
 // Background sync of every user's connections, alongside webhooks (SYNC_INTERVAL_MINUTES; 0 = off).
-const scheduler = startSyncScheduler({ intervalMinutes: env.SYNC_INTERVAL_MINUTES, sync: services.sync, log: app.log });
+const scheduler = startSyncScheduler({
+  intervalMinutes: env.SYNC_INTERVAL_MINUTES,
+  firstRunMs: await services.sync.firstSyncDelay(env.SYNC_INTERVAL_MINUTES),
+  sync: services.sync,
+  log: app.log,
+});
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, async () => {
