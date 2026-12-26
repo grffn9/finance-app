@@ -665,6 +665,41 @@ describe('Payment rules and sync', () => {
       expect(await irs.owed()).toBe(40_000);
     });
 
+    it.each([
+      ['unlinked by hand', null],
+      ['changed to a higher amount by the bank', 15_000],
+      ['changed to a lower amount by the bank', 4_000],
+    ])('keeps the typed balance when a re-imported payment whose link was confirmed by hand is %s', async (_name, amountCents) => {
+      const { irs, connectionId } = await correctedAfter('rule');
+      await call(alex, 'DELETE', `/api/connections/${connectionId}`);
+      const conn = await linkBank(alex.id);
+      bank.txns = [bankTxn('again', 'IRS USATAXPYMT', 10_000, { date: '2026-12-18' })];
+      await services.sync.syncConnection(conn);
+      const { id: paymentId } = await txnByExternal('again');
+      expect((await link(alex, paymentId, irs.id)).statusCode).toBe(200);
+      expect(await txnByExternal('again')).toMatchObject({ linkedDebtAccountId: irs.id, debtLinkSource: 'user' });
+      expect(await irs.owed()).toBe(40_000);
+
+      if (amountCents === null) {
+        expect((await link(alex, paymentId, null)).statusCode).toBe(200);
+      } else {
+        bank.txns.push(bankTxn('again', 'IRS USATAXPYMT', amountCents, { date: '2026-12-18' }));
+        expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true });
+        expect(await txnByExternal('again')).toMatchObject({ amountCents, linkedDebtAccountId: irs.id });
+      }
+      expect(await irs.owed()).toBe(40_000);
+    });
+
+    it('still puts back a payment linked by hand after the correction when that link is confirmed again', async () => {
+      const { irs, paymentId } = await correctedAfter('rule');
+      await link(alex, paymentId, null);
+      await link(alex, paymentId, irs.id);
+      await link(alex, paymentId, irs.id);
+      expect(await irs.owed()).toBe(30_000);
+      await link(alex, paymentId, null);
+      expect(await irs.owed()).toBe(40_000);
+    });
+
     it('puts back an earlier payment linked by hand since then when the bank removes it', async () => {
       const irs = await irsWithRule();
       on(12, 27);
@@ -697,7 +732,7 @@ describe('Payment rules and sync', () => {
         bank.txns.push({ ...bank.txns.at(-1)!, ...changes });
         expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true });
       };
-      return { irs, paymentId, resend };
+      return { irs, paymentId, connectionId: conn, resend };
     }
 
     it.each(['user', 'rule'] as const)('keeps the typed balance when an earlier payment (linked by %s) is unlinked by hand', async (how) => {

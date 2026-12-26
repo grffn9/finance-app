@@ -54,6 +54,8 @@ export class SyncService {
     private readonly providers: Providers,
     private readonly cipher: TokenCipher,
     private readonly log: Logger,
+    /** Who may sign in, in lower case, when Cloudflare Access is the only sign-in. Null when everyone with a profile may. */
+    private readonly allowedEmails: ReadonlySet<string> | null = null,
   ) {}
 
   /** Safe to call concurrently / repeatedly: calls for the same connection are serialized and coalesced. */
@@ -65,11 +67,18 @@ export class SyncService {
     return this.lastOutcome.get(connectionId)!;
   }
 
+  /**
+   * Syncs every bank, except those of people who can't sign in any more: they could neither see that it goes on nor stop it.
+   * Once they are allowed in again, the next sync picks up where the last one ended.
+   */
   async syncAll(): Promise<SyncOutcome[]> {
-    const connections = await this.db.connection.findMany({
-      where: { status: { in: ['active', 'error'] }, provider: { not: MANUAL_PROVIDER } },
-      select: { id: true },
-    });
+    const banks: Prisma.ConnectionWhereInput = { status: { in: ['active', 'error'] }, provider: { not: MANUAL_PROVIDER } };
+    const allowed = this.ownerAllowed();
+    const connections = await this.db.connection.findMany({ where: { ...banks, ...allowed }, select: { id: true } });
+    if (allowed) {
+      const skipped = (await this.db.connection.count({ where: banks })) - connections.length;
+      if (skipped > 0) this.log.info({ skipped }, 'banks not synced: their owners are not in ALLOWED_EMAILS');
+    }
     const results: SyncOutcome[] = [];
     // Sequential on purpose: a household's worth of connections doesn't need parallelism,
     // and it keeps us far from provider rate limits.
@@ -84,6 +93,21 @@ export class SyncService {
       }
     }
     return results;
+  }
+
+  /**
+   * How long after a start the first automatic sync is due, in ms: an interval after the bank that was synced longest ago,
+   * so that restarts don't put it off. At least a minute, so that a server that keeps crashing doesn't keep calling the banks,
+   * and at most the interval. A bank that fails for good (`error`) doesn't count, or every restart would sync.
+   */
+  async firstSyncDelay(intervalMinutes: number, now = Date.now()): Promise<number> {
+    const interval = intervalMinutes * 60_000;
+    const banks = await this.db.connection.findMany({
+      where: { status: 'active', provider: { not: MANUAL_PROVIDER }, ...this.ownerAllowed() },
+      select: { lastSyncedAt: true },
+    });
+    const due = banks.map((b) => (b.lastSyncedAt?.getTime() ?? 0) + interval - now);
+    return Math.max(60_000, Math.min(interval, ...due));
   }
 
   async syncByExternalId(provider: ProviderName, externalId: string): Promise<SyncOutcome | null> {
@@ -104,6 +128,11 @@ export class SyncService {
   }
 
   // ─── internals ──────────────────────────────────────────────────────────────
+
+  /** Limits a query to the banks of people who may sign in, or null when everyone may. */
+  private ownerAllowed(): Prisma.ConnectionWhereInput | null {
+    return this.allowedEmails && { user: { accessEmails: { some: { email: { in: [...this.allowedEmails] } } } } };
+  }
 
   private async syncOnce(connectionId: string): Promise<SyncOutcome> {
     const conn = await this.db.connection.findUnique({ where: { id: connectionId } });

@@ -25,7 +25,7 @@ Only `GET` and `HEAD` on `/healthz` and `/health` skip Access, for health checks
 | `SIGN_IN_WITH_ACCESS` | Optional. `true` replaces the app's own sign-in, see [below](#signing-in-with-cloudflare-only) |
 | `PUBLIC_BASE_URL` | The app's `https://` address. Without it the session cookie isn't marked `Secure`. The server refuses to start if it isn't an `http://` or `https://` address. |
 | `TZ` | Your time zone, for example `America/New_York`. It decides which day is today for due dates, budgets and the simulation. The default is UTC. |
-| `SYNC_INTERVAL_MINUTES` | For example `360`. The default, `0`, means no automatic sync, and webhooks don't work here (see below). |
+| `SYNC_INTERVAL_MINUTES` | For example `360`. An overdue sync runs a minute after a restart. The default, `0`, means no automatic sync, and webhooks don't work here (see below). |
 
 With only some of the Access values set, the server stops at startup and names the missing ones. With none of them and no `APP_ENV`, the app
 runs without Access, as it does at home. The startup log line says `"cloudflareAccess":"on"` or `"off"`.
@@ -41,7 +41,9 @@ With `SIGN_IN_WITH_ACCESS=true` nobody has an app password. The email Cloudflare
 - **What you give up:** whoever can sign in to Cloudflare as you sees your bank data. With emailed codes, that's anyone who can read your email.
 - **Who sees whom:** people don't see that others exist until someone shares something. What is shared, everyone sees.
 - **Adding and removing people:** change `ALLOWED_EMAILS` and your Access policy. The Members page and the login form are gone. Somebody
-  you remove can't get in any more, but their records stay, and their banks keep syncing.
+  you remove can't get in any more, and their banks stop syncing. Their records stay, what they shared stays shared, and
+  the app keeps its access to their banks. So have them remove their banks on the Accounts page first, which ends that access
+  and deletes the banks' records. If you add them again, syncing goes on where it stopped.
 - **Logging out** signs you out of every site behind the same Cloudflare team.
 
 **Do this first if you already have a profile**, or signing in gives you a new, empty one. Tie your email to it while the app runs:
