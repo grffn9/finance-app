@@ -1,4 +1,4 @@
-import type { Env } from './config/env.js';
+import { accessSettings, type Env } from './config/env.js';
 import { createDb, type Db } from './db.js';
 import { TokenCipher } from './lib/crypto.js';
 import { createProviders, type Providers } from './providers/registry.js';
@@ -44,7 +44,7 @@ export function createServices(env: Env, log: Logger, overrides: ServiceOverride
   const db = overrides.db ?? createDb();
   const providers = overrides.providers ?? createProviders(env);
   const cipher = new TokenCipher(env.TOKEN_ENCRYPTION_KEY);
-  const sync = new SyncService(db, providers, cipher, log);
+  const sync = new SyncService(db, providers, cipher, log, env.SIGN_IN_WITH_ACCESS ? (accessSettings(env)?.allowedEmails ?? null) : null);
   const debts = new DebtService(db);
   const profile = new ProfileService(db);
   const spending = new SpendingService(db, debts);

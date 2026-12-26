@@ -41,7 +41,9 @@ With `SIGN_IN_WITH_ACCESS=true` nobody has an app password. The email Cloudflare
 - **What you give up:** whoever can sign in to Cloudflare as you sees your bank data. With emailed codes, that's anyone who can read your email.
 - **Who sees whom:** people don't see that others exist until someone shares something. What is shared, everyone sees.
 - **Adding and removing people:** change `ALLOWED_EMAILS` and your Access policy. The Members page and the login form are gone. Somebody
-  you remove can't get in any more, but their records stay, and their banks keep syncing.
+  you remove can't get in any more, and their banks stop syncing. Their records stay, what they shared stays shared, and
+  the app keeps its access to their banks. So have them remove their banks on the Accounts page first, which ends that access
+  and deletes the banks' records. If you add them again, syncing goes on where it stopped.
 - **Logging out** signs you out of every site behind the same Cloudflare team.
 
 **Do this first if you already have a profile**, or signing in gives you a new, empty one. Tie your email to it while the app runs:
