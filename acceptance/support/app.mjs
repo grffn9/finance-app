@@ -82,7 +82,7 @@ export async function startApp(options = {}) {
     ...options.env,
   };
 
-  run('npx', ['prisma', 'db', 'push', '--skip-generate', '--accept-data-loss'], { env });
+  run('npx', ['prisma', 'db', 'push'], { env });
 
   const nodeArgs = ['--import', 'tsx'];
   if (options.fakePlaidUrl) nodeArgs.push('--import', pathToFileURL(join(REPO, 'acceptance/support/plaidRedirect.mjs')).href);
