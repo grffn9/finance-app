@@ -327,7 +327,7 @@ export class SpendingService {
       this.db.transaction.findMany({
         where: { AND: [visibleTransactions(viewer, scope, ownerFilter), { pending: false, date: { gte: minDate, lte: asOf } }] },
         select: {
-          userId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, categoryTargetId: true,
+          userId: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, categoryTargetId: true,
           categorySource: true, linkedDebtAccountId: true, splits: { select: { categoryTargetId: true, amountCents: true } },
           account: { select: { userId: true, connection: { select: { userId: true } } } },
         },

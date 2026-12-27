@@ -2,7 +2,7 @@
 // cycle" status covers, and which saved auto-link rule links a synced payment. Deterministic text and
 // amount matching only (no AI). Pure, with no server imports, so the web fakes use the same rules.
 
-import { ruleMatches } from './categorization.js';
+import { isOwnCharge, ruleMatches } from './categorization.js';
 
 /** Who linked a payment to a debt: the owner by hand, or a saved rule during sync. */
 export type DebtLinkSource = 'user' | 'rule';
@@ -18,11 +18,11 @@ interface PaymentLike {
 
 /**
  * The amount a transaction paid toward `debtAccountId`, in positive cents, or null when it isn't a
- * payment: money out of any account (or logged by hand), or money in on the debt's own account (a
- * card or loan showing the payment it received).
+ * payment: money out of any other account (or logged by hand), or money in on the debt's own account (a
+ * card or loan showing the payment it received). Money out on the debt's own account is a charge.
  */
 export function paymentCents(tx: PaymentLike, debtAccountId: string): number | null {
-  if (tx.amountCents > 0) return tx.amountCents;
+  if (tx.amountCents > 0) return isOwnCharge(tx, debtAccountId) ? null : tx.amountCents;
   if (tx.amountCents < 0 && tx.accountId === debtAccountId) return -tx.amountCents;
   return null;
 }

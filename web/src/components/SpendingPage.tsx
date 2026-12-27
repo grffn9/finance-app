@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { suggestRulePattern } from '../../../src/domain/categorization';
+import { isOwnCharge, suggestRulePattern } from '../../../src/domain/categorization';
 import { payeeOf } from '../../../src/domain/recurring';
 import { isIsoCalendarDay, isoDayToUtcDate, localIsoDay } from '../../../src/domain/spending';
 import type { Api } from '../api';
@@ -890,6 +890,8 @@ function LinkDebtModal({ tx, debts, onSubmit, onCancel }: {
   onSubmit: (values: LinkValues) => Promise<void>;
   onCancel: () => void;
 }) {
+  // A charge on a card isn't a payment to that card.
+  const linkable = debts?.filter((d) => !isOwnCharge(tx, d.accountId)) ?? [];
   const [debtId, setDebtId] = useState(() => (tx.linkedDebtAccountId !== null && debts?.some((d) => d.accountId === tx.linkedDebtAccountId) ? tx.linkedDebtAccountId : ''));
   const [ruleOn, setRuleOn] = useState(false);
   const [pattern, setPattern] = useState(() => suggestRulePattern(tx));
@@ -923,12 +925,13 @@ function LinkDebtModal({ tx, debts, onSubmit, onCancel }: {
         {formatCents(tx.amountCents)} on {fmtTxDay(tx.date)} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}. A linked payment isn't counted as spending, and on a debt you added by hand it comes off the balance.
       </p>
       {debts !== null && debts.length === 0 && <p className="notice notice-warn small">You have no debts to link it to yet. Add one on Accounts, or connect a bank.</p>}
+      {debts !== null && debts.length > 0 && linkable.length === 0 && <p className="notice notice-warn small">This is a charge on your only debt, not a payment to it.</p>}
       <div className="terms-grid">
         <Field label="Debt">
           {(id) => (
             <select id={id} value={debtId} onChange={(e) => setDebtId(e.target.value)} autoFocus>
               <option value="">Choose a debt…</option>
-              {(debts ?? []).map((d) => (
+              {linkable.map((d) => (
                 <option key={d.accountId} value={d.accountId}>
                   {d.name} · {formatCents(d.balanceOwedCents)}
                 </option>

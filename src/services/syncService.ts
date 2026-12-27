@@ -16,7 +16,7 @@ import type { Providers } from '../providers/registry.js';
 import { type DataProvider, ProviderError, type ProviderCredentials } from '../providers/types.js';
 import { changeSplitAmount, loadAutoCategorizer } from './categorizationService.js';
 import { paidOffChange } from '../domain/debtPayments.js';
-import { changeLinkedAmount, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
+import { changeLinkedAmount, clearOwnChargeLinks, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
 import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
 
 type Tx = Prisma.TransactionClient;
@@ -241,6 +241,9 @@ export class SyncService {
       where: { connectionId: conn.id, externalId: { notIn: [...accountIds.keys()] } },
       data: { isClosed: true },
     });
+
+    // Links older versions made from a charge to the card it is on. Before the rows below, so one sent again is filed as a purchase.
+    await clearOwnChargeLinks(tx, accountIds.values());
 
     // The owner's saved merchant/description rules file new purchases (plain text matching, no AI).
     // Inside this DB transaction, so a sync that fails leaves no half-categorized rows behind.

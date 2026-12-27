@@ -4,6 +4,7 @@ import type { Db } from '../db.js';
 import { type BillInput, buildHouseholdPlan, currentPeriod, householdDebts, type PlanExtras, type PlanInput, whatIf } from '../domain/householdPlan.js';
 import type { BonusAllocation, HouseholdPlanResponse, PlanFundKind, PlanPayFrequency, PlanStrategyId, WhatIfResult } from '../domain/householdPlanTypes.js';
 import { API_KEY_VIEWER, ownedAccount, sharedAccount } from '../domain/ownership.js';
+import { paidDebtId, type StoredDebtLink } from '../domain/categorization.js';
 import { paymentCents } from '../domain/debtPayments.js';
 import { addDays, addMonths, type RecurringCadence } from '../domain/recurring.js';
 import { isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, type TargetCadence } from '../domain/spending.js';
@@ -205,7 +206,7 @@ export class HouseholdPlanService {
       this.db.transaction.aggregate({ where: { accountId: { in: spendingIds } }, _min: { date: true } }),
       this.db.transaction.findMany({
         where: { recurringSeriesId: { in: bills.map((b) => b.id) }, pending: false, date: { gte: addDays(today, -BILL_PAYMENT_DAYS) } },
-        select: { recurringSeriesId: true, date: true, description: true, merchantName: true, category: true, linkedDebtAccountId: true, categoryTargetId: true },
+        select: { recurringSeriesId: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, linkedDebtAccountId: true, categoryTargetId: true },
         orderBy: [{ date: 'desc' }, { id: 'desc' }],
       }),
       this.db.transaction.findMany({
@@ -218,7 +219,10 @@ export class HouseholdPlanService {
       }))),
     ]);
     // A link to a debt that isn't shared must not show, not even through a total.
-    const sharedLink = (debtId: string | null) => (debtId !== null && sharedIds.has(debtId) ? debtId : null);
+    const sharedLink = (t: StoredDebtLink) => {
+      const debtId = paidDebtId(t);
+      return debtId !== null && sharedIds.has(debtId) ? debtId : null;
+    };
 
     const input: PlanInput = {
       today,
@@ -241,7 +245,7 @@ export class HouseholdPlanService {
       bills: bills.map((b): BillInput => ({
         id: b.id, payee: b.payee, cadence: b.cadence as RecurringCadence, expectedAmountCents: b.expectedAmountCents, amountToleranceCents: b.amountToleranceCents,
         lastPaidDate: b.lastPaidDate, lastPaidCents: b.lastPaidCents, nextDueDate: b.nextDueDate!,
-        payments: billPayments.filter((p) => p.recurringSeriesId === b.id).map(({ recurringSeriesId: _, ...p }) => ({ ...p, linkedDebtAccountId: sharedLink(p.linkedDebtAccountId) })),
+        payments: billPayments.filter((p) => p.recurringSeriesId === b.id).map(({ recurringSeriesId: _, ...p }) => ({ ...p, linkedDebtAccountId: sharedLink(p) })),
       })),
       debts: debts.map((d) => ({
         ...d,
@@ -252,7 +256,7 @@ export class HouseholdPlanService {
         periodStart: c.periodStart, itemKey: c.itemKey, amountCents: c.amountCents, doneBy: c.user.displayName, day: localIsoDay(c.createdAt), settled: settled(c.createdAt),
       })),
       cards: cardsWithStart,
-      transactions: transactions.map((t) => ({ ...t, accountId: t.accountId!, onCard: cardIds.has(t.accountId!), linkedDebtAccountId: sharedLink(t.linkedDebtAccountId) })),
+      transactions: transactions.map((t) => ({ ...t, accountId: t.accountId!, onCard: cardIds.has(t.accountId!), linkedDebtAccountId: sharedLink(t) })),
       dataSince: oldest._min.date,
       staleBanks: [...new Set(accounts.filter((a) => a.connection.status !== 'active').map((a) => a.connection.institutionName))],
     };

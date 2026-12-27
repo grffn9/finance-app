@@ -1,5 +1,5 @@
 import type { Db } from '../db.js';
-import { type CategorySource, type SpendingExclusion, spendingExclusion } from '../domain/categorization.js';
+import { type CategorySource, paidDebtId, type SpendingExclusion, spendingExclusion } from '../domain/categorization.js';
 import type { DebtLinkSource } from '../domain/debtPayments.js';
 import type { RecurringCadence } from '../domain/recurring.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
@@ -340,8 +340,10 @@ export class RecordsService {
       const accountShared = account ? account.isShared || account.connection.isShared : false;
       const showAccount = account ? canRead(viewer, ownerId, accountShared) : false;
       const showTarget = canSee(categoryTarget);
-      const showDebt = linkedDebt
-        ? canRead(viewer, linkedDebt.userId ?? linkedDebt.connection.userId, linkedDebt.isShared || linkedDebt.connection.isShared)
+      // A charge linked to the card it is on isn't a payment: it reads as not linked.
+      const paidDebt = paidDebtId(t) === null ? null : linkedDebt;
+      const showDebt = paidDebt
+        ? canRead(viewer, paidDebt.userId ?? paidDebt.connection.userId, paidDebt.isShared || paidDebt.connection.isShared)
         : false;
       const showBill = recurringSeries ? canRead(viewer, recurringSeries.userId, recurringSeries.isShared && recurringSeries.status === 'active') : false;
       return {
@@ -358,8 +360,8 @@ export class RecordsService {
         categorySource: t.categorySource as CategorySource | null,
         spendingExclusion: spendingExclusion(t, matches.get(ownerId)),
         linkedDebtAccountId: showDebt ? t.linkedDebtAccountId : null,
-        linkedDebtName: showDebt && linkedDebt ? linkedDebt.name : null,
-        debtLinkSource: t.debtLinkSource as DebtLinkSource | null,
+        linkedDebtName: showDebt && paidDebt ? paidDebt.name : null,
+        debtLinkSource: linkedDebt && !paidDebt ? null : (t.debtLinkSource as DebtLinkSource | null),
         recurringSeriesId: showBill ? t.recurringSeriesId : null,
         recurringCadence: showBill && recurringSeries ? (recurringSeries.cadence as RecurringCadence) : null,
         accountShared,

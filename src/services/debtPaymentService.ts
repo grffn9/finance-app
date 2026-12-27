@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { matchKey, RULE_FIELDS, type RuleField } from '../domain/categorization.js';
+import { isOwnCharge, matchKey, RULE_FIELDS, type RuleField } from '../domain/categorization.js';
 import { type DebtLinkSource, MAX_TOLERANCE_CENTS, paidOffChange, paymentCents, pickDebtLinkRule } from '../domain/debtPayments.js';
 import { ownedAccount, type Viewer } from '../domain/ownership.js';
 import { localIsoDay } from '../domain/spending.js';
@@ -247,6 +247,20 @@ export async function unlinkPayment(tx: Tx, transactionId: string, now: Date, so
 }
 
 /**
+ * Clears links that name the account the charge itself is on, saved before they were refused: the
+ * purchase stays, as spending. Only synced accounts have transactions, so no balance added by hand
+ * moves. The source goes too, so a rule for another debt may still link the charge.
+ */
+export async function clearOwnChargeLinks(tx: Tx, accountIds: Iterable<string>): Promise<void> {
+  for (const accountId of accountIds) {
+    await tx.transaction.updateMany({
+      where: { accountId, linkedDebtAccountId: accountId, amountCents: { gt: 0 } },
+      data: { linkedDebtAccountId: null, debtLinkSource: null, debtLinkRuleId: null, debtLinkAppliedCents: null, debtLinkedAt: null },
+    });
+  }
+}
+
+/**
  * Moves a linked payment to a new amount, keeping its link: on a debt added by hand, the difference
  * comes off the balance or goes back on (never below 0). It is unlinked when the new amount is no
  * longer a payment. The balance stays when it doesn't count the payment (null applied) or was typed in
@@ -320,6 +334,9 @@ export class DebtPaymentService {
       where: { id: transactionId },
       select: { id: true, amountCents: true, accountId: true, date: true, linkedDebtAccountId: true },
     });
+    if (debt && isOwnCharge(payment, debt.id)) {
+      throw new HttpError(400, 'This is a charge on that debt, not a payment to it. Link the payment from the account it was paid from, or the payment the debt received');
+    }
     if (debt && paymentCents(payment, debt.id) === null) {
       throw new HttpError(400, 'Only payments can be linked to a debt: money out of an account, or a payment the debt itself received');
     }
