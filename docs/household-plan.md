@@ -76,7 +76,7 @@ missing an APR or minimum; a bank that needs reconnecting. Plain sentences, no b
 **What if.** Before and after for removing debts at a cash cost, ending an income, cutting spending, extra debt money
 or a lump sum. `extraDebtMonthlyCents` is on top of the plan's own extra, and spending can't be cut by more than bills and
 everyday targets add up to. A removed or paid-off debt's minimum becomes money left over. Nothing is saved. Payoff uses
-`simulatePlan` (`src/domain/payoff.ts`).
+`simulatePlan` (`src/domain/payoff.ts`), so a card's separate balances are charged their own APRs as on the Debt Payoff page.
 
 The plan never moves money. It lists what to pay, and people pay it themselves.
 

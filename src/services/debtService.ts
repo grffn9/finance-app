@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import type { Prisma } from '@prisma/client';
 import { API_KEY_VIEWER, ownedAccount, type Scope, type Viewer, visibleAccounts } from '../domain/ownership.js';
-import { DEBT_ACCOUNT_TYPES, MANUAL_INSTITUTION_NAME, MANUAL_PROVIDER, type AccountType } from '../domain/types.js';
+import { DEBT_ACCOUNT_TYPES, MANUAL_INSTITUTION_NAME, MANUAL_PROVIDER, type AccountType, type NormalizedApr } from '../domain/types.js';
+import { parseAprs } from '../domain/aprs.js';
 import { cycleStatus, isPaidOff, paymentCents } from '../domain/debtPayments.js';
 import { localIsoDay } from '../domain/spending.js';
 
@@ -28,6 +29,8 @@ export interface DebtView {
   balanceAsOf: Date | null;
   aprBps: number | null;
   aprSource: TermSource;
+  /** The APRs the bank reports for separate balances. A typed APR (`aprSource` manual) replaces them in the payoff plan. */
+  aprs: NormalizedApr[];
   minimumPaymentCents: number | null;
   minimumPaymentSource: TermSource;
   nextPaymentDueDate: string | null;
@@ -170,6 +173,7 @@ export class DebtService {
         balanceAsOf: a.balanceAsOf,
         aprBps,
         aprSource,
+        aprs: parseAprs(p?.aprsJson),
         minimumPaymentCents,
         minimumPaymentSource,
         nextPaymentDueDate,

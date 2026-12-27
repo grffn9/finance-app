@@ -23,7 +23,7 @@ import type {
   WhatIfOutcome,
   WhatIfResult,
 } from './householdPlanTypes.js';
-import { allocatePayments, type PlanDebt, planMonth, simulatePlan, strategyOrder } from './payoff.js';
+import { afterPayment, allocatePayments, type PlanDebt, planMonth, type PlanTerms, simulatePlan, strategyOrder, toPlanDebt } from './payoff.js';
 import { addCadence, addDays, addMonths, daysBetween, defaultToleranceCents, OVERDUE_GRACE_DAYS, type RecurringCadence } from './recurring.js';
 import { paycheckMonthlyCents } from './spending.js';
 
@@ -84,12 +84,8 @@ export interface BillInput {
 }
 
 /** A shared debt: a DebtView (src/services/debtService.ts) plus the payments linked to it. */
-export interface HouseholdDebt {
-  accountId: string;
+export interface HouseholdDebt extends PlanTerms {
   name: string;
-  balanceOwedCents: number | null;
-  aprBps: number | null;
-  minimumPaymentCents: number | null;
   nextPaymentDueDate: string | null;
   /** "manual" when the due date is the owner's "due on the Nth" rule, which moves on by itself once it passes. */
   dueDateSource: 'provider' | 'manual' | null;
@@ -399,13 +395,7 @@ const fundRoom = (f: FundInput) => f.targetCents - f.savedCents;
 /** Tax first: it is owed whatever else happens. */
 const fundOrder = <F extends Pick<FundInput, 'kind'>>(funds: readonly F[]) => [...funds].sort((a, b) => Number(b.kind === 'tax') - Number(a.kind === 'tax'));
 
-const toPlanDebts = (debts: readonly HouseholdDebt[]): PlanDebt[] =>
-  debts.map((d) => ({
-    accountId: d.accountId,
-    balanceCents: Math.max(0, d.balanceOwedCents ?? 0),
-    aprBps: d.aprBps ?? 0,
-    minimumPaymentCents: Math.max(0, d.minimumPaymentCents ?? 0),
-  }));
+const toPlanDebts = (debts: readonly HouseholdDebt[]): PlanDebt[] => debts.map(toPlanDebt);
 const owedCents = (debts: readonly HouseholdDebt[]) => sum(debts, (d) => Math.max(0, d.balanceOwedCents ?? 0));
 
 function targetDebt(debts: readonly HouseholdDebt[], strategy: PlanStrategyId) {
@@ -692,7 +682,8 @@ export function whatIf(input: PlanInput, change: WhatIfInput): WhatIfResult {
     if (lumpUsedCents > 0) {
       // The lump sum goes to the target debt, and on to the next ones once that is paid.
       const paid = allocatePayments(debts.map((d) => ({ ...d, minimumPaymentCents: 0 })), lumpUsedCents, i.strategyId);
-      debts = debts.map((d) => ({ ...d, balanceCents: d.balanceCents - (paid.get(d.accountId) ?? 0) }));
+      // It comes on top of the minimums, so all of it goes to a card's highest APR first.
+      debts = debts.map((d) => ({ ...afterPayment({ ...d, minimumPaymentCents: 0 }, paid.get(d.accountId) ?? 0), minimumPaymentCents: d.minimumPaymentCents }));
     }
     const balances = new Map(debts.map((d) => [d.accountId, d.balanceCents]));
     // Someone else's debts aren't in `balances`, and never count; a debt with no balance reported stays unknown.

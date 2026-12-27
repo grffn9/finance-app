@@ -396,6 +396,13 @@ describe('what if', () => {
     expect(left({ cutSpendingMonthlyCents: 900_000 })).toBe(20_000);
     expect(left({ extraDebtMonthlyCents: 5_000 })).toBe(-5_000);
   });
+  it("charges a card's separate balances their own APRs, and puts a lump sum on the highest first", () => {
+    const aprs = [{ type: 'balance_transfer_apr', bps: 0, balanceSubjectCents: 800_000 }, { type: 'purchase_apr', bps: 1999, balanceSubjectCents: 100_000 }];
+    const card = debt({ accountId: 'card', name: 'Card', balanceOwedCents: 900_000, aprBps: 1999, aprSource: 'provider', aprs, minimumPaymentCents: 600_000 });
+    const { before, after } = whatIf(input({ debts: [card] }), { lumpSumCents: 100_000 });
+    expect(before.totalInterestCents).toBe(1_666);
+    expect(after.totalInterestCents).toBe(0);
+  });
   it('puts a lump sum on the target debt and rolls the rest on, using no more than is owed', () => {
     const i = input({ debts: [debt({ accountId: 'a', aprBps: 2_000, balanceOwedCents: 50_000 }), debt({ accountId: 'b', balanceOwedCents: 100_000 })] });
     const part = whatIf(i, { lumpSumCents: 80_000 });
