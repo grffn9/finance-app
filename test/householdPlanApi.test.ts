@@ -300,6 +300,22 @@ describe('the figures', () => {
     expect(plan!.payday.find((i) => i.key === `debt:${ids.loan}`)).toMatchObject({ dueDate: '2027-02-28', amountCents: 20_000, done: false });
   });
 
+  it('count a card purchase whose stored link names that card as spending, not as a payment on the card', async () => {
+    const ids = await bank(alex, 'Alex', true);
+    await ok(alex, 'POST', '/join');
+    await ok(alex, 'POST', '/incomes', income);
+    await db.manualDebtTerms.create({ data: { accountId: ids.card, minimumPaymentCents: 3_000 } });
+    // The bill is paid on the card too: that doesn't make it a payment on the card.
+    const rent = await db.recurringSeries.findFirstOrThrow({ where: { userId: alex.id } });
+    const charge = { userId: alex.id, accountId: ids.card, amountCents: rent.expectedAmountCents, date: '2026-11-29', description: rent.payee, recurringSeriesId: rent.id };
+    await db.transaction.create({ data: { ...charge, externalId: 'rent-on-card' } });
+    const before = await ok(alex, 'PATCH', '', { startDate: PERIOD });
+    expect(before.safeToSpend.newCardPurchasesCents).toBe(4_000);
+
+    await db.transaction.updateMany({ where: { accountId: ids.card, amountCents: { gt: 0 } }, data: { linkedDebtAccountId: ids.card, debtLinkSource: 'rule' } });
+    expect(await planOf(alex)).toEqual(before);
+  });
+
   it('answer what-if without saving anything', async () => {
     const ids = await bank(alex, 'Alex', true);
     await ok(alex, 'POST', '/join');

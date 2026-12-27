@@ -107,6 +107,17 @@ describe('Categorization rules and exclusions (pure)', () => {
     expect(spendingExclusion({ ...tx('TRADER JOES #123'), category: 'GENERAL_MERCHANDISE' }, ['irs usataxpymt'])).toBeNull();
   });
 
+  it('ignores a stored link from a charge to the card it is on, but not a real payment', () => {
+    const linked = (accountId: string | null, amountCents: number, category: string | null = null) =>
+      spendingExclusion({ description: 'APPLE STORE', merchantName: null, category, accountId, amountCents, linkedDebtAccountId: 'card' });
+    expect(linked('card', 99_900)).toBeNull();
+    expect(linked('card', 99_900, 'LOAN_PAYMENTS')).toBe('debtPayment'); // the bank's own word still counts
+    expect(linked('card', -99_900)).toBe('debtPayment'); // the payment the card received
+    expect(linked('checking', 99_900)).toBe('debtPayment');
+    expect(linked('other_card', 99_900)).toBe('debtPayment'); // a balance transfer
+    expect(linked(null, 99_900)).toBe('debtPayment'); // logged by hand
+  });
+
   it('checks split lines against the amount and suggests rule text from a description', () => {
     expect(splitError(10_000, [{ amountCents: 6_000 }, { amountCents: 4_000 }])).toBeNull();
     expect(splitError(-10_000, [{ amountCents: -6_000 }, { amountCents: -4_000 }])).toBeNull();

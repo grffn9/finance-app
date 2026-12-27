@@ -173,6 +173,14 @@ describe('summarizeSpending', () => {
     expect(summarizeSpending(txns, today)!.months.at(-1)).toEqual({ month: '2026-10', essentialCents: 57_000, discretionaryCents: 0 });
   });
 
+  it('counts a purchase whose stored link names the card it is on', () => {
+    const txns = [
+      spend('2026-10-03', 50_000, 'RENT_AND_UTILITIES'),
+      { ...spend('2026-10-15', 40_000, 'GENERAL_SERVICES'), accountId: 'card', linkedDebtAccountId: 'card' },
+    ];
+    expect(summarizeSpending(txns, today)!.months.at(-1)).toEqual({ month: '2026-10', essentialCents: 90_000, discretionaryCents: 0 });
+  });
+
   it('ignores blank payment-match text rather than matching everything', () => {
     const s = summarizeSpending([spend('2026-10-03', 50_000, 'RENT_AND_UTILITIES')], today, ['  ']);
     expect(s!.essentialMonthlyCents).toBe(50_000);
