@@ -23,7 +23,7 @@ import type {
   WhatIfOutcome,
   WhatIfResult,
 } from './householdPlanTypes.js';
-import { allocatePayments, type PlanDebt, planMonth, simulatePlan, strategyOrder } from './payoff.js';
+import { afterPayment, allocatePayments, type PlanDebt, planMonth, type PlanTerms, simulatePlan, strategyOrder, toPlanDebt } from './payoff.js';
 import { addCadence, addDays, addMonths, daysBetween, defaultToleranceCents, OVERDUE_GRACE_DAYS, type RecurringCadence } from './recurring.js';
 import { paycheckMonthlyCents } from './spending.js';
 
@@ -83,13 +83,9 @@ export interface BillInput {
   payments: readonly BillPayment[];
 }
 
-/** A shared debt: a DebtView (src/services/debtService.ts) plus the payments linked to it. */
-export interface HouseholdDebt {
-  accountId: string;
+/** A shared debt: a DebtView (src/services/debtService.ts) plus the payments linked to it, each counted once (`linkedPayments`). */
+export interface HouseholdDebt extends PlanTerms {
   name: string;
-  balanceOwedCents: number | null;
-  aprBps: number | null;
-  minimumPaymentCents: number | null;
   nextPaymentDueDate: string | null;
   /** "manual" when the due date is the owner's "due on the Nth" rule, which moves on by itself once it passes. */
   dueDateSource: 'provider' | 'manual' | null;
@@ -299,6 +295,18 @@ interface DueContext {
   period: PlanPeriod;
   horizon: string;
   checks: readonly CheckInput[];
+  incomes: readonly IncomeInput[];
+}
+
+/**
+ * The last day a tick covers: the end of the pay period it was made in, because that period's list asked for
+ * everything due by then and nothing later. Only the period's start is stored, so the end comes from the paydays as
+ * they are set up now; when they give none, it is the day of the tick.
+ */
+function tickCoversThrough(check: CheckInput, { incomes, today }: Pick<DueContext, 'incomes' | 'today'>): string {
+  const from = addDays(check.day, 1);
+  const next = soonestOf(incomes.filter((i) => hasStarted(i, today)).map((i) => paydaysBetween(i, from, addDays(from, 31))[0] ?? null));
+  return next === null ? check.day : addDays(next, -1);
 }
 
 /**
@@ -321,14 +329,16 @@ function billDues(bill: BillInput, { today, startDate, horizon, checks }: DueCon
 }
 
 /** A debt's minimums up to the horizon, with the current one's paid state from the debt's own payment cycle. */
-function debtDues(debt: HouseholdDebt, { today, startDate, period, horizon, checks }: DueContext): Due[] {
+function debtDues(debt: HouseholdDebt, ctx: DueContext): Due[] {
+  const { today, startDate, period, horizon, checks } = ctx;
   const minimum = minimumDue(debt);
   if (minimum === 0) return [];
   const key = `debt:${debt.accountId}`;
   const ticks = checks.filter((c) => c.itemKey === key);
   const tickedNow = ticks.some((c) => c.periodStart === period.start);
+  const tickedEarlier = (due: string) => ticks.some((c) => tickCoversThrough(c, ctx) >= due);
   const dueAway = (due: string, months: number) => shiftDueDate(due, months, debt.manualPaymentDueDay);
-  const isTicked = (due: string) => due <= period.end && (tickedNow || (due < period.start && ticks.some((c) => c.day > dueAway(due, -1))));
+  const isTicked = (due: string) => due <= period.end && (tickedNow || (due < period.start && tickedEarlier(due)));
   const make = (dueDate: string | null, chargeOn: string, paidByBank: boolean, ticked: boolean, amountCents = minimum): Due => ({
     key, kind: 'debt', label: debt.name, amountCents, dueDate, chargeOn: laterOf(chargeOn, today), paidByBank, ticked,
   });
@@ -339,9 +349,9 @@ function debtDues(debt: HouseholdDebt, { today, startDate, period, horizon, chec
 
   if (due === null) {
     // No due date: one minimum per calendar month, wanted now, and the next on the first of each month.
-    const out = [make(null, today, debt.paidThisCycle, tickedNow || ticks.some((c) => c.day >= debt.cycleStart), partly)];
+    const out = [make(null, today, debt.paidThisCycle, tickedNow || tickedEarlier(debt.cycleStart), partly)];
     const nextCycle = addDays(debt.cycleEnd, 1);
-    for (let n = 0, day = nextCycle; day <= horizon; day = addMonths(nextCycle, ++n)) out.push(make(day, day, false, false));
+    for (let n = 0, day = nextCycle; day <= horizon; day = addMonths(nextCycle, ++n)) out.push(make(day, day, false, isTicked(day)));
     return out;
   }
 
@@ -385,13 +395,7 @@ const fundRoom = (f: FundInput) => f.targetCents - f.savedCents;
 /** Tax first: it is owed whatever else happens. */
 const fundOrder = <F extends Pick<FundInput, 'kind'>>(funds: readonly F[]) => [...funds].sort((a, b) => Number(b.kind === 'tax') - Number(a.kind === 'tax'));
 
-const toPlanDebts = (debts: readonly HouseholdDebt[]): PlanDebt[] =>
-  debts.map((d) => ({
-    accountId: d.accountId,
-    balanceCents: Math.max(0, d.balanceOwedCents ?? 0),
-    aprBps: d.aprBps ?? 0,
-    minimumPaymentCents: Math.max(0, d.minimumPaymentCents ?? 0),
-  }));
+const toPlanDebts = (debts: readonly HouseholdDebt[]): PlanDebt[] => debts.map(toPlanDebt);
 const owedCents = (debts: readonly HouseholdDebt[]) => sum(debts, (d) => Math.max(0, d.balanceOwedCents ?? 0));
 
 function targetDebt(debts: readonly HouseholdDebt[], strategy: PlanStrategyId) {
@@ -407,7 +411,7 @@ interface Schedules {
 
 function schedules(input: PlanInput, period: PlanPeriod): Schedules {
   const horizon = laterOf(addDays(input.today, PROJECTION_DAYS - 1), period.nextPayday);
-  const ctx: DueContext = { today: input.today, startDate: input.startDate, period, horizon, checks: input.checks };
+  const ctx: DueContext = { today: input.today, startDate: input.startDate, period, horizon, checks: input.checks, incomes: input.incomes };
   const dues = [
     ...billsWithoutDebtPayments(input.bills, input.debts).flatMap((b) => billDues(b, ctx)),
     ...householdDebts(input.debts).flatMap((d) => debtDues(d, ctx)),
@@ -678,7 +682,8 @@ export function whatIf(input: PlanInput, change: WhatIfInput): WhatIfResult {
     if (lumpUsedCents > 0) {
       // The lump sum goes to the target debt, and on to the next ones once that is paid.
       const paid = allocatePayments(debts.map((d) => ({ ...d, minimumPaymentCents: 0 })), lumpUsedCents, i.strategyId);
-      debts = debts.map((d) => ({ ...d, balanceCents: d.balanceCents - (paid.get(d.accountId) ?? 0) }));
+      // It comes on top of the minimums, so all of it goes to a card's highest APR first.
+      debts = debts.map((d) => ({ ...afterPayment({ ...d, minimumPaymentCents: 0 }, paid.get(d.accountId) ?? 0), minimumPaymentCents: d.minimumPaymentCents }));
     }
     const balances = new Map(debts.map((d) => [d.accountId, d.balanceCents]));
     // Someone else's debts aren't in `balances`, and never count; a debt with no balance reported stays unknown.

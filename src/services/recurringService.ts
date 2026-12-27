@@ -263,7 +263,7 @@ export class RecurringService {
         where: {
           AND: [ownedTransaction(userId), { amountCents: { gt: 0 }, pending: false, recurringSeriesId: null, date: { gte: addDays(asOf, -DETECTION_LOOKBACK_DAYS), lte: asOf } }],
         },
-        select: { ...paymentSelect, category: true, linkedDebtAccountId: true },
+        select: { ...paymentSelect, accountId: true, category: true, linkedDebtAccountId: true },
       }),
       this.db.recurringSeries.findMany({ where: { userId }, select: { payeeKey: true, expectedAmountCents: true, amountToleranceCents: true, status: true } }),
       debtPaymentMatches(this.db, [userId]),

@@ -221,6 +221,77 @@ describe('debt minimums', () => {
     expect(safe({ debts: [debt({ nextPaymentDueDate: '2027-01-20' })], checks: ticked, incomes: [income({ netCents: 1 })] })).toBe(70_002);
     expect(amount(debt({ nextPaymentDueDate: '2027-01-20' }), { checks: ticked })).toMatchObject({ done: true, doneBy: 'Blair', amountCents: 30_000 });
   });
+  describe('which month a tick was for', () => {
+    // $50 a month, paydays every two weeks from January 15, 2027 (or from `anchorPayday`), 1 cent each so that they show.
+    const monthly = (today: string, over: Partial<HouseholdDebt>) => debt({ minimumPaymentCents: 5_000, ...over }, today);
+    const plan = (today: string, over: Partial<HouseholdDebt>, checks: CheckInput[] = [], anchorPayday = '2027-01-15', more: Partial<PlanInput> = {}) => {
+      const all = { today, startDate: '2027-01-01', incomes: [income({ anchorPayday, netCents: 1 })], debts: [monthly(today, over)], checks, ...more };
+      return { item: build(all).payday.find((i) => i.key === 'debt:d'), safe: safe(all) };
+    };
+    const tick = (periodStart: string, day: string, amountCents = 5_000) => check('debt:d', { periodStart, day, amountCents });
+    const onThe10th = (nextPaymentDueDate: string) => ({ nextPaymentDueDate, dueDateSource: 'manual' as const, manualPaymentDueDay: 10 });
+
+    it('a late tick is not for the next due date', () => {
+      const late = [tick('2027-01-15', '2027-01-20')];
+      // January's is done, in that pay period and the next one.
+      expect(plan('2027-01-20', onThe10th('2027-02-10'), late).item).toMatchObject({ done: true, amountCents: 5_000 });
+      expect(plan('2027-01-29', onThe10th('2027-02-10'), late).item).toMatchObject({ dueDate: '2027-02-10', amountCents: 5_000, done: false });
+      // February's and March's both come off.
+      const february = plan('2027-02-12', onThe10th('2027-03-10'), late);
+      expect(february.item).toMatchObject({ dueDate: '2027-02-10', amountCents: 5_000, done: false });
+      expect(february.safe).toBe(90_001);
+    });
+    it("a late tick is not for a bank's next due date that has just passed", () => {
+      const february = plan('2027-02-12', { nextPaymentDueDate: '2027-02-10' }, [tick('2027-01-15', '2027-01-20')]);
+      expect(february.item).toMatchObject({ dueDate: '2027-02-10', amountCents: 5_000, done: false });
+      expect(february.safe).toBe(90_001);
+    });
+    it('a tick made before the due date still counts once it has passed', () => {
+      // On the payday before, and on that period's last day.
+      for (const early of [tick('2027-01-29', '2027-01-29'), tick('2027-01-29', '2027-02-11')]) {
+        for (const over of [onThe10th('2027-03-10'), { nextPaymentDueDate: '2027-02-10' }]) {
+          expect(plan('2027-02-12', over, [early])).toEqual({ item: undefined, safe: 95_001 });
+        }
+      }
+    });
+    it('unticking asks for it again', () => {
+      const ticked = plan('2027-01-29', onThe10th('2027-02-10'), [tick('2027-01-15', '2027-01-20'), tick('2027-01-29', '2027-01-29')]);
+      expect(ticked.item).toMatchObject({ done: true });
+      const unticked = plan('2027-01-29', onThe10th('2027-02-10'), [tick('2027-01-15', '2027-01-20')]);
+      expect(unticked.item).toMatchObject({ done: false, amountCents: 5_000 });
+      expect(ticked.safe! - unticked.safe!).toBe(5_000);
+    });
+    it('one tick clears both months of a debt with no due date', () => {
+      const noDate = { nextPaymentDueDate: null };
+      const from = '2027-01-25';
+      expect(plan(from, noDate, [], from)).toMatchObject({ item: { amountCents: 10_000, done: false }, safe: 90_000 });
+      const both = [tick(from, from, 10_000)];
+      expect(plan(from, noDate, both, from)).toMatchObject({ item: { amountCents: 10_000, done: true }, safe: 100_000 });
+      expect(plan('2027-02-03', noDate, both, from)).toMatchObject({ item: { done: true }, safe: 95_002 });
+      // February isn't asked for again; March still is.
+      expect(plan('2027-02-08', noDate, both, from)).toEqual({ item: undefined, safe: 95_001 });
+      expect(plan('2027-03-08', noDate, both, from).item).toMatchObject({ amountCents: 5_000, done: false });
+    });
+    it('a tick in a pay period that ends within the month is for that month only', () => {
+      // January 11 to 24, with no due date.
+      const january = [tick('2027-01-11', '2027-01-12')];
+      expect(plan('2027-01-25', { nextPaymentDueDate: null }, january, '2027-01-25').item).toMatchObject({ dueDate: '2027-02-01', amountCents: 5_000, done: false });
+    });
+    it('one tick clears a late month and the next when the list asked for both, over the new year too', () => {
+      // Paid on the 15th of each month: December 15 to January 14 asks for December 10 and January 10.
+      const more = { startDate: '2026-12-01', incomes: [income({ payFrequency: 'MONTHLY', anchorPayday: '2026-12-15', netCents: 1 })] };
+      expect(plan('2026-12-20', onThe10th('2027-01-10'), [], undefined, more).item).toMatchObject({ dueDate: '2026-12-10', amountCents: 10_000 });
+      const both = [tick('2026-12-15', '2026-12-20', 10_000)];
+      expect(plan('2027-01-16', onThe10th('2027-02-10'), both, undefined, more).item).toMatchObject({ dueDate: '2027-02-10', amountCents: 5_000, done: false });
+    });
+    it('a new job that has not begun, or an ended one, does not change what an earlier tick covered', () => {
+      const early = [tick('2027-01-29', '2027-01-29')];
+      const job = income({ anchorPayday: '2027-01-15', netCents: 1 });
+      const later = income({ id: 'new', payFrequency: 'WEEKLY', anchorPayday: '2027-03-05', netCents: 1 });
+      const ended = income({ id: 'old', payFrequency: 'WEEKLY', anchorPayday: '2027-01-08', endsOn: '2027-01-22', netCents: 1 });
+      expect(plan('2027-02-12', onThe10th('2027-03-10'), early, undefined, { incomes: [ended, job, later] }).item).toBeUndefined();
+    });
+  });
   describe('due on the 31st', () => {
     const on = (today: string, anchorPayday: string, nextPaymentDueDate: string, over: Partial<HouseholdDebt> = {}, checks: CheckInput[] = []) =>
       amount(debt({ nextPaymentDueDate, dueDateSource: 'manual', manualPaymentDueDay: 31, ...over }, today), {
@@ -324,6 +395,13 @@ describe('what if', () => {
     expect(left({ cutSpendingMonthlyCents: 5_000 })).toBe(5_000);
     expect(left({ cutSpendingMonthlyCents: 900_000 })).toBe(20_000);
     expect(left({ extraDebtMonthlyCents: 5_000 })).toBe(-5_000);
+  });
+  it("charges a card's separate balances their own APRs, and puts a lump sum on the highest first", () => {
+    const aprs = [{ type: 'balance_transfer_apr', bps: 0, balanceSubjectCents: 800_000 }, { type: 'purchase_apr', bps: 1999, balanceSubjectCents: 100_000 }];
+    const card = debt({ accountId: 'card', name: 'Card', balanceOwedCents: 900_000, aprBps: 1999, aprSource: 'provider', aprs, minimumPaymentCents: 600_000 });
+    const { before, after } = whatIf(input({ debts: [card] }), { lumpSumCents: 100_000 });
+    expect(before.totalInterestCents).toBe(1_666);
+    expect(after.totalInterestCents).toBe(0);
   });
   it('puts a lump sum on the target debt and rolls the rest on, using no more than is owed', () => {
     const i = input({ debts: [debt({ accountId: 'a', aprBps: 2_000, balanceOwedCents: 50_000 }), debt({ accountId: 'b', balanceOwedCents: 100_000 })] });

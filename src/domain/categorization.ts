@@ -27,16 +27,37 @@ export function matchKey(text: string): string {
 }
 
 /**
+ * True when `tx` is money out on `debtAccountId` itself: a purchase, fee or draw that raises what is
+ * owed there, so never a payment toward it (it may still pay another debt, like a balance transfer).
+ */
+export const isOwnCharge = (tx: { amountCents: number; accountId: string | null }, debtAccountId: string): boolean =>
+  tx.amountCents > 0 && tx.accountId === debtAccountId;
+
+/** A stored debt link, with what decides whether it counts. */
+export interface StoredDebtLink {
+  linkedDebtAccountId: string | null;
+  accountId: string | null;
+  amountCents: number;
+}
+
+/**
+ * The debt a stored link pays, or null. Read links through this: databases written before charges were
+ * refused may link one to the card it is on, and that link counts for nothing (sync also clears it).
+ */
+export const paidDebtId = (tx: StoredDebtLink): string | null =>
+  tx.linkedDebtAccountId !== null && !isOwnCharge(tx, tx.linkedDebtAccountId) ? tx.linkedDebtAccountId : null;
+
+/**
  * Transfers (TRANSFER_IN / TRANSFER_OUT) and debt payments (linked to one of the owner's debts, or
  * LOAN_PAYMENTS, or a bank description that contains one of the owner's debt payment matches,
  * `ManualDebtTerms.paymentMatch`, lower-cased) move money rather than spend it, so they never count
  * toward a category.
  */
 export function spendingExclusion(
-  tx: TextFields & { category: string | null; linkedDebtAccountId?: string | null },
+  tx: TextFields & { category: string | null } & (StoredDebtLink | { linkedDebtAccountId?: null }),
   paymentMatches: readonly string[] = [],
 ): SpendingExclusion {
-  if (tx.linkedDebtAccountId) return 'debtPayment';
+  if (tx.linkedDebtAccountId && paidDebtId(tx) !== null) return 'debtPayment';
   if (tx.category !== null && TRANSFER_CATEGORIES.has(tx.category)) return 'transfer';
   if (tx.category === DEBT_PAYMENT_CATEGORY) return 'debtPayment';
   const text = [tx.description, tx.merchantName ?? ''].map((s) => s.toLowerCase());

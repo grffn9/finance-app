@@ -199,7 +199,9 @@ export interface DetectableTransaction extends TextFields {
   amountCents: number;
   category: string | null;
   pending?: boolean;
+  /** The debt it is linked to, and the account it is on (which tells a payment from a charge on that debt). */
   linkedDebtAccountId?: string | null;
+  accountId?: string | null;
   /** Already an occurrence of a bill: never offered again. */
   recurringSeriesId?: string | null;
 }
@@ -271,7 +273,7 @@ export function detectRecurring(
   const byPayee = new Map<string, { payee: string; txns: DetectableTransaction[] }>();
   for (const tx of transactions) {
     if (tx.amountCents <= 0 || tx.pending || tx.recurringSeriesId || tx.date > today || tx.date < since) continue;
-    if (spendingExclusion(tx) !== null) continue;
+    if (spendingExclusion({ ...tx, linkedDebtAccountId: tx.linkedDebtAccountId ?? null, accountId: tx.accountId ?? null }) !== null) continue;
     const payee = payeeOf(tx);
     const key = payeeKey(payee);
     if (!key || dismissed.has(key)) continue;

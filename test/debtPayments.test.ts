@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
-import { cycleStatus, debtLinkRuleMatches, paidOffChange, paymentCents, paymentCycle, pickDebtLinkRule } from '../src/domain/debtPayments.js';
+import { cycleStatus, debtLinkRuleMatches, linkedPayments, paidOffChange, paymentCents, paymentCycle, pickDebtLinkRule } from '../src/domain/debtPayments.js';
 import type { NormalizedAccount, NormalizedTransaction } from '../src/domain/types.js';
 import { buildApp } from '../src/http/app.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
@@ -853,5 +853,176 @@ describe('Paid off and the Debt Payoff plan', () => {
     p = await plan();
     expect(row(p, 'Dental Plan')).toMatchObject({ paidOff: false, minimumRollsTo: null, recommendedPaymentCents: 10_000 });
     expect(row(p, 'Old Car Loan').recommendedPaymentCents).toBe(15_000);
+  });
+});
+
+describe('Charges on a card are not payments to that card', () => {
+  const cardTxn = (externalId: string, description: string, amountCents: number, over: Partial<NormalizedTransaction> = {}) =>
+    bankTxn(externalId, description, amountCents, { accountExternalId: 'apple', category: 'GENERAL_MERCHANDISE', ...over });
+
+  /** Alex's bank with a checking account, an Apple Card ($80 minimum) and a Visa. */
+  async function cards() {
+    const checking = bank.fetchAccounts.bind(bank);
+    const card = (externalId: string, name: string): NormalizedAccount => ({
+      externalId, name, officialName: null, mask: null, type: 'credit', subtype: 'credit card', currency: 'USD', isClosed: false,
+      currentBalanceCents: 200_000, availableBalanceCents: null, creditLimitCents: 500_000, apyBps: null, supportsTransactions: true,
+    });
+    bank.fetchAccounts = async () => [...(await checking()), card('apple', 'Apple Card'), card('visa', 'Visa')];
+    const conn = await linkBank(alex.id);
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true });
+    const idOf = async (externalId: string) => (await db.account.findFirstOrThrow({ where: { connectionId: conn, externalId } })).id;
+    const ids = { conn, apple: await idOf('apple'), visa: await idOf('visa') };
+    await db.manualDebtTerms.create({ data: { accountId: ids.apple, minimumPaymentCents: 8_000 } });
+    return ids;
+  }
+  const paid = async (accountId: string) => {
+    const { paidThisCycleCents, paidThisCycle } = await debtOf(alex, accountId);
+    return { paidThisCycleCents, paidThisCycle };
+  };
+  const listed = async (id: string) =>
+    ((await call(alex, 'GET', '/api/transactions?scope=personal')).json() as Array<Record<string, unknown> & { id: string }>).find((t) => t.id === id)!;
+
+  it('tells a charge from a payment', () => {
+    expect(paymentCents({ amountCents: 99_900, accountId: 'card' }, 'card')).toBeNull();
+    expect(paymentCents({ amountCents: -99_900, accountId: 'card' }, 'card')).toBe(99_900);
+    expect(paymentCents({ amountCents: 99_900, accountId: 'other_card' }, 'card')).toBe(99_900);
+    const rule = { id: 'r', field: 'any', patternKey: 'apple', amountCents: null, amountToleranceCents: 0, createdAt: new Date(0), debtAccountId: 'card' };
+    const tx = { description: 'APPLE STORE', merchantName: 'Apple', amountCents: 99_900, accountId: 'card' };
+    expect(debtLinkRuleMatches(rule, tx)).toBe(false);
+    expect(debtLinkRuleMatches(rule, { ...tx, amountCents: -99_900 })).toBe(true);
+    expect(debtLinkRuleMatches(rule, { ...tx, accountId: 'chk' })).toBe(true);
+    // The rule that can't apply doesn't hide one that can.
+    expect(pickDebtLinkRule([rule, { ...rule, id: 's', patternKey: 'app', debtAccountId: 'loan' }], tx)?.id).toBe('s');
+  });
+
+  it('never links a purchase by rule to the card it is on, but links payments to it from either side', async () => {
+    const { conn, apple } = await cards();
+    const shopping = (await call(alex, 'POST', '/api/category-targets', { name: 'Shopping', cadence: 'monthly', amountCents: 200_000 })).json() as { id: string };
+    expect((await call(alex, 'POST', '/api/categorization-rules', { categoryTargetId: shopping.id, pattern: 'APPLE STORE' })).statusCode).toBe(201);
+    expect((await call(alex, 'POST', '/api/debt-link-rules', { debtAccountId: apple, pattern: 'apple' })).statusCode).toBe(201);
+
+    bank.txns.push(cardTxn('buy', 'APPLE STORE', 99_900));
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true, linked: 0, categorized: 1 });
+    expect(await txnByExternal('buy')).toMatchObject({ linkedDebtAccountId: null, debtLinkSource: null, categoryTargetId: shopping.id });
+    expect(await paid(apple)).toEqual({ paidThisCycleCents: 0, paidThisCycle: false });
+
+    bank.txns.push(cardTxn('received', 'APPLE CARD PAYMENT THANK YOU', -3_000));
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ linked: 1 });
+    expect(await paid(apple)).toEqual({ paidThisCycleCents: 3_000, paidThisCycle: false });
+    bank.txns.push(bankTxn('sent', 'APPLE CARD GSBANK', 6_000), cardTxn('transfer', 'APPLE CARD BALANCE TRANSFER', 1_000, { accountExternalId: 'visa' }));
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ linked: 2 });
+    expect(await paid(apple)).toEqual({ paidThisCycleCents: 10_000, paidThisCycle: true });
+  });
+
+  it('refuses such a link by hand, saving no rule either, and still links the charge to another debt', async () => {
+    const { conn, apple, visa } = await cards();
+    bank.txns.push(cardTxn('buy', 'APPLE STORE', 99_900), cardTxn('received', 'PAYMENT THANK YOU', -8_000));
+    await services.sync.syncConnection(conn);
+    const buy = await txnByExternal('buy');
+
+    const refused = await link(alex, buy.id, apple, { rule: { pattern: 'APPLE STORE' } });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error).toMatch(/charge on that debt, not a payment to it/i);
+    expect((await call(alex, 'GET', '/api/debt-link-rules')).json()).toEqual([]);
+    expect(await txnByExternal('buy')).toMatchObject({ linkedDebtAccountId: null, debtLinkSource: null });
+
+    expect((await link(alex, (await txnByExternal('received')).id, apple)).statusCode).toBe(200);
+    expect(await paid(apple)).toEqual({ paidThisCycleCents: 8_000, paidThisCycle: true });
+    // From this card to another debt is a payment (a balance transfer).
+    expect((await link(alex, buy.id, visa)).statusCode).toBe(200);
+    expect((await debtOf(alex, visa)).paidThisCycleCents).toBe(99_900);
+  });
+
+  it('ignores such a link an older version saved, and the next sync clears it without touching real ones', async () => {
+    const { conn, apple } = await cards();
+    const shopping = (await call(alex, 'POST', '/api/category-targets', { name: 'Shopping', cadence: 'monthly', amountCents: 200_000 })).json() as { id: string };
+    bank.txns.push(cardTxn('buy', 'APPLE STORE', 99_900), cardTxn('received', 'PAYMENT THANK YOU', -3_000), bankTxn('sent', 'GSBANK', 2_000));
+    await services.sync.syncConnection(conn);
+    await db.transaction.updateMany({
+      where: { externalId: { in: ['buy', 'received', 'sent'] } },
+      data: { linkedDebtAccountId: apple, debtLinkSource: 'user', debtLinkedAt: new Date(), debtLinkAppliedCents: 0 },
+    });
+    const buy = await txnByExternal('buy');
+    const spent = async () =>
+      ((await call(alex, 'GET', '/api/spending/summary?scope=personal&asOf=2026-12-17')).json().targets as Array<{ id: string; spentCents: number }>).find((t) => t.id === shopping.id)!.spentCents;
+
+    const check = async () => {
+      expect(await listed(buy.id)).toMatchObject({ linkedDebtAccountId: null, linkedDebtName: null, debtLinkSource: null, spendingExclusion: null });
+      expect(await paid(apple)).toEqual({ paidThisCycleCents: 5_000, paidThisCycle: false });
+      expect(await spent()).toBe(99_900);
+    };
+    // Before any sync: the purchase can be filed and counts.
+    expect((await call(alex, 'PUT', `/api/transactions/${buy.id}/categorization`, { categoryTargetId: shopping.id })).statusCode).toBe(200);
+    await check();
+    expect((await txnByExternal('buy')).linkedDebtAccountId).toBe(apple);
+
+    expect(await services.sync.syncConnection(conn)).toMatchObject({ ok: true });
+    await check();
+    expect(await txnByExternal('buy')).toMatchObject({ amountCents: 99_900, linkedDebtAccountId: null, debtLinkSource: null, debtLinkAppliedCents: null, categoryTargetId: shopping.id });
+    expect((await txnByExternal('received')).linkedDebtAccountId).toBe(apple);
+    expect((await txnByExternal('sent')).linkedDebtAccountId).toBe(apple);
+  });
+});
+
+describe('A payment linked on both sides', () => {
+  const out = (date: string, amountCents = 5_000, accountId: string | null = 'chk') => ({ date, amountCents, accountId });
+  const back = (date: string, cents = 5_000) => ({ date, amountCents: -cents, accountId: 'card' });
+  const dates = (...rows: Parameters<typeof linkedPayments>[0][number][]) => {
+    const found = linkedPayments(rows, 'card');
+    // The same answer whatever order the rows come in.
+    expect(linkedPayments([...rows].reverse(), 'card')).toEqual(found);
+    return found.map((p) => p.date);
+  };
+
+  it('counts once, whichever side is dated first and wherever the money came from', () => {
+    expect(linkedPayments([out('2026-12-10'), back('2026-12-12')], 'card')).toEqual([{ date: '2026-12-10', cents: 5_000 }]);
+    expect(dates(out('2026-12-12'), back('2026-12-10'))).toEqual(['2026-12-10']);
+    expect(dates(out('2026-12-10', 5_000, null), back('2026-12-10'))).toEqual(['2026-12-10']);
+  });
+
+  it('still counts one side alone, and every real payment of the same amount', () => {
+    expect(dates(out('2026-12-10'))).toEqual(['2026-12-10']);
+    expect(dates(back('2026-12-10'))).toEqual(['2026-12-10']);
+    expect(dates(out('2026-12-10'), out('2026-12-10'))).toHaveLength(2);
+    expect(dates(back('2026-12-10'), back('2026-12-11'))).toHaveLength(2);
+    // Two payments, both linked on both sides; then one of them on one side only.
+    expect(dates(out('2026-12-10'), back('2026-12-10'), out('2026-12-10'), back('2026-12-10'))).toHaveLength(2);
+    expect(dates(out('2026-12-01'), back('2026-12-04'), out('2026-12-05'), back('2026-12-09'))).toEqual(['2026-12-01', '2026-12-05']);
+    expect(dates(out('2026-12-01'), out('2026-12-05'), back('2026-12-06'))).toEqual(['2026-12-01', '2026-12-05']);
+  });
+
+  it('pairs only the same amount, up to 5 days apart', () => {
+    expect(dates(out('2026-12-10'), back('2026-12-15'))).toHaveLength(1);
+    expect(dates(out('2026-12-10'), back('2026-12-16'))).toHaveLength(2);
+    expect(dates(out('2026-12-10'), back('2026-12-10', 5_001))).toHaveLength(2);
+    // Weekly payments, each linked on the other side.
+    expect(dates(out('2026-12-01'), back('2026-12-08'))).toHaveLength(2);
+  });
+
+  it('gives a payment that straddles a due date to one cycle, the one it was made in', () => {
+    const debt = { manualPaymentDueDay: null, minimumPaymentCents: 5_000, balanceOwedCents: 20_000 };
+    for (const rows of [[out('2026-12-28'), back('2026-12-30')], [back('2026-12-28'), out('2026-12-30')]]) {
+      const pays = linkedPayments(rows, 'card');
+      expect(cycleStatus({ ...debt, nextPaymentDueDate: '2026-12-28' }, pays, '2026-12-28')).toMatchObject({ paidThisCycleCents: 5_000, paidThisCycle: true });
+      expect(cycleStatus({ ...debt, nextPaymentDueDate: '2027-01-28' }, pays, '2026-12-31')).toMatchObject({ paidThisCycleCents: 0, paidThisCycle: false });
+    }
+  });
+
+  it('leaves the minimum partly paid in the debts list, until a second real payment', async () => {
+    const conn = await linkBank(alex.id);
+    const account = (externalId: string, data: object) => db.account.create({ data: { connectionId: conn, userId: alex.id, externalId, name: externalId, ...data } as never });
+    const checking = await account('own-chk', { type: 'depository', subtype: 'checking', currentBalanceCents: 100_000 });
+    const card = await account('own-card', { type: 'credit', subtype: 'credit card', currentBalanceCents: 90_000, manualDebtTerms: { create: { minimumPaymentCents: 8_000 } } });
+    const add = async (accountId: string, amountCents: number, date: string, pending = false) => {
+      const row = await db.transaction.create({ data: { userId: alex.id, accountId, externalId: `${accountId}${date}`, amountCents, date, description: 'CARD PAYMENT', pending } });
+      expect((await link(alex, row.id, card.id)).statusCode).toBe(200);
+    };
+    await add(checking.id, 5_000, '2026-12-10', true);
+    expect(await debtOf(alex, card.id)).toMatchObject({ paidThisCycleCents: 5_000, paidThisCycle: false });
+    await add(card.id, -5_000, '2026-12-11');
+    expect(await debtOf(alex, card.id)).toMatchObject({ paidThisCycleCents: 5_000, paidThisCycle: false });
+    await add(checking.id, 5_000, '2026-12-14');
+    await add(card.id, -5_000, '2026-12-15');
+    expect(await debtOf(alex, card.id)).toMatchObject({ paidThisCycleCents: 10_000, paidThisCycle: true });
   });
 });

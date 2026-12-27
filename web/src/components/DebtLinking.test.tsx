@@ -122,6 +122,24 @@ describe('Linking payments to debts', () => {
     expect(server.mutations().at(-1)).toMatchObject({ method: 'DELETE', path: `/api/debt-link-rules/drule_1` });
   });
 
+  it("doesn't offer the card a purchase is on, but does offer it for a payment from another account", async () => {
+    const card = debt({ accountId: 'acc_card', name: 'Apple Card', balanceOwedCents: 90_000 });
+    const { server } = setup([card, dental()]);
+    server.transactions.push(
+      bankTxn('tx_buy', 'APPLE STORE', 99_900, { accountId: 'acc_card', accountName: 'Apple Card', category: null, spendingExclusion: null }),
+      bankTxn('tx_pay', 'GSBANK PAYMENT', 5_000),
+    );
+    await openSpending(user, 'Health');
+    const optionsFor = async (description: string) => {
+      const dialog = await openLink(description);
+      const names = within(within(dialog).getByLabelText(/^debt$/i)).getAllByRole('option').map((o) => o.textContent);
+      await user.click(within(dialog).getByRole('button', { name: /cancel/i }));
+      return names;
+    };
+    expect(await optionsFor('APPLE STORE')).toEqual(['Choose a debt…', 'Dental Plan · $300.00']);
+    expect(await optionsFor('GSBANK PAYMENT')).toEqual(['Choose a debt…', 'Apple Card · $900.00', 'Dental Plan · $300.00']);
+  });
+
   it('shows a refused rule in the dialog and links nothing', async () => {
     const { server } = setup();
     server.transactions.push(bankTxn('tx_pmt', 'DENTAL OFFICE PMT 0423', 5_000));
