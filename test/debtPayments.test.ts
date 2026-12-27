@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
-import { cycleStatus, debtLinkRuleMatches, paidOffChange, paymentCents, paymentCycle, pickDebtLinkRule } from '../src/domain/debtPayments.js';
+import { cycleStatus, debtLinkRuleMatches, linkedPayments, paidOffChange, paymentCents, paymentCycle, pickDebtLinkRule } from '../src/domain/debtPayments.js';
 import type { NormalizedAccount, NormalizedTransaction } from '../src/domain/types.js';
 import { buildApp } from '../src/http/app.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
@@ -853,5 +853,68 @@ describe('Paid off and the Debt Payoff plan', () => {
     p = await plan();
     expect(row(p, 'Dental Plan')).toMatchObject({ paidOff: false, minimumRollsTo: null, recommendedPaymentCents: 10_000 });
     expect(row(p, 'Old Car Loan').recommendedPaymentCents).toBe(15_000);
+  });
+});
+
+describe('A payment linked on both sides', () => {
+  const out = (date: string, amountCents = 5_000, accountId: string | null = 'chk') => ({ date, amountCents, accountId });
+  const back = (date: string, cents = 5_000) => ({ date, amountCents: -cents, accountId: 'card' });
+  const dates = (...rows: Parameters<typeof linkedPayments>[0][number][]) => {
+    const found = linkedPayments(rows, 'card');
+    // The same answer whatever order the rows come in.
+    expect(linkedPayments([...rows].reverse(), 'card')).toEqual(found);
+    return found.map((p) => p.date);
+  };
+
+  it('counts once, whichever side is dated first and wherever the money came from', () => {
+    expect(linkedPayments([out('2026-12-10'), back('2026-12-12')], 'card')).toEqual([{ date: '2026-12-10', cents: 5_000 }]);
+    expect(dates(out('2026-12-12'), back('2026-12-10'))).toEqual(['2026-12-10']);
+    expect(dates(out('2026-12-10', 5_000, null), back('2026-12-10'))).toEqual(['2026-12-10']);
+  });
+
+  it('still counts one side alone, and every real payment of the same amount', () => {
+    expect(dates(out('2026-12-10'))).toEqual(['2026-12-10']);
+    expect(dates(back('2026-12-10'))).toEqual(['2026-12-10']);
+    expect(dates(out('2026-12-10'), out('2026-12-10'))).toHaveLength(2);
+    expect(dates(back('2026-12-10'), back('2026-12-11'))).toHaveLength(2);
+    // Two payments, both linked on both sides; then one of them on one side only.
+    expect(dates(out('2026-12-10'), back('2026-12-10'), out('2026-12-10'), back('2026-12-10'))).toHaveLength(2);
+    expect(dates(out('2026-12-01'), back('2026-12-04'), out('2026-12-05'), back('2026-12-09'))).toEqual(['2026-12-01', '2026-12-05']);
+    expect(dates(out('2026-12-01'), out('2026-12-05'), back('2026-12-06'))).toEqual(['2026-12-01', '2026-12-05']);
+  });
+
+  it('pairs only the same amount, up to 5 days apart', () => {
+    expect(dates(out('2026-12-10'), back('2026-12-15'))).toHaveLength(1);
+    expect(dates(out('2026-12-10'), back('2026-12-16'))).toHaveLength(2);
+    expect(dates(out('2026-12-10'), back('2026-12-10', 5_001))).toHaveLength(2);
+    // Weekly payments, each linked on the other side.
+    expect(dates(out('2026-12-01'), back('2026-12-08'))).toHaveLength(2);
+  });
+
+  it('gives a payment that straddles a due date to one cycle, the one it was made in', () => {
+    const debt = { manualPaymentDueDay: null, minimumPaymentCents: 5_000, balanceOwedCents: 20_000 };
+    for (const rows of [[out('2026-12-28'), back('2026-12-30')], [back('2026-12-28'), out('2026-12-30')]]) {
+      const pays = linkedPayments(rows, 'card');
+      expect(cycleStatus({ ...debt, nextPaymentDueDate: '2026-12-28' }, pays, '2026-12-28')).toMatchObject({ paidThisCycleCents: 5_000, paidThisCycle: true });
+      expect(cycleStatus({ ...debt, nextPaymentDueDate: '2027-01-28' }, pays, '2026-12-31')).toMatchObject({ paidThisCycleCents: 0, paidThisCycle: false });
+    }
+  });
+
+  it('leaves the minimum partly paid in the debts list, until a second real payment', async () => {
+    const conn = await linkBank(alex.id);
+    const account = (externalId: string, data: object) => db.account.create({ data: { connectionId: conn, userId: alex.id, externalId, name: externalId, ...data } as never });
+    const checking = await account('own-chk', { type: 'depository', subtype: 'checking', currentBalanceCents: 100_000 });
+    const card = await account('own-card', { type: 'credit', subtype: 'credit card', currentBalanceCents: 90_000, manualDebtTerms: { create: { minimumPaymentCents: 8_000 } } });
+    const add = async (accountId: string, amountCents: number, date: string, pending = false) => {
+      const row = await db.transaction.create({ data: { userId: alex.id, accountId, externalId: `${accountId}${date}`, amountCents, date, description: 'CARD PAYMENT', pending } });
+      expect((await link(alex, row.id, card.id)).statusCode).toBe(200);
+    };
+    await add(checking.id, 5_000, '2026-12-10', true);
+    expect(await debtOf(alex, card.id)).toMatchObject({ paidThisCycleCents: 5_000, paidThisCycle: false });
+    await add(card.id, -5_000, '2026-12-11');
+    expect(await debtOf(alex, card.id)).toMatchObject({ paidThisCycleCents: 5_000, paidThisCycle: false });
+    await add(checking.id, 5_000, '2026-12-14');
+    await add(card.id, -5_000, '2026-12-15');
+    expect(await debtOf(alex, card.id)).toMatchObject({ paidThisCycleCents: 10_000, paidThisCycle: true });
   });
 });
