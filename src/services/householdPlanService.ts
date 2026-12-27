@@ -7,7 +7,7 @@ import { API_KEY_VIEWER, ownedAccount, sharedAccount } from '../domain/ownership
 import { paymentCents } from '../domain/debtPayments.js';
 import { addDays, addMonths, type RecurringCadence } from '../domain/recurring.js';
 import { isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, type TargetCadence } from '../domain/spending.js';
-import { isSavingsSubtype } from '../domain/types.js';
+import { inHandCents, isSavingsSubtype, isSpendableDeposit } from '../domain/types.js';
 import { HttpError } from './connectionService.js';
 import type { DebtService } from './debtService.js';
 
@@ -78,8 +78,6 @@ export const whatIfSchema = z.object({
 
 const PLAN_ID = 'household';
 const isDuplicate = (err: unknown) => (err as { code?: string } | null)?.code === 'P2002';
-/** Deposit accounts whose money can't be spent on just anything: neither checking nor savings. */
-const RESTRICTED_SUBTYPES = new Set(['hsa', 'ebt']);
 /** How far back a bill's own payments are read: enough for an annual one. */
 const BILL_PAYMENT_DAYS = 400;
 /** Enough to see whether the payment before the current one was made. */
@@ -179,12 +177,10 @@ export class HouseholdPlanService {
     const sharedIds = new Set(accounts.map((a) => a.id));
     const debts = debtViews.filter((d) => sharedIds.has(d.accountId)).sort((a, b) => (b.balanceOwedCents ?? 0) - (a.balanceOwedCents ?? 0) || (a.accountId < b.accountId ? -1 : 1));
     const ours = new Set(householdDebts(debts).map((d) => d.accountId));
-    const deposits = accounts.filter((a) => a.type === 'depository' && !RESTRICTED_SUBTYPES.has(a.subtype?.toLowerCase() ?? ''));
+    const deposits = accounts.filter(isSpendableDeposit);
     const isSavings = (a: { subtype: string | null }) => isSavingsSubtype(a.subtype);
     const checking = deposits.filter((a) => !isSavings(a));
-    // The bank's available figure already takes off what is pending, but may add an overdraft: use the lower one.
-    const inHand = (a: (typeof accounts)[number]) => Math.min(a.currentBalanceCents ?? a.availableBalanceCents ?? 0, a.availableBalanceCents ?? a.currentBalanceCents ?? 0);
-    const total = (list: typeof accounts) => list.reduce((s, a) => s + inHand(a), 0);
+    const total = (list: typeof accounts) => list.reduce((s, a) => s + inHandCents(a), 0);
     // Cards somebody else pays aren't the household's to watch or pay back.
     const cards = accounts.filter((a) => a.type === 'credit' && ours.has(a.id));
     const cardIds = new Set(cards.map((c) => c.id));

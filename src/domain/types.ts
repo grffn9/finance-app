@@ -31,6 +31,20 @@ const SAVINGS_SUBTYPES: ReadonlySet<string> = new Set(['savings', 'money market'
 /** Whether a deposit account's subtype is savings, for the household plan and the simulation alike. */
 export const isSavingsSubtype = (subtype: string | null): boolean => SAVINGS_SUBTYPES.has(subtype?.toLowerCase() ?? '');
 
+/** Deposit accounts whose money can't be spent on just anything: neither checking nor savings. */
+const RESTRICTED_SUBTYPES: ReadonlySet<string> = new Set(['hsa', 'ebt']);
+
+/** Whether an account holds cash that can be spent on anything, for the household plan and "Can I buy this?" alike. */
+export const isSpendableDeposit = (account: { type: string; subtype: string | null }): boolean =>
+  account.type === 'depository' && !RESTRICTED_SUBTYPES.has(account.subtype?.toLowerCase() ?? '');
+
+/**
+ * What a deposit account really has to spend. The bank's available figure already takes off what is pending, but may
+ * add an overdraft: use the lower one, or whichever is known.
+ */
+export const inHandCents = ({ currentBalanceCents: current, availableBalanceCents: available }: { currentBalanceCents: number | null; availableBalanceCents: number | null }): number =>
+  Math.min(current ?? available ?? 0, available ?? current ?? 0);
+
 export interface NormalizedAccount {
   externalId: string;
   name: string;

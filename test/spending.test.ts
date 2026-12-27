@@ -77,13 +77,13 @@ afterAll(async () => {
 const check = (who: Who, categoryId: string, amountCents: string, scope = 'personal') =>
   call(who, 'GET', `/api/spending/can-i-buy?categoryId=${categoryId}&amountCents=${amountCents}&scope=${scope}`);
 
-async function cashAccount(userId: string, balanceCents: number, isShared = false) {
+async function cashAccount(userId: string, balanceCents: number | null, isShared = false, extra: { subtype?: string | null; availableBalanceCents?: number; isClosed?: boolean } = {}) {
   const connection = await db.connection.create({
     data: { userId, provider: 'plaid', externalId: `bank:${crypto.randomUUID()}`, institutionName: 'Test bank' },
   });
   return db.account.create({
     data: { connectionId: connection.id, userId, externalId: 'checking', name: 'Checking', type: 'depository',
-      subtype: 'checking', currentBalanceCents: balanceCents, isShared },
+      subtype: 'checking', currentBalanceCents: balanceCents, isShared, ...extra },
   });
 }
 
@@ -140,6 +140,48 @@ describe('Can I buy this?', () => {
     expect((await check(alex, sharedTarget.id, '2000', 'household')).statusCode).toBe(200);
     expect((await check(alex, sharedTarget.id, '2000')).statusCode).toBe(404);
     expect((await check(alex, privateTarget.id, '2000', 'household')).statusCode).toBe(404);
+  });
+
+  it('leaves HSA and EBT accounts out of cash, own or shared, and counts every other deposit account', async () => {
+    const target = await newTarget(alex, 'Groceries', 'monthly', 1_000_000);
+    await cashAccount(alex.id, 10_000);
+    await cashAccount(alex.id, 300_000, false, { subtype: 'hsa' });
+    await cashAccount(alex.id, 40_000, false, { subtype: 'EBT', availableBalanceCents: 40_000 });
+    await cashAccount(blair.id, 50_000, true, { subtype: 'hsa' });
+    expect((await check(alex, target.id, '10000')).json()).toMatchObject({ verdict: 'yes', cashBalanceCents: 10_000, cashBufferAfterCents: 0 });
+    expect((await check(alex, target.id, '10001')).json()).toMatchObject({ verdict: 'over-buffer', canAfford: false, cashBufferAfterCents: -1 });
+
+    for (const subtype of ['savings', 'money market', 'cd', 'prepaid', null]) await cashAccount(alex.id, 100, false, { subtype });
+    expect((await check(alex, target.id, '100')).json()).toMatchObject({ cashBalanceCents: 10_500 });
+  });
+
+  it('counts each account at the lower of its current and available balance', async () => {
+    const target = await newTarget(alex, 'Groceries', 'monthly', 1_000_000);
+    const cash = async () => (await check(alex, target.id, '100')).json().cashBalanceCents;
+    // Current, available, and what counts of them.
+    for (const [current, available, counted] of [
+      [50_000, 8_000, 8_000], // charges pending
+      [50_000, 70_000, 50_000], // the bank adds an overdraft
+      [50_000, null, 50_000],
+      [null, 6_000, 6_000],
+      [null, null, 0],
+      [-2_000, 30_000, -2_000], // overdrawn, with overdraft left
+      [1_000, -3_000, -3_000], // pending charges overdraw it
+      [-2_000, null, -2_000],
+    ] as const) {
+      const { id } = await cashAccount(alex.id, current, false, available === null ? {} : { availableBalanceCents: available });
+      expect(await cash(), `${current} / ${available}`).toBe(counted);
+      await db.account.delete({ where: { id } });
+    }
+
+    // Taken account by account, not on the totals, and the same for shared accounts. Private and closed ones stay out.
+    await cashAccount(alex.id, 50_000, false, { availableBalanceCents: 8_000 });
+    await cashAccount(alex.id, 10_000, false, { availableBalanceCents: 90_000 });
+    await cashAccount(blair.id, 5_000, true, { availableBalanceCents: 2_000 });
+    await cashAccount(blair.id, 5_000, false, { availableBalanceCents: 4_000 });
+    await cashAccount(alex.id, 5_000, false, { availableBalanceCents: 4_000, isClosed: true });
+    expect(await cash()).toBe(20_000);
+    expect((await check(alex, target.id, '20001')).json()).toMatchObject({ verdict: 'over-buffer', cashBufferAfterCents: -1 });
   });
 
   it('rejects invalid input and requires authentication', async () => {
