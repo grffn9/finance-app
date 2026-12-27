@@ -93,6 +93,8 @@ export interface Debt {
   balanceAsOf: string | null;
   aprBps: number | null;
   aprSource: TermSource;
+  /** The APRs the bank reports for separate balances; a typed APR replaces them in the payoff plan. */
+  aprs?: Array<{ type: string; bps: number; balanceSubjectCents: number | null }>;
   minimumPaymentCents: number | null;
   minimumPaymentSource: TermSource;
   nextPaymentDueDate: string | null;

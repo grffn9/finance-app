@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
-import { allocatePayments, buildPayoffPlan, type PayoffPlanView, simulatePlan } from '../src/domain/payoff.js';
-import type { NormalizedAccount, NormalizedDebtProfile, TransactionSyncResult } from '../src/domain/types.js';
+import { parseAprs, splitByApr } from '../src/domain/aprs.js';
+import { afterInterest, afterPayment, allocatePayments, buildPayoffPlan, type PayoffPlanView, type PlanDebtInput, simulatePlan, strategyOrder, toPlanDebt } from '../src/domain/payoff.js';
+import type { NormalizedAccount, NormalizedApr, NormalizedDebtProfile, TransactionSyncResult } from '../src/domain/types.js';
 import { buildApp } from '../src/http/app.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
@@ -24,6 +25,7 @@ const TODAY = new Date(2026, 11, 17, 12, 0, 0); // Thu 2026-12-17 local
 class FakeBank implements DataProvider {
   readonly name = 'plaid' as const;
   balanceCents = 80_000;
+  aprs: NormalizedApr[] = [];
   async fetchAccounts(): Promise<NormalizedAccount[]> {
     return [{
       externalId: 'acc_visa', name: 'Bank Visa', officialName: null, mask: '4242', type: 'credit', subtype: 'credit card', currency: 'USD',
@@ -35,7 +37,7 @@ class FakeBank implements DataProvider {
   }
   async fetchDebtProfiles(): Promise<NormalizedDebtProfile[]> {
     return [{
-      accountExternalId: 'acc_visa', aprBps: 2999, aprs: [], minimumPaymentCents: 4_000, nextPaymentDueDate: null, lastStatementBalanceCents: null,
+      accountExternalId: 'acc_visa', aprBps: 2999, aprs: this.aprs, minimumPaymentCents: 4_000, nextPaymentDueDate: null, lastStatementBalanceCents: null,
       lastStatementDate: null, lastPaymentCents: null, lastPaymentDate: null, isOverdue: false, loanDetails: null,
     }];
   }
@@ -339,5 +341,128 @@ describe('Payment allocation (src/domain/payoff.ts)', () => {
     });
     expect(none).toMatchObject({ totalOwedCents: 0, monthlyBudgetCents: 0, debts: [] });
     expect(none.strategies.every((s) => s.monthsToDebtFree === 0)).toBe(true);
+  });
+});
+
+describe('Per-balance APRs', () => {
+  const apr = (type: string, bps: number, balanceSubjectCents: number | null): NormalizedApr => ({ type, bps, balanceSubjectCents });
+  /** $9,000 owed: $8,000 of it a 0% balance transfer and $1,000 of purchases at 19.99%. */
+  const transferAprs = [apr('balance_transfer_apr', 0, 800_000), apr('purchase_apr', 1999, 100_000)];
+  const card = (over: Partial<PlanDebtInput> = {}): PlanDebtInput => ({
+    accountId: 'card', userId: 'u', ownerDisplayName: 'U', name: 'Transfer Card', balanceOwedCents: 900_000, aprBps: 1999, aprSource: 'provider', aprs: transferAprs,
+    minimumPaymentCents: 10_000, isShared: false, connectionShared: false, missing: [], ...over,
+  });
+  const loan = (over: Partial<PlanDebtInput> = {}) => card({ accountId: 'loan', name: 'Loan', balanceOwedCents: 500_000, aprBps: 1200, aprs: [], ...over });
+  const view = (debts: PlanDebtInput[], overrideCents: number, strategyId = 'avalanche') =>
+    buildPayoffPlan({
+      userId: 'u', scope: 'personal', asOf: '2026-12-17', debts, strategyId, overrideCents,
+      sources: { monthlyGrossIncomeCents: null, estimatedMonthlyTakeHomeCents: null, activeTargetsMonthlyCents: 0, minimumDebtPaymentsCents: 0, remainingDebtPaydownCapacityCents: null, overCommittedCents: 0 },
+    });
+  const interest = (d: PlanDebtInput) => afterInterest(toPlanDebt(d)).balanceCents - d.balanceOwedCents!;
+  const totalInterest = (p: PayoffPlanView) => p.strategies.find((s) => s.isActive)!.totalInterestCents;
+
+  it('charges each balance its own APR: $16.66 a month, not $149.93', () => {
+    expect(interest(card())).toBe(1_666);
+    expect(interest(card({ aprs: [] }))).toBe(14_993);
+    // The plan: the $6,000 minimum comes off the transfer, so month 1 leaves $1,000 at 19.99%, and month 2 clears the card.
+    expect(totalInterest(view([card({ minimumPaymentCents: 600_000 })], 0))).toBe(1_666);
+  });
+
+  it("charges the card's APR on what the reported balances don't cover", () => {
+    expect(splitByApr(900_000, 1999, [apr('balance_transfer_apr', 0, 800_000)])).toEqual([{ aprBps: 0, balanceCents: 800_000 }, { aprBps: 1999, balanceCents: 100_000 }]);
+    expect(interest(card({ aprs: [apr('balance_transfer_apr', 0, 800_000)] }))).toBe(1_666);
+    // Rates with no balance, or a balance of 0 or less, say nothing about what is owed.
+    expect(interest(card({ aprs: [apr('cash_apr', 2999, null), apr('special', 0, 0), apr('special', 0, -500)] }))).toBe(14_993);
+  });
+
+  it('scales reported balances down to a smaller balance without losing or adding a cent', () => {
+    expect(splitByApr(450_000, 1999, transferAprs)).toEqual([{ aprBps: 0, balanceCents: 400_000 }, { aprBps: 1999, balanceCents: 50_000 }]);
+    const thirds = [apr('a', 1, 1_000), apr('b', 2, 1_000), apr('c', 3, 1_000)];
+    for (const owed of [1, 2, 100, 1_001, 2_999]) {
+      const parts = splitByApr(owed, 1999, thirds);
+      expect(parts.reduce((s, p) => s + p.balanceCents, 0)).toBe(owed);
+      expect(parts.every((p) => Number.isInteger(p.balanceCents) && p.balanceCents > 0)).toBe(true);
+    }
+    expect(splitByApr(0, 1999, transferAprs)).toEqual([]);
+    expect(view([card({ balanceOwedCents: 0 })], 0)).toMatchObject({ totalOwedCents: 0, monthlyBudgetCents: 0 });
+  });
+
+  it('reads stored APRs, leaving out what is malformed', () => {
+    expect(parseAprs(JSON.stringify(transferAprs))).toEqual(transferAprs);
+    for (const bad of [null, undefined, '', '{', 'null', '7', '"x"', '{"type":"purchase_apr"}']) expect(parseAprs(bad)).toEqual([]);
+    const mixed = [null, 'x', apr('a', -1, 100), apr('b', 1.5, 100), { type: 'c', bps: 100 }, { ...apr('d', 100, 0), balanceSubjectCents: '100' }, transferAprs[0]];
+    expect(parseAprs(JSON.stringify(mixed))).toEqual([transferAprs[0]]);
+  });
+
+  it('takes the minimum off the lowest APR and anything above it off the highest', () => {
+    const paid = afterPayment(toPlanDebt(card()), 40_000);
+    expect(paid.balanceCents).toBe(860_000);
+    expect(paid.parts).toEqual([{ aprBps: 0, balanceCents: 790_000 }, { aprBps: 1999, balanceCents: 70_000 }]);
+    // More than the 19.99% part: the rest goes to the next highest rate.
+    expect(afterPayment(toPlanDebt(card()), 150_000).parts).toEqual([{ aprBps: 0, balanceCents: 750_000 }]);
+    expect(afterPayment(toPlanDebt(card()), 900_000)).toMatchObject({ balanceCents: 0, parts: [] });
+  });
+
+  it('avalanche pays the 19.99% part, then a 12% loan, and the 0% transfer last', () => {
+    const recommendedFor = (extra: number, strategyId?: string) => Object.fromEntries(view([card(), loan()], extra, strategyId).debts.map((d) => [d.accountId, d.recommendedPaymentCents]));
+    expect(recommendedFor(60_000)).toEqual({ card: 70_000, loan: 10_000 });
+    expect(recommendedFor(150_000)).toEqual({ card: 110_000, loan: 60_000 });
+    expect(recommendedFor(650_000)).toEqual({ card: 170_000, loan: 500_000 });
+    // Snowball still goes by the whole balance.
+    expect(recommendedFor(150_000, 'snowball')).toEqual({ card: 10_000, loan: 160_000 });
+
+    const order = (...debts: PlanDebtInput[]) => strategyOrder(debts.map(toPlanDebt), 'avalanche')!.map((d) => d.accountId);
+    expect(order(loan(), card())).toEqual(['card', 'loan']);
+    // Only the transfer is left on the card, so its 19.99% purchase APR no longer puts it first.
+    expect(order(card({ balanceOwedCents: 800_000, aprs: [transferAprs[0]!] }), loan())).toEqual(['loan', 'card']);
+  });
+
+  it('uses a typed APR for the whole balance, in place of every rate the bank reports', () => {
+    const typed = card({ aprBps: 999, aprSource: 'manual' });
+    expect(interest(typed)).toBe(7_493);
+    expect(view([typed, loan()], 50_000)).toEqual(view([{ ...typed, aprs: [] }, loan()], 50_000));
+  });
+
+  it('gives the same plan as one rate when the balances all charge it', () => {
+    const oneRate = [apr('purchase_apr', 1999, 700_000), apr('cash_apr', 1999, 200_000)];
+    for (const strategyId of ['avalanche', 'snowball', 'minimums-only']) {
+      expect(view([card({ aprs: oneRate, minimumPaymentCents: 20_000 }), loan()], 12_345, strategyId)).toEqual(view([card({ aprs: [], minimumPaymentCents: 20_000 }), loan()], 12_345, strategyId));
+    }
+  });
+
+  it('keeps the figures it always had for debts with no per-balance APRs', () => {
+    const outcome = simulatePlan([
+      { accountId: 'a', balanceCents: 100_000, aprBps: 2500, minimumPaymentCents: 5_000 },
+      { accountId: 'b', balanceCents: 50_000, aprBps: 1000, minimumPaymentCents: 2_500 },
+    ], 30_000, 'avalanche');
+    expect(outcome).toEqual({ firstMonth: new Map([['a', 35_000], ['b', 2_500]]), months: 5, totalInterestCents: 3_143, paidOffMonth: new Map([['a', 3], ['b', 5]]) });
+  });
+
+  it('uses the synced APRs, until an APR is typed in', async () => {
+    const externalId = 'item_visa';
+    const conn = await db.connection.create({
+      data: {
+        userId: alex.id, provider: 'plaid', externalId, institutionName: 'Test Bank',
+        accessTokenCiphertext: new TokenCipher(encryptionKey).encrypt('tok', connectionAad('plaid', externalId)),
+      },
+    });
+    bank.balanceCents = 900_000;
+    bank.aprs = transferAprs;
+    expect((await services.sync.syncConnection(conn.id)).ok).toBe(true);
+    // $4,040 a month: the $40 minimum off the transfer, $1,000 off the purchases, so nothing is left to charge interest.
+    await call(alex, 'PUT', '/api/payoff-plan/extra', { extraOverrideCents: 400_000 });
+    expect(totalInterest(await plan(alex))).toBe(0);
+    const debts = (await call(alex, 'GET', '/api/debts?scope=personal')).json().debts;
+    expect(debts[0].aprs).toEqual(transferAprs);
+
+    const accountId = debts[0].accountId;
+    expect((await call(alex, 'PUT', `/api/accounts/${accountId}/debt-terms`, { userId: alex.id, aprBps: 999 })).statusCode).toBe(200);
+    // $4,960 then $961.29 at 9.99%.
+    expect(totalInterest(await plan(alex))).toBe(4_129 + 800);
+
+    // A stored value that can't be read falls back to the card's own APR.
+    await db.manualDebtTerms.delete({ where: { accountId } });
+    await db.debtProfile.update({ where: { accountId }, data: { aprsJson: '{broken' } });
+    expect(totalInterest(await plan(alex))).toBeGreaterThan(4_929);
   });
 });
