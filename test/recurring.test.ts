@@ -10,6 +10,7 @@ import {
   billStanding,
   type DetectableTransaction,
   detectRecurring,
+  dueDatesWithin,
   payeeKey,
   pickSeries,
   scheduleFromOccurrences,
@@ -159,6 +160,22 @@ describe('Recurring bills (pure)', () => {
     // Never paid, or the cycle ending at the due date started after the last payment: upcoming.
     expect(billStanding({ ...bill, lastPaidDate: null }, TODAY).status).toBe('upcoming');
     expect(billStanding({ ...bill, lastPaidDate: '2026-11-01' }, TODAY).status).toBe('upcoming');
+  });
+
+  it('lists each due date from today through the window, and a missed one once', () => {
+    const due = (cadence: 'weekly' | 'monthly' | 'annual', nextDueDate: string | null, today: string) => dueDatesWithin({ cadence, nextDueDate }, today, 30);
+    // Dec 25 through Jan 24, both included.
+    expect(due('monthly', '2027-01-01', '2026-12-25')).toEqual(['2027-01-01']);
+    expect(due('monthly', '2027-01-24', '2026-12-25')).toEqual(['2027-01-24']);
+    expect(due('monthly', '2027-01-25', '2026-12-25')).toEqual([]);
+    expect(due('annual', '2026-12-25', '2026-12-25')).toEqual(['2026-12-25']);
+    expect(due('weekly', '2026-12-25', '2026-12-25')).toEqual(['2026-12-25', '2027-01-01', '2027-01-08', '2027-01-15', '2027-01-22']);
+    // Late: the missed date once, however long ago, then the ones still to come.
+    expect(due('monthly', '2026-12-20', '2026-12-25')).toEqual(['2026-12-20', '2027-01-20']);
+    expect(due('weekly', '2026-12-04', '2026-12-25')).toEqual(['2026-12-04', '2026-12-25', '2027-01-01', '2027-01-08', '2027-01-15', '2027-01-22']);
+    // A bill due on the 31st goes back to it after a short month.
+    expect(due('monthly', '2027-01-31', '2027-03-01')).toEqual(['2027-01-31', '2027-03-31']);
+    expect(due('monthly', null, '2026-12-25')).toEqual([]);
   });
 
   it('takes the next due date from the latest occurrence', () => {

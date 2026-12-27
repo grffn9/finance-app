@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { dueDatesWithin } from '../../../src/domain/recurring';
 import { localIsoDay } from '../../../src/domain/spending';
 import type { Api } from '../api';
 import { formatCents } from '../format';
@@ -123,7 +124,8 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
   const dismissed = (current?.bills ?? []).filter((b) => b.status === 'dismissed' && b.userId === me.id);
   const suggestions = current?.suggestions ?? [];
   const loading = current === null && loadError === null;
-  const dueSoon = bills.filter((b) => b.paymentStatus !== 'paid' && (b.daysUntilDue ?? 0) <= 30);
+  // What each bill asks for in the next 30 days: its usual amount once per due date, so a weekly bill counts several times.
+  const dueSoon = bills.map((b) => b.expectedAmountCents * dueDatesWithin(b, day, 30).length).filter((cents) => cents > 0);
 
   return (
     <div className="spending-page bills-page">
@@ -170,7 +172,7 @@ export function BillsPage({ api, me, refreshKey = 0, onError }: BillsPageProps) 
               ? 'Loading your bills…'
               : dueSoon.length === 0
                 ? 'Nothing due in the next 30 days.'
-                : `Due in the next 30 days: ${formatCents(dueSoon.reduce((s, b) => s + b.expectedAmountCents, 0))} across ${plural(dueSoon.length, 'bill')}.`}
+                : `Due in the next 30 days: ${formatCents(dueSoon.reduce((s, cents) => s + cents, 0))} across ${plural(dueSoon.length, 'bill')}.`}
           </p>
         )}
       </section>

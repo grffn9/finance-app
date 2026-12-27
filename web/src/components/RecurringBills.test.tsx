@@ -177,6 +177,36 @@ describe('Probable bills', () => {
   });
 });
 
+describe('Due in the next 30 days', () => {
+  /** Opens Bills on Christmas Day with these bills, and returns the line that totals them. */
+  async function totalOf(...bills: ReturnType<typeof fakeBill>[]) {
+    vi.setSystemTime(new Date(2026, 11, 25, 12, 0, 0));
+    fakeServer().bills.push(...bills);
+    render(<App />);
+    await openBills();
+    await waitFor(() => expect(bill(bills[0]!.payee)).toBeInTheDocument());
+    return screen.getByRole('status');
+  }
+  const rent = fakeBill({ id: 'bill_rent', payee: 'Oak Street Rent', expectedAmountCents: 150_000, lastPaidDate: '2026-12-01', lastPaidCents: 150_000, nextDueDate: '2027-01-01' });
+  const cleaner = fakeBill({ id: 'bill_cleaner', payee: 'Cleaner', cadence: 'weekly', expectedAmountCents: 5_000, nextDueDate: '2026-12-26' });
+
+  it('counts a bill whose last cycle was paid when it is due again in 7 days', async () => {
+    expect(await totalOf(rent)).toHaveTextContent('Due in the next 30 days: $1,500.00 across 1 bill.');
+    expect(bill('Oak Street Rent')).toHaveTextContent('Paid');
+    expect(bill('Oak Street Rent')).toHaveTextContent('Next dueJan 1, 2027 (in 7 days)');
+  });
+
+  it('counts a weekly bill once for each due date', async () => {
+    // Dec 26, Jan 2, 9, 16 and 23.
+    expect(await totalOf(cleaner)).toHaveTextContent('Due in the next 30 days: $250.00 across 1 bill.');
+  });
+
+  it('adds up several bills, leaving out one due after the 30 days', async () => {
+    const insurance = fakeBill({ id: 'bill_insurance', payee: 'Insurance', cadence: 'annual', expectedAmountCents: 90_000, nextDueDate: '2027-01-25' });
+    expect(await totalOf(rent, cleaner, insurance)).toHaveTextContent('Due in the next 30 days: $1,750.00 across 2 bills.');
+  });
+});
+
 describe('Tracking and sharing bills', () => {
   it('adds a bill for a payee, edits it, and stops tracking it', async () => {
     const server = fakeServer();
