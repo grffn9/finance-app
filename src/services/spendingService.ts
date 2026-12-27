@@ -22,6 +22,7 @@ import {
   targetNameKey,
   targetPeriod,
 } from '../domain/spending.js';
+import { inHandCents, isSpendableDeposit } from '../domain/types.js';
 import { estimateMonthlyAfterTaxCents } from '../simulation/tax.js';
 import { effectiveStateTaxBps } from '../simulation/taxTables.js';
 import { debtPaymentMatches, ownActiveTarget } from './categorizationService.js';
@@ -169,12 +170,12 @@ export class SpendingService {
     const [accounts, manualCash, profile] = await Promise.all([
       this.db.account.findMany({
         where: { AND: [visibleAccounts(userViewer(ownerId), 'household'), { type: 'depository', isClosed: false }] },
-        select: { currentBalanceCents: true },
+        select: { type: true, subtype: true, currentBalanceCents: true, availableBalanceCents: true },
       }),
       this.db.manualAssetAccount.findMany({ where: { userId: ownerId, kind: { in: ['checking', 'savings'] } }, select: { balanceCents: true } }),
       this.db.financialProfile.findUnique({ where: { userId: ownerId }, select: { minimumCashBufferCents: true } }),
     ]);
-    const cashBalanceCents = accounts.reduce((sum, account) => sum + (account.currentBalanceCents ?? 0), 0)
+    const cashBalanceCents = accounts.filter(isSpendableDeposit).reduce((sum, account) => sum + inHandCents(account), 0)
       + manualCash.reduce((sum, account) => sum + account.balanceCents, 0);
     const minimumCashBufferCents = profile?.minimumCashBufferCents ?? 0;
     const availableCashCents = cashBalanceCents - minimumCashBufferCents;
