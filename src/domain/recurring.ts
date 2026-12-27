@@ -151,6 +151,21 @@ export function billStanding(
 }
 
 /**
+ * The due dates a bill still owes from `today` through `days` days later: its next due date, once if it has
+ * already passed, then every later one from today on. Paid cycles are behind the next due date already. Each date
+ * is counted from the next due date, not the one before it, so a bill due on the 31st goes Feb 28, then Mar 31.
+ */
+export function dueDatesWithin(bill: { cadence: RecurringCadence; nextDueDate: string | null }, today: string, days: number): string[] {
+  if (bill.nextDueDate === null) return [];
+  const last = addDays(today, days);
+  const out: string[] = [];
+  for (let n = 0, due = bill.nextDueDate; due <= last; due = addCadence(bill.nextDueDate, bill.cadence, ++n)) {
+    if (n === 0 || due >= today) out.push(due);
+  }
+  return out;
+}
+
+/**
  * Last paid and next due from a bill's occurrences: the latest one, and one cadence after it. With no
  * occurrences the last payment is cleared and the due date kept.
  */
