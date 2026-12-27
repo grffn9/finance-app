@@ -43,6 +43,12 @@ Ticking a late one also covers later periods. A debt due on a fixed day of the m
 the one before stays on the list until it is paid or ticked. A linked payment dated up to 3 days after an unpaid due date
 is for that date, not the next one. After a part payment, the rest of the minimum is asked for.
 
+**Which month a debt tick is for.** A tick covers every minimum due by the end of the pay period it was made in, because
+that is what the list asked for: an early tick counts once the due date passes, a late one doesn't count for the next due
+date, and one tick on an item for two months clears both. Only the period's first day is saved, so its end is worked out
+from the paydays as they are set up now. After a change of paydays, a minimum ticked earlier can be asked for again, or
+the next one can count as ticked.
+
 **Payday list.** Bills and debt minimums due this period, late ones first; "Pay back new card purchases" for the
 *previous* period's purchases; fund contributions, tax first; then extra to the target debt. Monthly amounts become
 period amounts with `monthly * 12 * days / 365`. Bills and debts the bank data shows as paid are done and can't be
