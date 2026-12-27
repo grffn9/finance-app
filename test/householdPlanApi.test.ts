@@ -316,6 +316,22 @@ describe('the figures', () => {
     expect(await planOf(alex)).toEqual(before);
   });
 
+  it('count a debt payment linked on both sides once', async () => {
+    const ids = await bank(alex, 'Alex', true);
+    await ok(alex, 'POST', '/join');
+    await ok(alex, 'POST', '/incomes', income);
+    const pay = (accountId: string, amountCents: number, date: string) =>
+      db.transaction.create({ data: { userId: alex.id, accountId, externalId: `${accountId}${date}`, amountCents, date, description: 'Alex auto', linkedDebtAccountId: ids.loan } });
+    const due = async () => (await planOf(alex)).payday.find((i) => i.key === `debt:${ids.loan}`);
+    // $120 of the $200 minimum, out of checking and in on the loan.
+    await pay(ids.checking, 12_000, '2026-12-18');
+    await pay(ids.loan, -12_000, '2026-12-20');
+    expect(await due()).toMatchObject({ amountCents: 8_000, done: false });
+    // A second real payment of the same amount covers it.
+    await pay(ids.checking, 12_000, '2026-12-21');
+    expect(await due()).toMatchObject({ amountCents: 20_000, done: true });
+  });
+
   it('answer what-if without saving anything', async () => {
     const ids = await bank(alex, 'Alex', true);
     await ok(alex, 'POST', '/join');

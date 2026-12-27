@@ -4,7 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { API_KEY_VIEWER, ownedAccount, type Scope, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { DEBT_ACCOUNT_TYPES, MANUAL_INSTITUTION_NAME, MANUAL_PROVIDER, type AccountType, type NormalizedApr } from '../domain/types.js';
 import { parseAprs } from '../domain/aprs.js';
-import { cycleStatus, isPaidOff, paymentCents } from '../domain/debtPayments.js';
+import { cycleStatus, isPaidOff, linkedPayments } from '../domain/debtPayments.js';
 import { localIsoDay } from '../domain/spending.js';
 
 export type TermSource = 'provider' | 'manual' | null;
@@ -151,7 +151,7 @@ export class DebtService {
       if (aprBps === null) missing.push('apr');
       if (minimumPaymentCents === null) missing.push('minimumPayment');
       if (nextPaymentDueDate === null) missing.push('dueDate');
-      const payments = a.linkedPayments.map((t) => ({ date: t.date, cents: paymentCents(t, a.id) ?? 0 }));
+      const payments = linkedPayments(a.linkedPayments, a.id);
       const manualPaymentDueDay = m?.paymentDueDay ?? null;
       const cycle = cycleStatus({ nextPaymentDueDate, manualPaymentDueDay, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
       const paidOff = isPaidOff({ paidOffAt: a.paidOffAt, balanceOwedCents: a.currentBalanceCents });

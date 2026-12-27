@@ -3,6 +3,7 @@
 // amount matching only (no AI). Pure, with no server imports, so the web fakes use the same rules.
 
 import { isOwnCharge, ruleMatches } from './categorization.js';
+import { daysBetween } from './recurring.js';
 
 /** Who linked a payment to a debt: the owner by hand, or a saved rule during sync. */
 export type DebtLinkSource = 'user' | 'rule';
@@ -119,6 +120,62 @@ export function paymentCycle(nextDueDate: string | null, today: string, dueDay: 
   return { start: addDays(shiftDueDate(nextDueDate, -1, dueDay), 1), end: nextDueDate };
 }
 
+/**
+ * How far apart, in calendar days, the two sides of one payment may be dated: a bank transfer takes up to
+ * three business days, which a weekend makes five. Weekly payments of the same amount stay apart.
+ */
+export const PAYMENT_SIDES_DAYS = 5;
+
+/** Costs more than any difference in days, so as many sides as possible are paired. */
+const UNPAIRED = 1_000_000;
+
+/**
+ * The dates of the payments behind same-amount rows: `sent` left other accounts, `received` came in on the
+ * debt, both sorted. Pairs as many sides as it can (when in doubt, the lower total), then the closest dates,
+ * then money sent before it was received. A pair takes its earlier date, so a payment that already counted in
+ * a cycle stays there when its other side arrives after the due date.
+ */
+function mergeSides(sent: readonly string[], received: readonly string[]): string[] {
+  type Best = { cost: number; dates: string[] };
+  /** For the sent rows after the current one: the best way to pair them with received rows j and later. */
+  let after: Best[] = Array.from({ length: received.length + 1 }, (_, j) => ({ cost: 0, dates: received.slice(j) }));
+  for (const out of [...sent].reverse()) {
+    const row: Best[] = [];
+    for (let j = received.length; j >= 0; j--) {
+      let best: Best = { cost: after[j]!.cost + UNPAIRED, dates: [out, ...after[j]!.dates] };
+      const back = received[j];
+      if (back !== undefined) {
+        const alone = row[j + 1]!;
+        if (alone.cost < best.cost) best = { cost: alone.cost, dates: [back, ...alone.dates] };
+        const days = daysBetween(out, back);
+        const cost = after[j + 1]!.cost + 2 * Math.abs(days) + (days < 0 ? 1 : 0);
+        if (Math.abs(days) <= PAYMENT_SIDES_DAYS && cost < best.cost) best = { cost, dates: [days < 0 ? back : out, ...after[j + 1]!.dates] };
+      }
+      row[j] = best;
+    }
+    after = row;
+  }
+  return after[0]!.dates;
+}
+
+/**
+ * The payments behind the transactions linked to `debtAccountId`, oldest first, for `cycleStatus`. One payment can
+ * be linked on both sides, as money out of checking and as money in on the card: those two rows are one payment.
+ * Pass every linked row, not only one cycle's, since the two sides can fall either side of a due date.
+ */
+export function linkedPayments(rows: ReadonlyArray<PaymentLike & { date: string }>, debtAccountId: string): Array<{ date: string; cents: number }> {
+  const sides = new Map<number, { sent: string[]; received: string[] }>();
+  for (const row of rows) {
+    const cents = paymentCents(row, debtAccountId);
+    if (cents === null) continue;
+    if (!sides.has(cents)) sides.set(cents, { sent: [], received: [] });
+    sides.get(cents)![row.amountCents < 0 ? 'received' : 'sent'].push(row.date);
+  }
+  return [...sides]
+    .flatMap(([cents, s]) => mergeSides(s.sent.sort(), s.received.sort()).map((date) => ({ date, cents })))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.cents - b.cents));
+}
+
 export interface CycleStatus extends PaymentCycle {
   /** Linked payments dated within the cycle, in cents. */
   paidThisCycleCents: number;
@@ -127,8 +184,8 @@ export interface CycleStatus extends PaymentCycle {
 }
 
 /**
- * Paid-this-cycle status from the debt's linked payments. `payments` are positive cents with their
- * dates; only those within the cycle count.
+ * Paid-this-cycle status from the debt's linked payments, as `linkedPayments` returns them: positive cents
+ * with their dates; only those within the cycle count.
  */
 export function cycleStatus(
   debt: { nextPaymentDueDate: string | null; manualPaymentDueDay: number | null; minimumPaymentCents: number | null; balanceOwedCents: number | null },

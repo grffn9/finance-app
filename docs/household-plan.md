@@ -41,7 +41,7 @@ starts from, so they are never asked for or taken off. Below 0 shows as 0 with `
 **Late payments.** A bill counts once for each due date missed since the plan started, and at most once from before it.
 Ticking a late one also covers later periods. A debt due on a fixed day of the month moves to its next date by itself, so
 the one before stays on the list until it is paid or ticked. A linked payment dated up to 3 days after an unpaid due date
-is for that date, not the next one. After a part payment, the rest of the minimum is asked for.
+is for that date, not the next one. A payment linked on both sides counts once, on the earlier date. After a part payment, the rest of the minimum is asked for.
 
 **Which month a debt tick is for.** A tick covers every minimum due by the end of the pay period it was made in, because
 that is what the list asked for: an early tick counts once the due date passes, a late one doesn't count for the next due

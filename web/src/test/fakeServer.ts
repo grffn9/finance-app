@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { buildPayoffPlan, isPayoffStrategyId } from '../../../src/domain/payoff';
 import { matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
-import { cycleStatus, paymentCents } from '../../../src/domain/debtPayments';
+import { cycleStatus, linkedPayments, paymentCents } from '../../../src/domain/debtPayments';
 import {
   addCadence, billStanding, defaultToleranceCents, detectRecurring, payeeKey, payeeOf, pickSeries, RECURRING_CADENCES, type RecurringCadence,
   scheduleFromOccurrences, seriesMatches,
@@ -478,9 +478,7 @@ function debtLinkRoutes(session: { user: FakeAccount | null }, transactions: Tra
   };
   /** Paid-this-cycle status from the payments linked to `d`, like DebtService. */
   const refresh = (d: Debt) => {
-    const payments = transactions
-      .filter((t) => t.linkedDebtAccountId === d.accountId)
-      .map((t) => ({ date: t.date, cents: paymentCents(t, d.accountId) ?? 0 }));
+    const payments = linkedPayments(transactions.filter((t) => t.linkedDebtAccountId === d.accountId), d.accountId);
     const status = cycleStatus(d, payments, localIsoDay());
     Object.assign(d, { cycleStart: status.start, cycleEnd: status.end, paidThisCycleCents: status.paidThisCycleCents, paidThisCycle: status.paidThisCycle });
   };
