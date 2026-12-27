@@ -4,7 +4,7 @@ import type { Db } from '../db.js';
 import { type BillInput, buildHouseholdPlan, currentPeriod, householdDebts, type PlanExtras, type PlanInput, whatIf } from '../domain/householdPlan.js';
 import type { BonusAllocation, HouseholdPlanResponse, PlanFundKind, PlanPayFrequency, PlanStrategyId, WhatIfResult } from '../domain/householdPlanTypes.js';
 import { API_KEY_VIEWER, ownedAccount, sharedAccount } from '../domain/ownership.js';
-import { paymentCents } from '../domain/debtPayments.js';
+import { linkedPayments } from '../domain/debtPayments.js';
 import { addDays, addMonths, type RecurringCadence } from '../domain/recurring.js';
 import { isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, type TargetCadence } from '../domain/spending.js';
 import { inHandCents, isSavingsSubtype, isSpendableDeposit } from '../domain/types.js';
@@ -245,7 +245,7 @@ export class HouseholdPlanService {
       })),
       debts: debts.map((d) => ({
         ...d,
-        payments: debtPayments.filter((p) => p.linkedDebtAccountId === d.accountId).map((p) => ({ date: p.date, cents: paymentCents(p, d.accountId) ?? 0 })),
+        payments: linkedPayments(debtPayments.filter((p) => p.linkedDebtAccountId === d.accountId), d.accountId),
       })),
       targets: targets.map((t) => ({ id: t.id, monthlyCents: monthlyEquivalentCents(t.cadence as TargetCadence, t.amountCents) })),
       checks: checks.map((c) => ({

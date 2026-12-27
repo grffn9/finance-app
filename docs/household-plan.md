@@ -41,7 +41,7 @@ starts from, so they are never asked for or taken off. Below 0 shows as 0 with `
 **Late payments.** A bill counts once for each due date missed since the plan started, and at most once from before it.
 Ticking a late one also covers later periods. A debt due on a fixed day of the month moves to its next date by itself, so
 the one before stays on the list until it is paid or ticked. A linked payment dated up to 3 days after an unpaid due date
-is for that date, not the next one. After a part payment, the rest of the minimum is asked for.
+is for that date, not the next one. A payment linked on both sides counts once, on the earlier date. After a part payment, the rest of the minimum is asked for.
 
 **Payday list.** Bills and debt minimums due this period, late ones first; "Pay back new card purchases" for the
 *previous* period's purchases; fund contributions, tax first; then extra to the target debt. Monthly amounts become

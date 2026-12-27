@@ -83,7 +83,7 @@ export interface BillInput {
   payments: readonly BillPayment[];
 }
 
-/** A shared debt: a DebtView (src/services/debtService.ts) plus the payments linked to it. */
+/** A shared debt: a DebtView (src/services/debtService.ts) plus the payments linked to it, each counted once (`linkedPayments`). */
 export interface HouseholdDebt {
   accountId: string;
   name: string;
