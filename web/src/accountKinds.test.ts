@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { type AccountCategory, assetCategory, findLikelyDuplicate, linkedAccounts, linkedCategory } from './accountKinds';
+import { type AccountCategory, assetCategory, duplicateWarnings, findLikelyDuplicate, linkedAccounts, linkedCategory } from './accountKinds';
 import { account, connection } from './test/fixtures';
+import type { DuplicateAccount } from './types';
 
 const linked = linkedAccounts([
   connection({
@@ -55,5 +56,44 @@ describe('findLikelyDuplicate', () => {
     expect(twin('Schwab 401(k)', 'traditional')).toBeNull();
     expect(twin('Emergency fund', 'savings')).toBeNull();
     expect(twin('', 'checking')).toBeNull();
+  });
+});
+
+describe('duplicateWarnings', () => {
+  const copy = (over: Partial<DuplicateAccount> = {}): DuplicateAccount => ({
+    accountId: 'a2', connectionId: 'c2', userId: 'u_alex', ownerDisplayName: 'Alex', institutionName: 'Charles Schwab', connectionStatus: 'active', name: 'Checking', mask: '1111', ...over,
+  });
+  const twice = (possibleDuplicate: DuplicateAccount | null, bank = {}) => connection({ ...bank, accounts: [account({ possibleDuplicate })] });
+  const sam = { userId: 'u_sam', ownerDisplayName: 'Sam' };
+
+  it('says nothing without a copy, or from a server that does not look for them', () => {
+    expect(duplicateWarnings(connection(), 'u_alex')).toEqual([]);
+    expect(duplicateWarnings(twice(null), 'u_alex')).toEqual([]);
+  });
+
+  it('gives one message for each other bank link', () => {
+    const bank = connection({
+      accounts: [
+        account({ possibleDuplicate: copy() }),
+        account({ id: 'sav', name: 'Savings', mask: null, possibleDuplicate: copy({ accountId: 's2' }) }),
+        account({ id: 'x', name: 'Joint', mask: '3333', possibleDuplicate: copy({ connectionId: 'c3', ...sam }) }),
+      ],
+    });
+    expect(duplicateWarnings(bank, 'u_alex')).toEqual([
+      'Checking ••1111, Savings look linked twice: also by you, at Charles Schwab. If so, they may be counted twice. To count them once, remove the bank you don’t need under Accounts by bank. That also deletes the history and details kept under it.',
+      'Joint ••3333 looks linked twice: also by Sam, at Charles Schwab. If so, it may be counted twice in household totals. To count it once, ask Sam to stop sharing theirs, or remove yours.',
+    ]);
+  });
+
+  it('points at the disconnected bank, whichever side it is on', () => {
+    expect(duplicateWarnings(twice(copy(), { status: 'disconnected' }), 'u_alex')[0]).toContain('remove this disconnected bank');
+    expect(duplicateWarnings(twice(copy({ connectionStatus: 'disconnected' })), 'u_alex')[0]).toContain('remove the disconnected bank');
+    expect(duplicateWarnings(twice(copy({ connectionStatus: 'disconnected' }), { status: 'disconnected' }), 'u_alex')[0]).toContain('remove the bank you don’t need');
+  });
+
+  it("never tells a member to remove a bank that isn't theirs", () => {
+    expect(duplicateWarnings(twice(copy(), sam), 'u_alex')[0]).toContain('also by you, at Charles Schwab. If so, it may be counted twice in household totals. To count it once, ask Sam to stop sharing theirs, or remove yours.');
+    expect(duplicateWarnings(twice(copy(sam), sam), 'u_alex')[0]).toContain('Sam can remove the copy they don’t need.');
+    expect(duplicateWarnings(twice(copy(sam)), 'u_kim')[0]).toContain('Alex or Sam can stop sharing one copy.');
   });
 });

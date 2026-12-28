@@ -396,6 +396,25 @@ describe('Financial profile setup and Profile page', () => {
     await waitFor(() => expect(screen.queryByText(/may be counted twice/i)).not.toBeInTheDocument());
   });
 
+  it('warns when a linked account looks linked twice', async () => {
+    fakeServer({
+      'GET /api/users/u_alex/connections': [
+        connection({
+          accounts: [
+            account({
+              possibleDuplicate: {
+                accountId: 'x', connectionId: 'conn_new', userId: 'u_alex', ownerDisplayName: 'Alex', institutionName: 'Charles Schwab', connectionStatus: 'active', name: 'Checking', mask: '1111',
+              },
+            }),
+          ],
+        }),
+      ],
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+    expect(await screen.findByText(/checking ••1111 looks linked twice: also by you/i)).toBeInTheDocument();
+  });
+
   it('adds, edits and removes a debt by hand from the same list', async () => {
     let debts = [account({ id: 'd1', name: 'Family loan', mask: null, type: 'loan', subtype: 'personal', currentBalanceCents: 200_000 })];
     let added = false;

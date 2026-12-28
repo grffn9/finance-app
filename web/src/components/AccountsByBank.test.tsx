@@ -41,6 +41,21 @@ describe('accounts by bank', () => {
     expect(within(capone).getByRole('row', { name: /venture/i })).toHaveTextContent('$5,000.00');
   });
 
+  it('warns under each bank that looks linked twice', async () => {
+    const copy = { accountId: 'x', userId: 'u_alex', ownerDisplayName: 'Alex', institutionName: 'Charles Schwab', name: 'Checking', mask: '1111' };
+    await renderApp({
+      'GET /api/users/u_alex/connections': [
+        connection({ status: 'disconnected', accounts: [account({ possibleDuplicate: { ...copy, connectionId: 'conn_new', connectionStatus: 'active' } })] }),
+        connection({ id: 'conn_new', accounts: [account({ id: 'x', possibleDuplicate: { ...copy, accountId: 'acc_checking', connectionId: 'conn_schwab', connectionStatus: 'disconnected' } })] }),
+        connection({ id: 'conn_other', institutionName: 'Capital One', accounts: [account({ id: 'y', possibleDuplicate: null })] }),
+      ],
+    });
+    const [old, fresh] = screen.getAllByRole('article', { name: /charles schwab/i });
+    expect(old).toHaveTextContent(/checking ••1111 looks linked twice.*remove this disconnected bank/i);
+    expect(fresh).toHaveTextContent(/checking ••1111 looks linked twice.*remove the disconnected bank/i);
+    expect(bank(/capital one/i)).not.toHaveTextContent(/linked twice/i);
+  });
+
   it('asks the user to reconnect a bank whose login broke', async () => {
     await renderApp({ 'GET /api/users/u_alex/connections': twoBanks() });
     const capone = bank(/capital one/i);

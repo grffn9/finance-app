@@ -3,6 +3,7 @@ import {
   type AccountCategory,
   assetCategory,
   describeLinked,
+  duplicateWarnings,
   findLikelyDuplicate,
   type LinkedAccount,
   linkedAccounts,
@@ -217,7 +218,7 @@ export function AccountsManager({
         )}
         {banks.length === 0 && <p className="muted small">No banks connected yet.</p>}
         {banks.map((c) => (
-          <LinkedBank key={c.id} bank={c} />
+          <LinkedBank key={c.id} bank={c} meId={user.id} />
         ))}
       </section>
 
@@ -278,7 +279,7 @@ export function AccountsManager({
   );
 }
 
-function LinkedBank({ bank }: { bank: Connection }) {
+function LinkedBank({ bank, meId }: { bank: Connection; meId: string }) {
   const accounts = bank.accounts.filter((a) => !a.isClosed);
   return (
     <div role="group" aria-label={bank.institutionName}>
@@ -302,6 +303,11 @@ function LinkedBank({ bank }: { bank: Connection }) {
           ))}
         </ul>
       )}
+      {duplicateWarnings(bank, meId).map((text) => (
+        <p key={text} className="notice notice-warn small">
+          {text}
+        </p>
+      ))}
     </div>
   );
 }
