@@ -389,6 +389,7 @@ describe('simulation', () => {
 
   /** Simulates as `who` over everything they may see now, and waits for the results. */
   async function simulate(who: { cookie: string }): Promise<string> {
+    vi.setSystemTime(Date.now() + 60_000); // the clock is stopped, and the latest run is found by its time
     const { form } = (await call(who, 'GET', '/api/simulation')).json();
     for (const e of form.earners) Object.assign(e, { grossSalaryCents: 9_000_000, age: 60, retirementAge: 65 });
     Object.assign(form.taxes, { filingStatus: 'married_joint', state: 'OH' });
