@@ -263,6 +263,52 @@ describe('SyncService', () => {
     expect(await db.connection.findUniqueOrThrow({ where: { id: bad.id } })).toMatchObject({ status: 'error', lastSyncError: 'Unrecognized token envelope' });
   });
 
+  /** A bank whose card holds two payments: each paid a debt added by hand (which owes $20 after them) and a monthly bill. */
+  async function bankWithLinkedPayments() {
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p);
+    const debt = (await new DebtService(db).addManualDebt(user.id, { name: 'IRS plan', type: 'loan', balanceCents: 18_000 }, new Date('2026-09-01T12:00:00Z')))!;
+    await db.debtLinkRule.create({ data: { userId: user.id, debtAccountId: debt.accountId, pattern: 'IRS', patternKey: 'irs' } });
+    const bill = await db.recurringSeries.create({
+      data: { userId: user.id, payee: 'IRS', payeeKey: 'irs', cadence: 'monthly', expectedAmountCents: 8_000 },
+    });
+    const payment = (id: string, date: string, accountExternalId = 'acc_card') => ({ ...txn(id, date, 8_000), description: 'IRS USATAXPYMT', accountExternalId });
+    p.script = [delta([payment('sep', '2026-09-15'), payment('oct', '2026-10-15')], [], 'c1')];
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, linked: 2, billsPaid: 2 });
+    const state = async () => ({
+      stored: await txIds(conn.id),
+      owed: (await db.account.findUniqueOrThrow({ where: { id: debt.accountId } })).currentBalanceCents,
+      bill: await db.recurringSeries.findUniqueOrThrow({ where: { id: bill.id }, select: { lastPaidDate: true, nextDueDate: true } }),
+    });
+    expect(await state()).toEqual({ stored: ['oct', 'sep'], owed: 2_000, bill: { lastPaidDate: '2026-10-15', nextDueDate: '2026-11-15' } });
+    return { p, conn, sync, payment, state };
+  }
+
+  it('applies removals to an account the provider no longer returns, with its debt and bill, and to no other bank', async () => {
+    const { p, conn, sync, state } = await bankWithLinkedPayments();
+    const other = await bankWithLinkedPayments(); // the same ids at another bank
+    const othersBefore = await other.state();
+
+    p.accounts = [card({ externalId: 'acc_other', name: 'Other card' })];
+    p.script = [delta([], ['oct'], 'c2'), delta([], ['sep'], 'c3')];
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, removed: 1 }); // the account closes in this sync
+    expect(await state()).toEqual({ stored: ['sep'], owed: 10_000, bill: { lastPaidDate: '2026-09-15', nextDueDate: '2026-10-15' } });
+    expect((await db.account.findFirstOrThrow({ where: { connectionId: conn.id, externalId: 'acc_card' } })).isClosed).toBe(true);
+
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, removed: 1 }); // it was closed before this one
+    expect(await state()).toMatchObject({ stored: [], owed: 18_000, bill: { lastPaidDate: null } });
+    expect(await other.state()).toEqual(othersBefore);
+  });
+
+  it('counts payments once when their account comes back under a new id', async () => {
+    const { p, conn, sync, payment, state } = await bankWithLinkedPayments();
+    p.accounts = [card({ externalId: 'acc_card2' })];
+    p.script = [delta([payment('sep2', '2026-09-15', 'acc_card2'), payment('oct2', '2026-10-15', 'acc_card2')], ['sep', 'oct'], 'c2')];
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, removed: 2, linked: 2, billsPaid: 2 });
+    // The debt still owes $20: the old payments went back on before the new ones came off.
+    expect(await state()).toEqual({ stored: ['oct2', 'sep2'], owed: 2_000, bill: { lastPaidDate: '2026-10-15', nextDueDate: '2026-11-15' } });
+  });
+
   it('ignores removals for transactions it never stored', async () => {
     const p = new FakeProvider();
     p.script = [delta([txn('a', '2026-10-01')], ['never-seen'], 'c1')];
