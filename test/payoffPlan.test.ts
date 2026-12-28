@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
 import { parseAprs, splitByApr } from '../src/domain/aprs.js';
-import { afterInterest, afterPayment, allocatePayments, buildPayoffPlan, type PayoffPlanView, type PlanDebtInput, simulatePlan, strategyOrder, toPlanDebt } from '../src/domain/payoff.js';
+import { afterInterest, afterPayment, allocatePayments, buildPayoffPlan, type PayoffPlanView, type PlanDebtInput, reservedMinimumCents, simulatePlan, strategyOrder, toPlanDebt } from '../src/domain/payoff.js';
 import type { NormalizedAccount, NormalizedApr, NormalizedDebtProfile, TransactionSyncResult } from '../src/domain/types.js';
 import { buildApp } from '../src/http/app.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
@@ -141,6 +141,36 @@ describe('Payoff plan derivation', () => {
     expect(p.extra.derivedCents).toBe(0);
     expect(p.extra.overCommittedCents).toBeGreaterThan(0);
     expect(p.extra.effectiveCents).toBe(0);
+  });
+
+  it("doesn't hold back the minimum of a $0 debt that was never marked paid off", async () => {
+    await setIncome(alex, 600_000);
+    const income = takeHome(600_000);
+    // $1,000 a month is left after targets.
+    expect((await call(alex, 'POST', '/api/category-targets', { name: 'Everything', cadence: 'monthly', amountCents: income - 100_000 })).statusCode).toBe(201);
+    const a = await addDebt(alex, { name: 'Debt A', balanceCents: 0, aprBps: 0, minimumPaymentCents: 30_000 });
+    await addDebt(alex, { name: 'Debt B', balanceCents: 1_000_000, aprBps: 1200, minimumPaymentCents: 20_000 });
+
+    let p = await plan(alex);
+    expect(p.extra).toMatchObject({ minimumDebtPaymentsCents: 20_000, derivedCents: 80_000 });
+    expect(p).toMatchObject({ rolledOverMinimumsCents: 0, monthlyBudgetCents: 100_000, totalRecommendedCents: 100_000 });
+    expect(p.strategies.find((s) => s.isActive)).toMatchObject({ monthsToDebtFree: 11, totalInterestCents: 47_940 });
+    // The Spending page shows the same figures.
+    const { capacity } = (await call(alex, 'GET', '/api/spending/summary?scope=personal')).json();
+    expect(capacity).toMatchObject({ minimumDebtPaymentsCents: 20_000, remainingDebtPaydownCapacityCents: 80_000 });
+
+    // Marked paid off, its minimum rolls on to Debt B: the same budget, not $300 more.
+    await db.account.update({ where: { id: a.accountId }, data: { paidOffAt: TODAY } });
+    p = await plan(alex);
+    expect(p.extra).toMatchObject({ minimumDebtPaymentsCents: 50_000, derivedCents: 50_000 });
+    expect(p).toMatchObject({ rolledOverMinimumsCents: 30_000, monthlyBudgetCents: 100_000 });
+    expect(p.debts.find((d) => d.name === 'Debt A')?.minimumRollsTo?.name).toBe('Debt B');
+
+    // Owing again, it needs its minimum again.
+    expect((await call(alex, 'PATCH', `/api/accounts/${a.accountId}/manual-debt`, { balanceCents: 100_000 })).statusCode).toBe(200);
+    p = await plan(alex);
+    expect(p.extra.minimumDebtPaymentsCents).toBe(50_000);
+    expect(p).toMatchObject({ rolledOverMinimumsCents: 0, monthlyBudgetCents: 100_000 });
   });
 
   it('compares the strategies and recommends a payment for each debt under the active one', async () => {
@@ -330,6 +360,17 @@ describe('Payment allocation (src/domain/payoff.ts)', () => {
     expect(Object.fromEntries(allocatePayments(debts, 37_500, 'snowball'))).toEqual({ a: 5_000, b: 32_500 });
     expect(Object.fromEntries(allocatePayments(debts, 37_500, 'minimums-only'))).toEqual({ a: 5_000, b: 2_500 });
     expect(Object.fromEntries(allocatePayments(debts, 1_000_000, 'snowball'))).toEqual({ a: 100_000, b: 50_000 });
+  });
+
+  it('sets aside a minimum only for what is owed, may be owed, or was paid off', () => {
+    const reserved = (balanceOwedCents: number | null, paidOff = false, minimumPaymentCents: number | null = 30_000) => reservedMinimumCents({ balanceOwedCents, minimumPaymentCents, paidOff });
+    expect(reserved(1)).toBe(30_000);
+    expect(reserved(0)).toBe(0);
+    expect(reserved(-500)).toBe(0); // the card owes them
+    expect(reserved(0, true)).toBe(30_000);
+    expect(reserved(-500, true)).toBe(30_000);
+    expect(reserved(null)).toBe(30_000);
+    expect(reserved(100_000, false, null)).toBe(0);
   });
 
   it('reports a plan that never finishes when payments do not cover interest', () => {

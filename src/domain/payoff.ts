@@ -250,12 +250,24 @@ export interface PlanDebtInput extends PlanTerms {
   cycleEnd?: string;
 }
 
+/**
+ * The minimum to set aside for a debt when working out the extra. A debt at $0 that was never marked
+ * paid off needs none: the plan pays nothing on it and rolls nothing over from it. A paid-off debt's
+ * minimum still comes off, because `buildPayoffPlan` adds it back as the money that rolls over. An
+ * unknown balance may still be owed, so its minimum is kept.
+ */
+export function reservedMinimumCents(d: Pick<PlanDebtInput, 'balanceOwedCents' | 'minimumPaymentCents' | 'paidOff'>): number {
+  const needed = d.paidOff === true || d.balanceOwedCents === null || d.balanceOwedCents > 0;
+  return needed ? Math.max(0, d.minimumPaymentCents ?? 0) : 0;
+}
+
 /** Where the derived extra comes from (SpendingService's debt-paydown capacity for the plan's owner). */
 export interface ExtraSources {
   monthlyGrossIncomeCents: number | null;
   /** The profile income after its estimated taxes: the income the extra is derived from. */
   estimatedMonthlyTakeHomeCents: number | null;
   activeTargetsMonthlyCents: number;
+  /** The owner's debts' minimums, without those of $0 debts never marked paid off (`reservedMinimumCents`). */
   minimumDebtPaymentsCents: number;
   /** Income minus targets minus minimums, floored at 0; null without a profile income. */
   remainingDebtPaydownCapacityCents: number | null;

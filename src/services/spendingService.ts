@@ -6,6 +6,7 @@ import { spendingExclusion } from '../domain/categorization.js';
 import { hasStarted } from '../domain/householdPlan.js';
 import type { PlanPayFrequency } from '../domain/householdPlanTypes.js';
 import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleAccounts, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
+import { reservedMinimumCents } from '../domain/payoff.js';
 import {
   canIBuy,
   debtPaydownCapacity,
@@ -384,7 +385,7 @@ export class SpendingService {
   /**
    * `userId`'s monthly money left for debt, as the Spending page shows it: their household-plan
    * paychecks already paying (or, with none entered, profile income after its estimated taxes) minus their active category targets' monthly equivalents minus their debts'
-   * minimum payments (not those of cosigned debts somebody else pays), floored at 0. Read fresh on every call.
+   * minimum payments (not those of cosigned debts somebody else pays, or of $0 debts never marked paid off), floored at 0. Read fresh on every call.
    */
   async debtCapacity(userId: string, today: Date = new Date()): Promise<SpendingCapacitySummary> {
     const active = await this.db.categoryTarget.findMany({ where: { userId, isArchived: false }, select: { cadence: true, amountCents: true } });
@@ -426,7 +427,7 @@ export class SpendingService {
       paychecks.length === 0
         ? estimatedFromGross()
         : paychecks.filter(isPaying).reduce((sum, p) => sum + paycheckMonthlyCents(p.payFrequency, p.netCents), 0);
-    const minimumDebtPaymentsCents = userDebts.filter(paidByHousehold).reduce((sum, d) => sum + (d.minimumPaymentCents ?? 0), 0);
+    const minimumDebtPaymentsCents = userDebts.filter(paidByHousehold).reduce((sum, d) => sum + reservedMinimumCents(d), 0);
     const activeTargetsMonthlyCents = activeTargets.reduce((sum, t) => sum + t.monthlyEquivalentCents, 0);
     return {
       userId,
