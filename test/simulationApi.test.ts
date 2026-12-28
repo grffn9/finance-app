@@ -210,6 +210,18 @@ describe('GET /api/simulation', () => {
     expect(assets.cashAccounts.map((a: { name: string }) => a.name)).toContain('12-month CD');
   });
 
+  it('counts an investment account of an unknown kind as taxable, and leaves out a 529 plan', async () => {
+    const { connectionId } = await db.account.findUniqueOrThrow({ where: { id: ids.checking } });
+    const investment = { connectionId, type: 'investment' };
+    await db.account.create({ data: { ...investment, externalId: 'other', name: 'Managed account', subtype: 'other', currentBalanceCents: 400_000 } });
+    await db.account.create({ data: { ...investment, externalId: 'none', name: 'Advisory account', subtype: null, currentBalanceCents: 50_000 } });
+    await db.account.create({ data: { ...investment, externalId: '529', name: 'College fund', subtype: '529', currentBalanceCents: 900_000 } });
+
+    const { assets } = (await get()).derived;
+    expect(assets.buckets).toEqual({ traditional: 0, roth: 0, taxable: 450_000, hsa: 0 });
+    expect(assets.investmentAccounts.map((a: { name: string }) => a.name).sort()).toEqual(['Advisory account', 'Managed account']);
+  });
+
   it('names the accounts whose bank never sent a balance', async () => {
     const before = (await get()).derived;
     await db.account.updateMany({ where: { id: { in: [ids.checking, ids.loan] } }, data: { currentBalanceCents: null } });
