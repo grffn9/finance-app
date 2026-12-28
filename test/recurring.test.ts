@@ -498,6 +498,38 @@ describe('A bill’s due day', () => {
     expect(await pay('2027-03-13')).toMatchObject({ nextDueDate: '2027-04-13' });
   });
 
+  it('keeps a due date typed in an edit that also links an older payment, and moves one the edit sends unchanged', async () => {
+    const edit = async (id: string, changes: object) => {
+      const res = await call(alex, 'PATCH', `/api/recurring/${id}`, changes);
+      expect(res.statusCode).toBe(200);
+      return res.json() as Bill;
+    };
+    // Too far from the usual amount to match until the edit allows a bigger difference.
+    await purchase(alex, 'Oak Street Rent', 170_000, { date: '2026-12-15' });
+    const linked = { lastPaidDate: '2026-12-15', lastPaidCents: 170_000, occurrences: 1 };
+
+    const untouched = await track('monthly', '2026-12-20');
+    expect(untouched).toMatchObject({ lastPaidDate: null, nextDueDate: '2026-12-20', occurrences: 0 });
+    // The edit dialog always sends the due date.
+    expect(await edit(untouched.id, { amountToleranceCents: 25_000, nextDueDate: '2026-12-20' })).toMatchObject({ ...linked, nextDueDate: '2027-01-20' });
+    await call(alex, 'DELETE', `/api/recurring/${untouched.id}`);
+
+    // Counted from the payment, the next one would be January 15.
+    const typed = await track('monthly', '2026-12-20');
+    expect(await edit(typed.id, { amountToleranceCents: 25_000, nextDueDate: '2027-01-28' })).toMatchObject({ ...linked, nextDueDate: '2027-01-28' });
+    // The next payment moves it on, on the typed day.
+    expect(await pay('2027-01-26')).toMatchObject({ lastPaidDate: '2027-01-26', nextDueDate: '2027-02-28' });
+  });
+
+  it('keeps a typed due date when the bill was already paid and the edit links a newer payment', async () => {
+    await purchase(alex, 'Oak Street Rent', 150_000, { date: '2026-11-20' });
+    await purchase(alex, 'Oak Street Rent', 170_000, { date: '2026-12-15' });
+    const { id, ...bill } = await track('monthly');
+    expect(bill).toMatchObject({ lastPaidDate: '2026-11-20', nextDueDate: '2026-12-20' });
+    const res = await call(alex, 'PATCH', `/api/recurring/${id}`, { amountToleranceCents: 25_000, nextDueDate: '2026-12-28' });
+    expect(res.json()).toMatchObject({ lastPaidDate: '2026-12-15', nextDueDate: '2026-12-28', occurrences: 2 });
+  });
+
   it('is not taken from a placeholder or a suggestion when the bill is made from its payments', async () => {
     await purchase(alex, 'Oak Street Rent', 150_000, { date: '2026-12-10' });
     await track('monthly'); // today is Dec 17

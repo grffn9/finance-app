@@ -341,11 +341,14 @@ export class RecurringService {
       const nextDueDate = rest.nextDueDate ?? (newCadence && before.lastPaidDate ? addCadence(before.lastPaidDate, cadence) : undefined);
       // A newly typed due date is the one to keep if the bill's payments are removed. The edit dialog always sends one, so
       // one that didn't change wasn't typed. A new cadence starts over: the old due day says nothing about it.
-      const typed = newCadence || (rest.nextDueDate !== undefined && rest.nextDueDate !== before.nextDueDate) ? { dueDateBeforePaid: rest.nextDueDate ?? null } : {};
+      const typedDueDate = rest.nextDueDate !== before.nextDueDate ? rest.nextDueDate : undefined;
+      const typed = newCadence || typedDueDate !== undefined ? { dueDateBeforePaid: rest.nextDueDate ?? null } : {};
       await db.recurringSeries.update({ where: { id: seriesId }, data: { ...rest, ...(payee === undefined ? {} : { payee, payeeKey: key }), nextDueDate, ...typed } });
       await linkOccurrences(db, s.userId, seriesId);
       // An edit removes no payment. If they are gone, their bank was disconnected, and the date before them may be years old.
       await refreshSeries(db, [seriesId], { restoreDueDate: false });
+      // As in create, a typed due date wins over the one worked out from payments this edit linked (until the next payment).
+      if (typedDueDate !== undefined) await db.recurringSeries.update({ where: { id: seriesId }, data: { nextDueDate: typedDueDate } });
     });
     return this.view(seriesId, localIsoDay(today));
   }

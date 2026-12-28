@@ -677,7 +677,8 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
       owned(req, (b) => {
         const body = req.body ?? {};
         const newCadence = typeof body.cadence === 'string' && body.cadence !== b.cadence;
-        if (newCadence || (typeof body.nextDueDate === 'string' && body.nextDueDate !== b.nextDueDate)) {
+        const typedDueDate = typeof body.nextDueDate === 'string' && body.nextDueDate !== b.nextDueDate ? body.nextDueDate : undefined;
+        if (newCadence || typedDueDate !== undefined) {
           b.dueDateBeforePaid = typeof body.nextDueDate === 'string' ? body.nextDueDate : null;
         }
         if (newCadence && b.lastPaidDate && body.nextDueDate === undefined) {
@@ -686,6 +687,7 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
         for (const k of ['cadence', 'expectedAmountCents', 'amountToleranceCents', 'nextDueDate'] as const) if (body[k] !== undefined) Object.assign(b, { [k]: body[k] });
         if (typeof body.payee === 'string') Object.assign(b, { payee: body.payee.trim(), payeeKey: payeeKey(body.payee) });
         linkMatching(b);
+        if (typedDueDate !== undefined) b.nextDueDate = typedDueDate;
         return view(b, localIsoDay());
       }),
     'PATCH /api/recurring/:id/sharing': (req: FakeRequest) =>
