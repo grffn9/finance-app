@@ -109,7 +109,7 @@ export interface MonthlyPicture {
 }
 
 export interface PlanWarning {
-  kind: 'short' | 'card-rising' | 'tax-fund-missing' | 'fund-behind' | 'income-ending' | 'missing-terms' | 'not-shared' | 'stale-bank';
+  kind: 'short' | 'card-rising' | 'tax-fund-missing' | 'fund-behind' | 'income-ending' | 'missing-terms' | 'not-shared' | 'stale-bank' | 'missing-balance' | 'old-balance';
   message: string;
 }
 

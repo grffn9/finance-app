@@ -210,6 +210,15 @@ describe('GET /api/simulation', () => {
     expect(assets.cashAccounts.map((a: { name: string }) => a.name)).toContain('12-month CD');
   });
 
+  it('names the accounts whose bank never sent a balance', async () => {
+    const before = (await get()).derived;
+    await db.account.updateMany({ where: { id: { in: [ids.checking, ids.loan] } }, data: { currentBalanceCents: null } });
+    const { assets, debts } = (await get()).derived;
+    expect(assets.cashCents).toBe(before.assets.cashCents - 800_000);
+    expect(assets.cashAccounts.filter((a: any) => a.balanceCents === null).map((a: any) => a.name)).toEqual(['Checking']);
+    expect(debts.filter((d: any) => d.balanceMissing).map((d: any) => d.accountId)).toEqual([ids.loan]);
+  });
+
   it('does not count a payment linked to a debt as spending on top of the debt itself', async () => {
     const before = (await get()).derived;
     await db.transaction.create({
