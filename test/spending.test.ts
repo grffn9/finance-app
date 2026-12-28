@@ -142,6 +142,36 @@ describe('Can I buy this?', () => {
     expect((await check(alex, privateTarget.id, '2000', 'household')).statusCode).toBe(404);
   });
 
+  it('marks another member’s category incomplete, the same whether or not private purchases count against it', async () => {
+    const target = await newTarget(blair, 'Hobbies', 'monthly', 40_000, { isShared: true });
+    await cashAccount(alex.id, 100_000);
+    const answer = async (amount = '5000') => {
+      const res = await check(alex, target.id, amount, 'household');
+      expect(res.statusCode).toBe(200);
+      return res.json();
+    };
+    const untouched = await answer();
+    expect(untouched).toMatchObject({
+      verdict: 'incomplete', canAfford: false, remainingTargetCents: null, remainingTargetAfterCents: null,
+      cashBalanceCents: 100_000, cashBufferAfterCents: 95_000,
+    });
+
+    // Private spending changes nothing in the answer, and neither does sharing it.
+    const purchase = (await buy(blair, { description: 'Secret', amountCents: 39_000, categoryTargetId: target.id, date: '2026-12-17' })).json();
+    expect(await answer()).toEqual(untouched);
+    expect(await status(blair, 'PATCH', `/api/transactions/${purchase.id}/sharing`, { isShared: true })).toBe(200);
+    expect(await answer()).toEqual(untouched);
+    // Nor does an amount over the whole target or over the cash get another verdict.
+    expect(await answer('200000')).toMatchObject({ verdict: 'incomplete', canAfford: false, remainingTargetAfterCents: null });
+
+    // APP_API_KEY asking for Alex gets Alex's answer; the category's owner still gets the full one.
+    const url = `/api/spending/can-i-buy?categoryId=${target.id}&amountCents=5000&scope=household`;
+    expect((await call('apiKey', 'GET', `${url}&userId=${alex.id}`)).json()).toEqual(untouched);
+    expect((await check(blair, target.id, '5000', 'household')).json()).toMatchObject({
+      verdict: 'over-target', canAfford: false, remainingTargetCents: 1_000, remainingTargetAfterCents: -4_000,
+    });
+  });
+
   it('leaves HSA and EBT accounts out of cash, own or shared, and counts every other deposit account', async () => {
     const target = await newTarget(alex, 'Groceries', 'monthly', 1_000_000);
     await cashAccount(alex.id, 10_000);

@@ -115,7 +115,8 @@ export interface CanIBuyResponse extends ReturnType<typeof canIBuy> {
   periodStart: string;
   periodEnd: string;
   scope: Scope;
-  remainingTargetCents: number;
+  /** Null for another member's category, along with `remainingTargetAfterCents`. */
+  remainingTargetCents: number | null;
   cashBalanceCents: number;
   minimumCashBufferCents: number;
   availableCashCents: number;
@@ -168,6 +169,9 @@ export class SpendingService {
     const summary = await this.getSummary(userViewer(ownerId), { scope, asOf });
     const category = summary.targets.find((target) => target.id === categoryId);
     if (!category) throw new HttpError(404, 'Category target not found');
+    // Another member's purchases may be private, so their total may be partial. This goes by whose category it is,
+    // never by whether purchases were hidden: a mark that came and went would itself reveal private spending.
+    const remainingTargetCents = category.userId === ownerId ? category.remainingCents : null;
 
     const [accounts, manualCash, profile] = await Promise.all([
       this.db.account.findMany({
@@ -182,10 +186,10 @@ export class SpendingService {
     const minimumCashBufferCents = profile?.minimumCashBufferCents ?? 0;
     const availableCashCents = cashBalanceCents - minimumCashBufferCents;
     return {
-      ...canIBuy(amountCents, category.remainingCents, availableCashCents),
+      ...canIBuy(amountCents, remainingTargetCents, availableCashCents),
       amountCents, categoryId, categoryName: category.name, cadence: category.cadence,
       periodStart: category.periodStart, periodEnd: category.periodEnd, scope,
-      remainingTargetCents: category.remainingCents, cashBalanceCents, minimumCashBufferCents, availableCashCents,
+      remainingTargetCents, cashBalanceCents, minimumCashBufferCents, availableCashCents,
     };
   }
 
