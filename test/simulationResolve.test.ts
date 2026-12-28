@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { runPath } from '../src/simulation/engine.js';
 import type { DerivedDebt, DerivedHousehold } from '../src/simulation/household.js';
-import { emptyForm, parseForm, prefillFormFromProfile, type ProfilePrefill } from '../src/simulation/form.js';
+import { emptyForm, parseForm, prefillFormFromProfile, type ProfilePrefill, type SimulationForm } from '../src/simulation/form.js';
 import { resolveInputs } from '../src/simulation/resolve.js';
 
 const debt = (over: Partial<DerivedDebt> = {}): DerivedDebt => ({
@@ -182,6 +183,54 @@ describe('resolveInputs', () => {
     expect(inputs.spending.seasonalBills).toEqual([{ month: 12, amountCents: 90_000, label: 'December' }]);
     expect(inputs.simulation).toMatchObject({ runs: 500, seed: 42 });
     expect(inputs.assets).toMatchObject({ cashCents: 1_500_000, savingsApyBps: 425, hsaCents: 250_000 });
+  });
+
+  describe('with an APR typed in', () => {
+    const apr = (type: string, bps: number, balanceSubjectCents: number | null) => ({ type, bps, balanceSubjectCents });
+    /** $9,000 owed: a $6,000 transfer at 0%, $2,000 of purchases at 24.99% and a $1,000 cash advance at 29.99%. */
+    const threeAprs = [apr('balance_transfer_apr', 0, 600_000), apr('purchase_apr', 2499, 200_000), apr('cash_apr', 2999, 100_000)];
+    const months = (d: Partial<DerivedDebt>, typed: Partial<SimulationForm['debts'][number]>) => {
+      const household = derived({ debts: [debt(d)] });
+      const form = completeForm();
+      Object.assign(form.debts[0]!, typed);
+      const { inputs, missing } = resolveInputs(form, household);
+      expect(missing).toEqual([]);
+      return runPath(inputs, 'minimums-only').months.map((m) => m.debts.acc_card!);
+    };
+    const interest = (d: Partial<DerivedDebt>, typed: Partial<SimulationForm['debts'][number]>) => months(d, typed)[0]!.interestCents;
+
+    it('charges the typed APR on a card with one reported APR: $41.63 a month, not $104.13', () => {
+      const card = { balanceCents: 500_000, aprs: [apr('purchase_apr', 2499, 500_000)] };
+      expect(interest(card, {})).toBe(10_413);
+      expect(interest(card, { aprBps: 999 })).toBe(4_163);
+      // Typed into the debt's saved terms instead of the form; the form wins over those.
+      expect(interest({ ...card, aprBps: 999, aprSource: 'manual' }, {})).toBe(4_163);
+      expect(interest({ ...card, aprBps: 1999, aprSource: 'manual' }, { aprBps: 999 })).toBe(4_163);
+      // 0% is an answer, not a blank.
+      expect(interest(card, { aprBps: 0 })).toBe(0);
+    });
+
+    it('replaces every rate when the bank reports several', () => {
+      const card = { balanceCents: 900_000, aprs: threeAprs };
+      expect(interest(card, {})).toBe(4_165 + 2_499);
+      expect(interest(card, { aprBps: 999 })).toBe(7_493);
+      // A promo with no end date isn't applied, so it doesn't hold a balance at 0% either.
+      expect(interest(card, { aprBps: 999, promoAprBps: 0 })).toBe(7_493);
+    });
+
+    it('keeps a balance at the typed promo rate until the promo ends, then charges it the typed APR', () => {
+      const card = { balanceCents: 900_000, aprs: threeAprs };
+      const typed = { aprBps: 999, promoAprBps: 0 };
+      // Simulated months start in December 2026.
+      const path = months(card, { ...typed, promoEndDate: '2027-01-31' });
+      expect(path[0]!.interestCents).toBe(2_498);
+      expect(path[0]!.buckets.map((b) => b.aprBps)).toEqual([0, 999]);
+      expect(path[2]!.buckets.map((b) => b.aprBps)).toEqual([999, 999]);
+      // Already over: everything charges the typed APR.
+      expect(interest(card, { ...typed, promoEndDate: '2026-06-30' })).toBe(4_995 + 2_498);
+      // Balances reported above what is owed now are still scaled down in proportion.
+      expect(interest({ ...card, balanceCents: 450_000 }, { ...typed, promoEndDate: '2027-01-31' })).toBe(1_249);
+    });
   });
 
   it('gives each earner the paychecks assigned to them, by default the account owner', () => {
