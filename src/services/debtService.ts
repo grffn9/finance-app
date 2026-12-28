@@ -29,7 +29,7 @@ export interface DebtView {
   balanceAsOf: Date | null;
   aprBps: number | null;
   aprSource: TermSource;
-  /** The APRs the bank reports for separate balances. A typed APR (`aprSource` manual) replaces them in the payoff plan. */
+  /** The APRs the bank reports for separate balances. A typed APR (`aprSource` manual) replaces them in the payoff plan and the simulation. */
   aprs: NormalizedApr[];
   minimumPaymentCents: number | null;
   minimumPaymentSource: TermSource;

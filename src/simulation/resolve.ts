@@ -101,6 +101,19 @@ function isFederalStudentLoan(d: DerivedDebt): boolean | null {
   return null;
 }
 
+/**
+ * The rates a debt's reported balances charge. An APR the user typed, on the form or in the debt's
+ * saved terms, replaces every rate the bank reports, as in the payoff plan (`toPlanDebt` in
+ * src/domain/payoff.ts). A balance at the promo rate typed on the form keeps it until the promo
+ * ends: that rate was typed too. Balances keep their amounts, so scaling them down works the same.
+ */
+function effectiveAprs(d: DerivedDebt, f: SimulationForm['debts'][number]): DerivedDebt['aprs'] {
+  const typed = pick(f.aprBps, d.aprSource === 'manual' ? d.aprBps : null);
+  if (typed === null) return d.aprs;
+  const promoAprBps = f.promoEndDate ? f.promoAprBps : null;
+  return d.aprs.map((a) => (a.bps === promoAprBps ? a : { ...a, bps: typed }));
+}
+
 /** Checks that a list of chances adds up to 100%. */
 function sumsTo100(rows: Array<{ probabilityBps: number }>) {
   return rows.reduce((s, r) => s + r.probabilityBps, 0) === 10_000;
@@ -231,7 +244,7 @@ export function resolveInputs(rawForm: SimulationForm, derived: DerivedHousehold
       creditLimitCents: d.creditLimitCents,
       aprBps: need(pick(f.aprBps, d.aprBps), `${p}.aprBps`, `${label}: APR`),
       /** Per-balance APRs (purchase, balance transfer, cash advance). Payments above the minimum go to the highest. */
-      aprs: d.aprs,
+      aprs: effectiveAprs(d, f),
       minimumPaymentCents: need(pick(f.minimumPaymentCents, d.minimumPaymentCents), `${p}.minimumPaymentCents`, `${label}: minimum payment`),
       minimumRule: pick(f.minimumRule, isCard ? DEFAULTS.cardMinimum.rule : 'fixed')!,
       minimumPercentBps: pick(f.minimumPercentBps, isCard ? DEFAULTS.cardMinimum.percentBps : null),
