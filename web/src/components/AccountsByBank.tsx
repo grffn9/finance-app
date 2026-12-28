@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { duplicateWarnings } from '../accountKinds';
+import { isOldBalance } from '../balances';
 import { formatCents } from '../format';
 import { type Account, type Connection, type ConnectionStatus, MANUAL_PROVIDER, type ManualAssetAccount } from '../types';
 import { SharedBy, ShareToggle } from './ShareToggle';
@@ -162,7 +163,13 @@ export function AccountsByBank({
                         {TYPE_LABEL[a.type] ?? a.type}
                         {a.subtype && a.subtype !== TYPE_LABEL[a.type]?.toLowerCase() ? <span className="muted small"> · {a.subtype}</span> : null}
                       </td>
-                      <td className="num">{formatCents(a.currentBalanceCents)}</td>
+                      <td className="num">
+                        {formatCents(a.currentBalanceCents)}
+                        {!a.isClosed && a.currentBalanceCents === null && <div className="muted small">No balance from the bank</div>}
+                        {!a.isClosed && isOldBalance(a, c) && (
+                          <div className="muted small">as of {new Date(a.balanceAsOf!).toLocaleDateString('en-US', { dateStyle: 'medium' })}</div>
+                        )}
+                      </td>
                       <td className="num">
                         {a.type === 'credit' || a.type === 'loan'
                           ? formatCents(a.creditLimitCents)

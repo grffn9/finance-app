@@ -4,6 +4,29 @@ import { account, connection, debt, debtsResponse } from './test/fixtures';
 import type { ManualAssetAccount } from './types';
 
 describe('summarize', () => {
+  it('counts the balances each total is missing, and those from before the last sync', () => {
+    const old = { balanceAsOf: '2026-11-04T12:00:00.000Z' };
+    const conns = [
+      connection({
+        accounts: [
+          account({ id: 'a' }),
+          account({ id: 'b', currentBalanceCents: null }),
+          account({ id: 'c', subtype: 'savings', ...old }),
+          account({ id: 'd', type: 'investment', subtype: 'roth', currentBalanceCents: null }),
+          account({ id: 'gone', currentBalanceCents: null, isClosed: true }),
+          account({ id: 'card', type: 'credit', subtype: 'credit card', ...old }),
+        ],
+      }),
+      connection({ id: 'never', lastSyncedAt: null, accounts: [account({ id: 'e', ...old })] }),
+    ];
+    const debts = debtsResponse([
+      debt({ accountId: 'card' }),
+      debt({ accountId: 'loan', balanceOwedCents: null }),
+      debt({ accountId: 'cosigned', balanceOwedCents: null, responsibility: { paidBy: 'Sam' } }),
+    ]);
+    expect(summarize(conns, debts).gaps).toEqual({ owed: { missing: 1, old: 1 }, cash: { missing: 1, old: 1 }, held: { missing: 1, old: 1 } });
+  });
+
   it('counts cash only from open checking and savings accounts', () => {
     const conns = [
       connection({
