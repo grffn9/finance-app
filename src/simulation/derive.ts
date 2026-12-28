@@ -253,9 +253,10 @@ export function inferAssetBucket(account: { name: string; kind: string; subtype:
 const TRADITIONAL = new Set([
   '401a', '401k', '403b', '457b', 'ira', 'sep ira', 'simple ira', 'sarsep', 'keogh', 'pension', 'profit sharing plan', 'retirement', 'thrift savings plan',
 ]);
-const TAXABLE = new Set(['brokerage', 'mutual fund', 'stock plan', 'crypto exchange', 'trust']);
+/** Includes investment accounts the bank gives no kind ('other', or no subtype), as Accounts does. */
+const TAXABLE = new Set(['brokerage', 'mutual fund', 'stock plan', 'crypto exchange', 'trust', 'other', '']);
 
-/** Tax bucket for an account, from Plaid's subtype. Null for anything that isn't retirement or investing money. */
+/** Tax bucket for an account, from Plaid's subtype. Null for anything that isn't retirement or investing money, like a 529 plan. */
 export function classifyRetirement(type: string, subtype: string | null): RetirementBucket | null {
   const s = (subtype ?? '').toLowerCase();
   if (s === 'hsa') return 'hsa';
