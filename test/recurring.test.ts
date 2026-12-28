@@ -62,11 +62,16 @@ type Who = { cookie: string } | 'apiKey';
 const call = (who: Who, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
   app.inject({ method, url, headers: who === 'apiKey' ? { authorization: `Bearer ${apiKey}` } : { cookie: who.cookie }, ...(payload === undefined ? {} : { payload: payload as object }) });
 
-async function member(username: string, displayName: string) {
-  const user = await services.auth.createMember({ username, password: `${username}-Pass-123!`, displayName });
+/** Signs `username` in and returns their session cookie. */
+async function signIn(username: string) {
   const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password: `${username}-Pass-123!` } });
   expect(res.statusCode).toBe(200);
-  return { id: user.id, cookie: String(res.headers['set-cookie']).split(';')[0]! };
+  return String(res.headers['set-cookie']).split(';')[0]!;
+}
+
+async function member(username: string, displayName: string) {
+  const user = await services.auth.createMember({ username, password: `${username}-Pass-123!`, displayName });
+  return { id: user.id, cookie: await signIn(username) };
 }
 
 async function purchase(who: Who, description: string, amountCents: number, extra: object = {}) {
@@ -184,6 +189,48 @@ describe('Recurring bills (pure)', () => {
     });
     expect(scheduleFromOccurrences('weekly', [], '2026-12-20')).toEqual({ lastPaidDate: null, lastPaidCents: null, nextDueDate: '2026-12-20' });
     expect(scheduleFromOccurrences('monthly', [], '2027-01-25', '2026-12-28')).toEqual({ lastPaidDate: null, lastPaidCents: null, nextDueDate: '2026-12-28' });
+  });
+
+  it('keeps a known due day after a short month, and after an early or late payment', () => {
+    const next = (cadence: 'weekly' | 'monthly' | 'annual', dueDate: string | null, ...dates: string[]) =>
+      scheduleFromOccurrences(cadence, dates.map((date) => ({ date, amountCents: 1_000 })), null, dueDate).nextDueDate;
+    expect(next('monthly', '2027-01-31', '2027-02-28')).toBe('2027-03-31');
+    expect(next('monthly', '2027-01-31', '2027-03-31')).toBe('2027-04-30');
+    expect(next('monthly', '2027-01-30', '2028-02-29')).toBe('2028-03-30');
+    expect(next('monthly', '2027-03-01', '2027-02-27')).toBe('2027-04-01');
+    expect(next('monthly', '2027-03-01', '2027-03-11')).toBe('2027-04-01');
+    // Before the known date, as after a removed payment, and over a new year.
+    expect(next('monthly', '2027-03-31', '2026-11-30')).toBe('2026-12-31');
+    expect(next('monthly', '2026-11-01', '2026-12-30')).toBe('2027-02-01');
+    // More than 10 days from any due date, it could be for either one: counted from the payment.
+    expect(next('monthly', '2027-03-01', '2027-03-12')).toBe('2027-04-12');
+    expect(next('monthly', '2027-03-01', '2027-02-18')).toBe('2027-03-18');
+    expect(next('annual', '2028-02-29', '2029-02-28')).toBe('2030-02-28');
+    expect(next('annual', '2028-02-29', '2031-02-20')).toBe('2032-02-29');
+    expect(next('annual', '2027-01-05', '2027-12-20')).toBe('2029-01-05');
+    expect(next('annual', '2027-01-05', '2027-06-30')).toBe('2028-06-30');
+    // Weekly bills are counted from the payment, whatever the due date was.
+    expect(next('weekly', '2027-03-01', '2027-02-27')).toBe('2027-03-06');
+  });
+
+  it('goes back to the day of the payment before when only a short month moved the latest, with no known due day', () => {
+    const next = (...dates: string[]) => scheduleFromOccurrences('monthly', dates.map((date) => ({ date, amountCents: 1_000 })), null).nextDueDate;
+    expect(next('2027-01-31', '2027-02-28')).toBe('2027-03-31');
+    expect(next('2027-02-28', '2027-01-30')).toBe('2027-03-30');
+    expect(next('2027-02-28')).toBe('2027-03-28');
+    expect(next('2027-01-28', '2027-02-28')).toBe('2027-03-28');
+    expect(next('2027-02-01', '2027-02-27')).toBe('2027-03-27');
+  });
+
+  it('is paid after an early payment, up to the next due date', () => {
+    const bill = { cadence: 'monthly' as const, lastPaidDate: '2027-02-27', nextDueDate: '2027-04-01' };
+    expect(billStanding(bill, '2027-02-27').status).toBe('paid');
+    expect(billStanding(bill, '2027-03-31').status).toBe('paid');
+    expect(billStanding(bill, '2027-04-01').status).toBe('due');
+    expect(billStanding({ ...bill, lastPaidDate: '2027-02-18' }, '2027-03-15').status).toBe('upcoming');
+    // Weekly: only a payment within the week before the due date.
+    expect(billStanding({ cadence: 'weekly', lastPaidDate: '2027-03-01', nextDueDate: '2027-03-08' }, '2027-03-02').status).toBe('paid');
+    expect(billStanding({ cadence: 'weekly', lastPaidDate: '2027-02-28', nextDueDate: '2027-03-08' }, '2027-03-02').status).toBe('upcoming');
   });
 
   it('matches occurrences by payee text and amount tolerance, and picks the most specific bill', () => {
@@ -334,7 +381,7 @@ describe('Removing a bill’s only payment', () => {
     for (const date of ['2026-12-25', '2026-12-24']) {
       const paid = await payRent(date);
       const [moved] = await billsOf(alex);
-      expect(moved).toMatchObject({ id: bill.id, lastPaidDate: date, nextDueDate: addCadence(date, 'monthly'), paymentStatus: 'paid' });
+      expect(moved).toMatchObject({ id: bill.id, lastPaidDate: date, nextDueDate: '2027-01-28', paymentStatus: 'paid' });
       expect(moved).not.toHaveProperty('dueDateBeforePaid');
       await deletePurchase(paid.id);
       expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: null, lastPaidCents: null, nextDueDate: '2026-12-28', paymentStatus: 'upcoming', occurrences: 0 }]);
@@ -347,12 +394,12 @@ describe('Removing a bill’s only payment', () => {
     const sync = async () => expect((await call(alex, 'POST', `/api/connections/${connectionId}/sync`)).json()).toMatchObject({ ok: true });
     bank.txns.push(card('rent1', 'OAK STREET RENT', 150_000, '2026-12-24'));
     await sync();
-    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-12-24', nextDueDate: '2027-01-24' }]);
+    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-12-24', nextDueDate: '2027-01-28' }]);
 
     bank.txns.push(card('rent2', 'OAK STREET RENT', 150_000, '2026-12-25'));
     bank.removed = ['rent1'];
     await sync();
-    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-12-25', nextDueDate: '2027-01-25', occurrences: 1 }]);
+    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-12-25', nextDueDate: '2027-01-28', occurrences: 1 }]);
 
     bank.removed = ['rent2'];
     await sync();
@@ -365,7 +412,7 @@ describe('Removing a bill’s only payment', () => {
     vi.setSystemTime(new Date(2027, 0, 10, 12, 0, 0));
     const january = await payRent('2027-01-10');
     await deletePurchase(january.id);
-    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-12-25', nextDueDate: '2027-01-25' }]);
+    expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: '2026-12-25', nextDueDate: '2027-01-28' }]);
     await deletePurchase(december.id);
     expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: null, nextDueDate: '2026-12-28', paymentStatus: 'overdue' }]);
   });
@@ -374,7 +421,7 @@ describe('Removing a bill’s only payment', () => {
     const bill = await rentDueDec28();
     let paid = await payRent('2026-12-25');
     // The edit dialog always sends the due date.
-    expect(await edit(bill.id, { amountToleranceCents: 5_000, nextDueDate: '2027-01-25' })).toMatchObject({ nextDueDate: '2027-01-25' });
+    expect(await edit(bill.id, { amountToleranceCents: 5_000, nextDueDate: '2027-01-28' })).toMatchObject({ nextDueDate: '2027-01-28' });
     await deletePurchase(paid.id);
     expect(await billsOf(alex)).toMatchObject([{ nextDueDate: '2026-12-28' }]);
 
@@ -387,7 +434,7 @@ describe('Removing a bill’s only payment', () => {
   it('keeps the current due date when there is no earlier one: an older row, or a bill made from its payment', async () => {
     const bill = await rentDueDec28();
     const paid = await payRent('2026-12-25');
-    await db.recurringSeries.update({ where: { id: bill.id }, data: { dueDateBeforePaid: null } }); // as stored before the column
+    await db.recurringSeries.update({ where: { id: bill.id }, data: { nextDueDate: '2027-01-25', dueDateBeforePaid: null } }); // as stored before the column
     await deletePurchase(paid.id);
     expect(await billsOf(alex)).toMatchObject([{ lastPaidDate: null, nextDueDate: '2027-01-25' }]);
     // From its next payment on, the older row has one.
@@ -407,7 +454,94 @@ describe('Removing a bill’s only payment', () => {
     bank.txns.push(card('rent1', 'OAK STREET RENT', 150_000, '2026-12-25'));
     await services.sync.syncConnection(connectionId);
     await db.connection.delete({ where: { id: connectionId } });
-    expect(await edit(bill.id, { amountToleranceCents: 5_000 })).toMatchObject({ lastPaidDate: null, nextDueDate: '2027-01-25' });
+    expect(await edit(bill.id, { amountToleranceCents: 5_000 })).toMatchObject({ lastPaidDate: null, nextDueDate: '2027-01-28' });
+  });
+});
+
+describe('A bill’s due day', () => {
+  const track = async (cadence: string, nextDueDate?: string) => {
+    const res = await call(alex, 'POST', '/api/recurring', { payee: 'Oak Street Rent', cadence, expectedAmountCents: 150_000, nextDueDate });
+    expect(res.statusCode).toBe(201);
+    return res.json() as Bill;
+  };
+  /** Pays the rent on `date` (today, then; months may have passed, so sign in again) and returns the bill. */
+  const pay = async (date: string) => {
+    const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+    vi.setSystemTime(new Date(y, m - 1, d, 12, 0, 0));
+    alex.cookie = await signIn('alex');
+    await purchase(alex, 'Oak Street Rent', 150_000, { date });
+    return (await billsOf(alex))[0]!;
+  };
+
+  it('stays the 31st after February', async () => {
+    await track('monthly', '2027-01-31');
+    expect(await pay('2027-01-31')).toMatchObject({ nextDueDate: '2027-02-28', paymentStatus: 'paid' });
+    expect(await pay('2027-02-28')).toMatchObject({ nextDueDate: '2027-03-31', paymentStatus: 'paid' });
+    expect(await pay('2027-03-31')).toMatchObject({ nextDueDate: '2027-04-30', paymentStatus: 'paid' });
+  });
+
+  it('stays the 1st after an early and a late payment', async () => {
+    await track('monthly', '2027-03-01');
+    expect(await pay('2027-02-27')).toMatchObject({ nextDueDate: '2027-04-01', paymentStatus: 'paid' });
+    expect(await pay('2027-04-05')).toMatchObject({ nextDueDate: '2027-05-01', paymentStatus: 'paid' });
+  });
+
+  it('follows a due date typed later, and starts over with a new cadence', async () => {
+    const { id } = await track('monthly', '2027-01-31');
+    await pay('2027-01-31');
+    const edit = async (changes: object) => (await call(alex, 'PATCH', `/api/recurring/${id}`, changes)).json() as Bill;
+    await edit({ nextDueDate: '2027-02-15' });
+    expect(await pay('2027-02-13')).toMatchObject({ nextDueDate: '2027-03-15' });
+
+    expect(await edit({ cadence: 'weekly' })).toMatchObject({ nextDueDate: '2027-02-20' });
+    expect(await edit({ cadence: 'monthly' })).toMatchObject({ nextDueDate: '2027-03-13' });
+    expect(await pay('2027-03-13')).toMatchObject({ nextDueDate: '2027-04-13' });
+  });
+
+  it('keeps a due date typed in an edit that also links an older payment, and moves one the edit sends unchanged', async () => {
+    const edit = async (id: string, changes: object) => {
+      const res = await call(alex, 'PATCH', `/api/recurring/${id}`, changes);
+      expect(res.statusCode).toBe(200);
+      return res.json() as Bill;
+    };
+    // Too far from the usual amount to match until the edit allows a bigger difference.
+    await purchase(alex, 'Oak Street Rent', 170_000, { date: '2026-12-15' });
+    const linked = { lastPaidDate: '2026-12-15', lastPaidCents: 170_000, occurrences: 1 };
+
+    const untouched = await track('monthly', '2026-12-20');
+    expect(untouched).toMatchObject({ lastPaidDate: null, nextDueDate: '2026-12-20', occurrences: 0 });
+    // The edit dialog always sends the due date.
+    expect(await edit(untouched.id, { amountToleranceCents: 25_000, nextDueDate: '2026-12-20' })).toMatchObject({ ...linked, nextDueDate: '2027-01-20' });
+    await call(alex, 'DELETE', `/api/recurring/${untouched.id}`);
+
+    // Counted from the payment, the next one would be January 15.
+    const typed = await track('monthly', '2026-12-20');
+    expect(await edit(typed.id, { amountToleranceCents: 25_000, nextDueDate: '2027-01-28' })).toMatchObject({ ...linked, nextDueDate: '2027-01-28' });
+    // The next payment moves it on, on the typed day.
+    expect(await pay('2027-01-26')).toMatchObject({ lastPaidDate: '2027-01-26', nextDueDate: '2027-02-28' });
+  });
+
+  it('keeps a typed due date when the bill was already paid and the edit links a newer payment', async () => {
+    await purchase(alex, 'Oak Street Rent', 150_000, { date: '2026-11-20' });
+    await purchase(alex, 'Oak Street Rent', 170_000, { date: '2026-12-15' });
+    const { id, ...bill } = await track('monthly');
+    expect(bill).toMatchObject({ lastPaidDate: '2026-11-20', nextDueDate: '2026-12-20' });
+    const res = await call(alex, 'PATCH', `/api/recurring/${id}`, { amountToleranceCents: 25_000, nextDueDate: '2026-12-28' });
+    expect(res.json()).toMatchObject({ lastPaidDate: '2026-12-15', nextDueDate: '2026-12-28', occurrences: 2 });
+  });
+
+  it('is not taken from a placeholder or a suggestion when the bill is made from its payments', async () => {
+    await purchase(alex, 'Oak Street Rent', 150_000, { date: '2026-12-10' });
+    await track('monthly'); // today is Dec 17
+    expect(await pay('2027-01-12')).toMatchObject({ nextDueDate: '2027-02-12' });
+
+    for (const date of ['2026-09-30', '2026-10-31', '2026-11-30']) await purchase(alex, 'Piano school', 9_000, { date });
+    const [piano] = await suggestionsOf(alex, '?asOf=2026-12-17');
+    expect(piano).toMatchObject({ payee: 'Piano school', nextDueDate: '2026-12-31' });
+    const res = await call(alex, 'POST', '/api/recurring/suggestions/confirm', { key: piano!.key, asOf: '2026-12-17' });
+    expect(res.json()).toMatchObject({ lastPaidDate: '2026-11-30', nextDueDate: '2026-12-31' });
+    await purchase(alex, 'Piano school', 9_000, { date: '2026-12-28' });
+    expect(await billsOf(alex)).toContainEqual(expect.objectContaining({ payee: 'Piano school', nextDueDate: '2027-01-28' }));
   });
 });
 

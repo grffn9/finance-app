@@ -229,6 +229,19 @@ describe('classifyRetirement', () => {
     expect(classifyRetirement('investment', '529')).toBeNull();
     expect(classifyRetirement('depository', 'checking')).toBeNull();
   });
+
+  it('counts an investment account the bank gives no kind as taxable, and no other type of account', () => {
+    for (const subtype of ['other', 'Other', '', null]) {
+      expect(classifyRetirement('investment', subtype)).toBe('taxable');
+      for (const type of ['depository', 'credit', 'loan', 'other']) expect(classifyRetirement(type, subtype)).toBeNull();
+    }
+  });
+
+  it('still leaves out money set aside for education, health or someone else', () => {
+    for (const subtype of ['529', 'education savings account', 'health reimbursement arrangement', 'ugma', 'utma']) {
+      expect(classifyRetirement('investment', subtype)).toBeNull();
+    }
+  });
 });
 
 describe('monthsUntil', () => {

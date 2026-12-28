@@ -386,6 +386,99 @@ describe('simulation', () => {
     expect((await call(alex, 'GET', '/api/simulation/runs/latest')).json().runId).toBe(run.id);
     expect((await call('apiKey', 'GET', `/api/simulation/runs/${run.id}`)).statusCode).toBe(200);
   });
+
+  /** Simulates as `who` over everything they may see now, and waits for the results. */
+  async function simulate(who: { cookie: string }): Promise<string> {
+    vi.setSystemTime(Date.now() + 60_000); // the clock is stopped, and the latest run is found by its time
+    const { form } = (await call(who, 'GET', '/api/simulation')).json();
+    for (const e of form.earners) Object.assign(e, { grossSalaryCents: 9_000_000, age: 60, retirementAge: 65 });
+    Object.assign(form.taxes, { filingStatus: 'married_joint', state: 'OH' });
+    Object.assign(form.spending, { essentialMonthlyCents: 200_000, discretionaryMonthlyCents: 50_000 });
+    for (const d of form.debts) Object.assign(d, { aprBps: 2_000, minimumPaymentCents: 2_500 });
+    form.simulation.runs = 2;
+    const res = await call(who, 'POST', '/api/simulation/runs', form);
+    expect(res.statusCode, res.body).toBe(202);
+    const { runId } = res.json();
+    await vi.waitFor(async () => expect((await db.simulationRun.findUniqueOrThrow({ where: { id: runId } })).status).toBe('done'), { timeout: 10_000, interval: 25 });
+    return runId;
+  }
+
+  /** Every way to read a saved run: by id, as the latest, and replayed (what the CSV download is made from). */
+  const readRun = async (who: Who, runId: string) => ({
+    byId: await call(who, 'GET', `/api/simulation/runs/${runId}`),
+    latest: await call(who, 'GET', '/api/simulation/runs/latest'),
+    expectedPath: await call(who, 'GET', `/api/simulation/runs/${runId}/paths/avalanche`),
+    monteCarloPath: await call(who, 'GET', `/api/simulation/runs/${runId}/paths/avalanche?run=1`),
+  });
+
+  async function expectReadable(who: Who, runId: string, debt: string) {
+    const { byId, latest, expectedPath, monteCarloPath } = await readRun(who, runId);
+    for (const res of [byId, latest]) {
+      expect(res.json()).toMatchObject({ runId, status: 'done', error: null, results: { sensitivity: { runs: 2 } } });
+    }
+    for (const res of [expectedPath, monteCarloPath]) {
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toContain(debt);
+    }
+  }
+
+  async function expectHidden(who: Who, runId: string) {
+    const { byId, latest, expectedPath, monteCarloPath } = await readRun(who, runId);
+    const error = expect.stringMatching(/no longer shared with you.*simulate again/i);
+    for (const res of [byId, latest]) {
+      expect(res.statusCode).toBe(200);
+      // Exactly these fields: no scorecard, bands over time or sensitivity runs.
+      expect(res.json()).toEqual({ runId, status: 'hidden', createdAt: expect.any(String), results: null, error });
+    }
+    for (const res of [expectedPath, monteCarloPath]) {
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error });
+    }
+    for (const res of [byId, latest, expectedPath, monteCarloPath]) expectNoSecrets(res.body);
+  }
+
+  it("hides another member's saved run once a debt in it is unshared, until it is simulated again", async () => {
+    await call(alex, 'PATCH', `/api/accounts/${alexVisa}/sharing`, { isShared: true });
+    const blairRun = await simulate(blair);
+    await expectReadable(blair, blairRun, 'Alex Private Visa');
+    const alexRun = await simulate(alex);
+
+    await call(alex, 'PATCH', `/api/accounts/${alexVisa}/sharing`, { isShared: false });
+    await expectHidden(blair, blairRun);
+    // The owner's own runs, and APP_API_KEY, still see everything.
+    await expectReadable(alex, alexRun, 'Alex Private Visa');
+    expect((await call('apiKey', 'GET', `/api/simulation/runs/${blairRun}`)).json()).toMatchObject({ status: 'done' });
+    expect((await call('apiKey', 'GET', `/api/simulation/runs/${blairRun}/paths/avalanche`)).body).toContain('Alex Private Visa');
+
+    // A new run covers only what Blair may see now.
+    const again = await simulate(blair);
+    await expectReadable(blair, again, 'Blair Car Loan');
+    expectNoSecrets(JSON.stringify(Object.values(await readRun(blair, again)).map((res) => res.body)));
+    expect((await call(blair, 'GET', `/api/simulation/runs/${blairRun}`)).json()).toMatchObject({ status: 'hidden' });
+
+    // Shared again, the old run is readable again.
+    await call(alex, 'PATCH', `/api/accounts/${alexVisa}/sharing`, { isShared: true });
+    expect((await call(blair, 'GET', `/api/simulation/runs/${blairRun}`)).json()).toMatchObject({ status: 'done' });
+  });
+
+  it('hides a saved run too when its debt was shared through its bank, or is deleted by its owner', async () => {
+    await call(alex, 'PATCH', `/api/connections/${alexBank}/sharing`, { isShared: true });
+    const throughBank = await simulate(blair);
+    await expectReadable(blair, throughBank, 'Alex Card');
+    await call(alex, 'PATCH', `/api/connections/${alexBank}/sharing`, { isShared: false });
+    await expectHidden(blair, throughBank);
+
+    await call(alex, 'PATCH', `/api/accounts/${alexVisa}/sharing`, { isShared: true });
+    const deleted = await simulate(blair);
+    expect((await call(alex, 'DELETE', `/api/accounts/${alexVisa}`)).statusCode).toBeLessThan(300);
+    await expectHidden(blair, deleted);
+  });
+
+  it("keeps a member's saved run after they delete a debt of their own", async () => {
+    const run = await simulate(blair);
+    expect((await call(blair, 'DELETE', `/api/accounts/${blairLoan}`)).statusCode).toBeLessThan(300);
+    await expectReadable(blair, run, 'Blair Car Loan');
+  });
 });
 
 describe('APP_API_KEY (CLI, sync scripts, console.html)', () => {

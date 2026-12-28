@@ -126,11 +126,14 @@ export function spendingTotals(targets: ReadonlyArray<{ cadence: TargetCadence }
 }
 export type SpendingTotals = ReturnType<typeof spendingTotals>;
 
-/** A purchase must fit both the category's remaining period target and cash after the saved reserve. */
-export function canIBuy(amountCents: number, remainingTargetCents: number, availableCashCents: number) {
-  const remainingTargetAfterCents = remainingTargetCents - amountCents;
+/**
+ * A purchase must fit both the category's remaining period target and cash after the saved reserve.
+ * With `remainingTargetCents` null (what is left can't be told) the verdict is always `incomplete`.
+ */
+export function canIBuy(amountCents: number, remainingTargetCents: number | null, availableCashCents: number) {
+  const remainingTargetAfterCents = remainingTargetCents === null ? null : remainingTargetCents - amountCents;
   const cashBufferAfterCents = availableCashCents - amountCents;
-  const verdict = remainingTargetAfterCents < 0 ? 'over-target' : cashBufferAfterCents < 0 ? 'over-buffer' : 'yes';
+  const verdict = remainingTargetAfterCents === null ? 'incomplete' : remainingTargetAfterCents < 0 ? 'over-target' : cashBufferAfterCents < 0 ? 'over-buffer' : 'yes';
   return { verdict, canAfford: verdict === 'yes', remainingTargetAfterCents, cashBufferAfterCents };
 }
 

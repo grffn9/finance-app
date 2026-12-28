@@ -161,7 +161,7 @@ export class HouseholdPlanService {
       this.db.account.findMany({
         where: sharedByActive,
         select: {
-          id: true, name: true, type: true, subtype: true, currency: true, currentBalanceCents: true, availableBalanceCents: true, balanceAsOf: true,
+          id: true, name: true, type: true, subtype: true, currency: true, currentBalanceCents: true, availableBalanceCents: true, balanceAsOf: true, balanceReadAt: true,
           connection: { select: { institutionName: true, status: true, lastSyncedAt: true, user: { select: { displayName: true } } } },
         },
         orderBy: oldestFirst,
@@ -196,8 +196,8 @@ export class HouseholdPlanService {
     const counted = accounts.filter((a) => deposits.includes(a) || ours.has(a.id));
     const isOld = (a: (typeof accounts)[number]) =>
       hasFigure(a) && a.balanceAsOf !== null && a.connection.lastSyncedAt !== null && a.balanceAsOf < a.connection.lastSyncedAt;
-    /** Checking as last read: anything ticked later isn't in it yet. */
-    const checkingReadAt = checkingKnown.reduce((t, a) => Math.min(t, a.balanceAsOf?.getTime() ?? 0), Number.POSITIVE_INFINITY);
+    /** Checking as last read from the bank, which can be well before the sync: anything ticked later may not be in it yet. */
+    const checkingReadAt = checkingKnown.reduce((t, a) => Math.min(t, (a.balanceReadAt ?? a.balanceAsOf)?.getTime() ?? 0), Number.POSITIVE_INFINITY);
     const settled = (at: Date) => at.getTime() < checkingReadAt;
 
     const incomeInputs = incomes.map((i) => ({

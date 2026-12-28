@@ -134,6 +134,9 @@ model Account {
   /// Deposit accounts: APY in basis points, when the institution reports it.
   apyBps                Int?
   balanceAsOf           DateTime?
+  /// Synced balances: the balance shows everything up to at least this time. A bank's balance can be hours older than
+  /// the sync that brought it (`balanceAsOf`). Null = as new as `balanceAsOf`: added by hand, or not synced since this was added.
+  balanceReadAt         DateTime?
   /// Debts added by hand: when a new balance was last typed in; null = not since it was added. Payment
   /// rules take nothing off for payments dated before that day. Linked payments don't move it.
   balanceTypedAt        DateTime?
@@ -339,7 +342,7 @@ model DebtLinkRule {
 /// Paid/upcoming: a payment is an occurrence when its merchant name or description contains `payeeKey` and
 /// its amount is within the tolerance. Occurrences are linked through Transaction.recurringSeriesId (by
 /// sync, inside the same DB transaction as the cursor). `lastPaidDate` is the latest occurrence and
-/// `nextDueDate` one cadence after it; whether the bill is paid, due or overdue is worked out on read from
+/// `nextDueDate` the due date after the one it paid; whether the bill is paid, due or overdue is worked out on read from
 /// these and today's date. Owned by and private to its user until `isShared`.
 model RecurringSeries {
   id                   String        @id @default(cuid())
@@ -364,9 +367,9 @@ model RecurringSeries {
   lastPaidCents        Int?
   /// When the next payment is due (YYYY-MM-DD); null for a dismissed suggestion.
   nextDueDate          String?
-  /// `nextDueDate` as it was before the first linked payment moved it, or as typed since; put back when no
-  /// payments are left. Null (keep `nextDueDate`) when unknown: a bill made from its payments, or paid before
-  /// this column was added.
+  /// `nextDueDate` as it was before the first linked payment moved it, or as typed since: later due dates keep
+  /// its day, and it is put back when no payments are left. Null (count from the payments, keep `nextDueDate`)
+  /// when unknown: a bill made from its payments, one whose cadence changed, or paid before this column was added.
   dueDateBeforePaid    String?
   /// Shared with the household: other members see the bill (never its payments unless those are shared).
   isShared             Boolean       @default(false)
@@ -425,8 +428,9 @@ model SimulationForm {
 /// One click of "Simulate": the form as submitted and the inputs resolved from it.
 model SimulationRun {
   id          String   @id @default(cuid())
-  /// The member who ran it; only they can read it. Null for APP_API_KEY runs and runs from before
-  /// ownership existed, which only APP_API_KEY can read.
+  /// The member who ran it; only they can read it, and only while other members' debts in it are still
+  /// shared. Null for APP_API_KEY runs and runs from before ownership existed, which only APP_API_KEY
+  /// can read.
   userId      String?
   /// engine_not_implemented | queued | running | done | failed
   status      String

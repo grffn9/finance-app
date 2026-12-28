@@ -22,6 +22,11 @@ export interface DataProvider {
   syncTransactions(creds: ProviderCredentials, cursor: string | null): Promise<TransactionSyncResult>;
   /** Empty array when the institution has no structured debt data. */
   fetchDebtProfiles(creds: ProviderCredentials): Promise<NormalizedDebtProfile[]>;
+  /**
+   * When the provider last read this bank: the balances `fetchAccounts` brings next are at least this new. Null where the
+   * provider can't say. Only sharpens the household plan, so it never throws and never takes long.
+   */
+  balancesReadAt?(creds: ProviderCredentials): Promise<Date | null>;
   /** Which bank this is, null where the provider can't say. For display only, so it never throws and never takes long. */
   lookUpInstitution?(creds: ProviderCredentials): Promise<Institution>;
   /** Revoke our access at the provider (frees the connection slot). */

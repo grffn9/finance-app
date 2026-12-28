@@ -35,9 +35,11 @@ starts from, so they are never asked for or taken off. Below 0 shows as 0 with `
 - Checking is every shared deposit account whose subtype isn't savings, money market, cd, hsa or ebt, at the lower of its
   current and available balance (available can include an overdraft).
 - Ticking an item doesn't raise the figure: its money comes off until every shared checking balance has been read after
-  the tick (an account whose balance the bank left out keeps its old reading). Money taken out of a fund frees nothing
-  until then either. A payment that clears after that reading is the one
-  gap: the figure is too high by that amount until the bank shows it.
+  the tick (an account whose balance the bank left out keeps its old reading). A sync isn't a reading: Plaid hands out
+  the balance it last read, usually a few times a day. What counts is when Plaid says it last read the bank, or a day
+  before the sync when it doesn't say, so the figure can stay too low by that amount for some hours. Money taken out of
+  a fund frees nothing until then either. A payment that clears after that reading is the one gap: the figure is too
+  high by that amount until the bank shows it.
 
 **Late payments.** A bill counts once for each due date missed since the plan started, and at most once from before it.
 Ticking a late one also covers later periods. A debt due on a fixed day of the month moves to its next date by itself, so
