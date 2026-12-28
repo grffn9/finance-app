@@ -237,10 +237,9 @@ export class SyncService {
     }
 
     // Accounts the provider no longer reports (closed, or deselected in update mode).
-    await tx.account.updateMany({
-      where: { connectionId: conn.id, externalId: { notIn: [...accountIds.keys()] } },
-      data: { isClosed: true },
-    });
+    const notReturned = { connectionId: conn.id, externalId: { notIn: [...accountIds.keys()] } };
+    await tx.account.updateMany({ where: notReturned, data: { isClosed: true } });
+    const notReturnedIds = (await tx.account.findMany({ where: notReturned, select: { id: true } })).map((a) => a.id);
 
     // Links older versions made from a charge to the card it is on. Before the rows below, so one sent again is filed as a purchase.
     await clearOwnChargeLinks(tx, accountIds.values());
@@ -255,6 +254,9 @@ export class SyncService {
     const recurringMatch = await loadRecurringMatcher(tx, conn.userId);
     /** Bills whose payments changed, refreshed (last paid, next due) once every row is written. */
     const touchedSeries = new Set<string>();
+    // Before the rows below: an account that came back under a new id sends its payments again, and a manual balance must get
+    // the old ones back before the new ones come off (it never goes below 0).
+    let removed = await removeTransactions(tx, notReturnedIds, txns.removedExternalIds, touchedSeries, now);
     let billsPaid = 0;
     let upserted = 0;
     let categorized = 0;
@@ -313,25 +315,8 @@ export class SyncService {
       }
     }
 
-    const scopeAccountIds = [...accountIds.values()];
-    // A removed payment no longer pays its debt: put back what it took off a manual balance (unless that was typed in since).
-    for (let i = 0; i < txns.removedExternalIds.length; i += DELETE_CHUNK) {
-      const gone = await tx.transaction.findMany({
-        where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, linkedDebtAccountId: { not: null } },
-        select: { id: true },
-      });
-      for (const g of gone) await unlinkPayment(tx, g.id, now, null);
-      // A removed payment no longer pays its bill: that bill's last payment is worked out again below.
-      const paidBills = await tx.transaction.findMany({
-        where: { accountId: { in: scopeAccountIds }, externalId: { in: txns.removedExternalIds.slice(i, i + DELETE_CHUNK) }, recurringSeriesId: { not: null } },
-        select: { recurringSeriesId: true },
-      });
-      for (const b of paidBills) touchedSeries.add(b.recurringSeriesId!);
-    }
-    const removed = await deleteInChunks(tx, txns.removedExternalIds, (ids) => ({
-      accountId: { in: scopeAccountIds },
-      externalId: { in: ids },
-    }));
+    // Last, so that a pending row can first take the id it posted under.
+    removed += await removeTransactions(tx, [...accountIds.values()], txns.removedExternalIds, touchedSeries, now);
     await refreshSeries(tx, touchedSeries);
 
     for (const d of debts) {
@@ -431,15 +416,21 @@ async function followAmount(tx: Tx, accountId: string, t: { externalId: string; 
   await changeSplitAmount(tx, stored.id, t.amountCents);
 }
 
-async function deleteInChunks(
-  tx: Tx,
-  ids: string[],
-  where: (chunk: string[]) => Prisma.TransactionWhereInput,
-): Promise<number> {
+/**
+ * Deletes the transactions the provider removed from these accounts, and returns how many there were. Adds the bills they
+ * paid to `touchedSeries`: the caller refreshes those once every row is written.
+ */
+async function removeTransactions(tx: Tx, accountIds: string[], externalIds: string[], touchedSeries: Set<string>, now: Date): Promise<number> {
   let count = 0;
-  for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
-    const res = await tx.transaction.deleteMany({ where: where(ids.slice(i, i + DELETE_CHUNK)) });
-    count += res.count;
+  for (let i = 0; i < externalIds.length; i += DELETE_CHUNK) {
+    const where = { accountId: { in: accountIds }, externalId: { in: externalIds.slice(i, i + DELETE_CHUNK) } };
+    // A removed payment no longer pays its debt: put back what it took off a manual balance (unless that was typed in since).
+    const gone = await tx.transaction.findMany({ where: { ...where, linkedDebtAccountId: { not: null } }, select: { id: true } });
+    for (const g of gone) await unlinkPayment(tx, g.id, now, null);
+    // A removed payment no longer pays its bill either.
+    const paidBills = await tx.transaction.findMany({ where: { ...where, recurringSeriesId: { not: null } }, select: { recurringSeriesId: true } });
+    for (const b of paidBills) touchedSeries.add(b.recurringSeriesId!);
+    count += (await tx.transaction.deleteMany({ where })).count;
   }
   return count;
 }

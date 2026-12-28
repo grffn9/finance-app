@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
+import { parseHundredths } from '../amounts';
 import { formatApr, formatCents, formatDueDate } from '../format';
 import { type Debt, type DebtEditInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
 import { AddDebtForm } from './AddDebtForm';
@@ -159,19 +160,18 @@ function BalanceForm({ debt, onSave, onCancel }: { debt: Debt; onSave: (cents: n
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    const clean = value.replace(/[$,\s]/g, '');
-    const n = Number(clean);
-    if (!clean || !Number.isFinite(n) || n < 0) {
+    const cents = parseHundredths('dollars', value);
+    if (cents === null || Number.isNaN(cents) || cents < 0) {
       setError('Enter the balance owed as a dollar amount.');
       return;
     }
-    if (Math.round(n * 100) > MAX_STORED_CENTS) {
+    if (cents > MAX_STORED_CENTS) {
       setError(TOO_LARGE);
       return;
     }
     setError(undefined);
     setSaving(true);
-    const ok = await onSave(Math.round(n * 100));
+    const ok = await onSave(cents);
     if (!ok) setSaving(false);
   }
 

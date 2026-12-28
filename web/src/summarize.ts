@@ -17,7 +17,7 @@ export interface Summary {
   cosignedCents: number;
   /** Debts the household pays. */
   debtCount: number;
-  /** Sum of the minimum payments we know about. */
+  /** Sum of the minimum payments we know about, on debts that still owe something. */
   minimumDueCents: number;
   /** Debts whose minimum payment is unknown, so `minimumDueCents` is a lower bound. */
   minimumMissingCount: number;
@@ -29,7 +29,7 @@ export interface Summary {
   investmentsCents: number;
   /** 401(k)s, IRAs, HSAs and pensions. */
   retirementCents: number;
-  /** The debt with the earliest due date, past or upcoming. */
+  /** The debt with the earliest due date, past or upcoming, among those that still owe something. */
   nextDue: NextDue | null;
 }
 
@@ -53,6 +53,8 @@ export function summarize(connections: Connection[], { totalOwedCents, cosignedC
   let nextDue: NextDue | null = null;
   const ours = debts.filter((d) => d.responsibility === null);
   for (const d of ours) {
+    // Nothing owed, nothing due. An unknown balance may still owe something, so it counts.
+    if (d.balanceOwedCents !== null && d.balanceOwedCents <= 0) continue;
     if (d.minimumPaymentCents === null) minimumMissingCount++;
     else minimumDueCents += d.minimumPaymentCents;
     // YYYY-MM-DD strings sort chronologically.

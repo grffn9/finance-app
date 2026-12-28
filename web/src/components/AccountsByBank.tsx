@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { duplicateWarnings } from '../accountKinds';
 import { formatCents } from '../format';
 import { type Account, type Connection, type ConnectionStatus, MANUAL_PROVIDER, type ManualAssetAccount } from '../types';
 import { SharedBy, ShareToggle } from './ShareToggle';
@@ -124,6 +125,11 @@ export function AccountsByBank({
               </p>
             )}
             {!needsSignIn && !manual && c.lastSyncError && <p className="notice notice-warn small">Last sync failed: {c.lastSyncError}</p>}
+            {duplicateWarnings(c, meId).map((text) => (
+              <p key={text} className="notice notice-warn small">
+                {text}
+              </p>
+            ))}
 
             <div className="table-wrap">
               <table>

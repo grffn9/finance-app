@@ -1,9 +1,10 @@
 import type { Db } from '../db.js';
 import { type CategorySource, paidDebtId, type SpendingExclusion, spendingExclusion } from '../domain/categorization.js';
 import type { DebtLinkSource } from '../domain/debtPayments.js';
+import { findDuplicateAccounts } from '../domain/duplicateAccounts.js';
 import type { RecurringCadence } from '../domain/recurring.js';
 import { MANUAL_PROVIDER } from '../domain/types.js';
-import { canModify, canRead, type Scope, type Viewer, visibleConnections, visibleTransactions } from '../domain/ownership.js';
+import { canModify, canRead, type Scope, type Viewer, visibleAccounts, visibleConnections, visibleTransactions } from '../domain/ownership.js';
 import { debtPaymentMatches } from './categorizationService.js';
 import { HttpError } from './connectionService.js';
 
@@ -16,6 +17,18 @@ interface Ownership {
   ownerId: string;
   /** Visible to the household: shared itself or through what it belongs to. */
   shared: boolean;
+}
+
+/** The other copy of an account that looks linked twice. */
+export interface DuplicateAccountView {
+  accountId: string;
+  connectionId: string;
+  userId: string;
+  ownerDisplayName: string;
+  institutionName: string;
+  connectionStatus: string;
+  name: string;
+  mask: string | null;
 }
 
 export interface AccountView {
@@ -32,6 +45,11 @@ export interface AccountView {
   availableBalanceCents: number | null;
   creditLimitCents: number | null;
   balanceAsOf: Date | null;
+  /**
+   * Another linked account that is probably this same one, so it may be counted twice; null when there is
+   * none. Only ever one the viewer may read: a copy another member keeps private is never hinted at.
+   */
+  possibleDuplicate: DuplicateAccountView | null;
 }
 
 export interface ConnectionView {
@@ -271,6 +289,7 @@ export class RecordsService {
         accounts: { select: accountSelect, orderBy: { createdAt: 'asc' } },
       },
     });
+    const duplicates = await this.possibleDuplicates(viewer);
     return rows.map((c) => {
       const own = canModify(viewer, c.userId);
       const whole = own || c.isShared;
@@ -285,9 +304,44 @@ export class RecordsService {
         lastSyncedAt: c.lastSyncedAt,
         lastSyncError: whole ? c.lastSyncError : null,
         isShared: c.isShared,
-        accounts: c.accounts.filter((a) => whole || a.isShared).map((a) => ({ ...a, userId: a.userId ?? c.userId })),
+        accounts: c.accounts.filter((a) => whole || a.isShared).map((a) => ({ ...a, userId: a.userId ?? c.userId, possibleDuplicate: duplicates.get(a.id) ?? null })),
       };
     });
+  }
+
+  /**
+   * Accounts that look linked twice, by account id, among the open ones `viewer` may read. Looks at the whole
+   * household whatever is listed, since that is where another member's shared copy counts too. A disconnected
+   * bank's accounts stay open, and so still count, until it is removed.
+   */
+  private async possibleDuplicates(viewer: Viewer): Promise<Map<string, DuplicateAccountView>> {
+    const rows = await this.db.account.findMany({
+      where: { AND: [visibleAccounts(viewer), { isClosed: false, connection: { provider: { not: MANUAL_PROVIDER } } }] },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        name: true,
+        mask: true,
+        type: true,
+        subtype: true,
+        connectionId: true,
+        connection: { select: { userId: true, institutionId: true, institutionName: true, status: true, user: { select: { displayName: true } } } },
+      },
+    });
+    const found = findDuplicateAccounts(
+      rows.map(({ connection: c, ...a }) => ({
+        ...a, ownerId: c.userId, ownerDisplayName: c.user.displayName, institutionId: c.institutionId, institutionName: c.institutionName, status: c.status,
+      })),
+    );
+    return new Map(
+      [...found].map(([id, d]) => [
+        id,
+        {
+          accountId: d.id, connectionId: d.connectionId, userId: d.ownerId, ownerDisplayName: d.ownerDisplayName,
+          institutionName: d.institutionName, connectionStatus: d.status, name: d.name, mask: d.mask,
+        },
+      ]),
+    );
   }
 
   /** Transactions `viewer` may see, newest first. */

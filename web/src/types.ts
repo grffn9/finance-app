@@ -54,6 +54,8 @@ export interface Account {
   availableBalanceCents: number | null;
   creditLimitCents: number | null;
   balanceAsOf: string | null;
+  /** Another linked account you can see that is probably this same one. Missing from servers older than the app. */
+  possibleDuplicate?: DuplicateAccount | null;
 }
 
 export interface Connection {
@@ -232,6 +234,7 @@ export interface ProfileData {
   accounts: ManualAssetAccount[];
 }
 
+export type { DuplicateAccount };
 export type { Scope } from '../../src/domain/ownership';
 export type { TargetCadence } from '../../src/domain/spending';
 export type { TransactionSplitView as TransactionSplit, TransactionView as Transaction } from '../../src/services/recordsService';
@@ -269,6 +272,7 @@ export type {
 export type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, PayoffStrategyId } from '../../src/domain/payoff';
 export type { PayoffSettings } from '../../src/services/payoffService';
 
+import type { DuplicateAccountView as DuplicateAccount } from '../../src/services/recordsService';
 import type { BonusAllocation, PlanBonusView, PlanFundView, PlanIncomeView, HouseholdPlanView } from '../../src/domain/householdPlanTypes';
 
 export type {
