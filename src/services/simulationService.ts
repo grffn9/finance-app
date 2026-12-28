@@ -1,5 +1,5 @@
 import type { Db } from '../db.js';
-import { API_KEY_VIEWER, type Viewer } from '../domain/ownership.js';
+import { API_KEY_VIEWER, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { type MonthRecord, replayPathAsync, simulateAsync } from '../simulation/engine.js';
 import { alignForm, emptyForm, parseForm, prefillFormFromProfile, type ProfilePrefill, type SimulationForm } from '../simulation/form.js';
 import { deriveHousehold, type DerivedHousehold } from '../simulation/household.js';
@@ -15,6 +15,7 @@ const HOUSEHOLD_FORM_ID = 'household';
 export const simulationFormId = (viewer: Viewer) => (viewer.kind === 'apiKey' ? HOUSEHOLD_FORM_ID : `user:${viewer.userId}`);
 const INTERRUPTED = 'The server restarted before this run finished. Simulate again.';
 const STOPPED = 'The server stopped before this run finished. Simulate again.';
+const NO_LONGER_SHARED = 'A debt in this run is no longer shared with you. Simulate again to see results.';
 /** Waits before each retry of saving a finished run. */
 const SAVE_RETRY_MS = [200, 1000];
 
@@ -37,9 +38,11 @@ export type RunStatus = 'running' | 'done' | 'failed' | 'engine_not_implemented'
 
 export interface RunView {
   runId: string;
-  status: RunStatus;
+  /** `hidden` is never stored: another member's debt in the run isn't shared with the viewer any more. */
+  status: RunStatus | 'hidden';
   createdAt: string;
   results: SimulationResults | null;
+  /** Why it failed, or why it is hidden. */
   error: string | null;
 }
 
@@ -67,7 +70,8 @@ export type SimulationEngine = (inputs: SimulationInputs, signal: AbortSignal) =
 /**
  * The simulation form: derived bank data, what was typed, and submitted runs. Each is per viewer: a
  * member simulates over their own records plus what others shared, and only they see their form and
- * runs. APP_API_KEY simulates over everything (the "household" form) and can read every run.
+ * runs. A run is hidden from them once a debt in it is no longer shared. APP_API_KEY simulates over
+ * everything (the "household" form) and can read every run.
  */
 export class SimulationService {
   /** Runs still working in this process, so shutdown can wait for them to be saved. */
@@ -123,12 +127,30 @@ export class SimulationService {
 
   async getRun(id: string, viewer: Viewer = API_KEY_VIEWER): Promise<RunView | null> {
     const row = await this.db.simulationRun.findFirst({ where: { id, ...runsOf(viewer) } });
-    return row ? toView(row) : null;
+    return row ? this.view(row, viewer) : null;
   }
 
   async latestRun(viewer: Viewer = API_KEY_VIEWER): Promise<RunView | null> {
     const row = await this.db.simulationRun.findFirst({ where: runsOf(viewer), orderBy: { createdAt: 'desc' } });
-    return row ? toView(row) : null;
+    return row ? this.view(row, viewer) : null;
+  }
+
+  private async view(row: RunRow, viewer: Viewer): Promise<RunView> {
+    if (await this.mayReadDebts(row, viewer)) return toView(row);
+    return { runId: row.id, status: 'hidden', createdAt: row.createdAt.toISOString(), results: null, error: NO_LONGER_SHARED };
+  }
+
+  /**
+   * False once any debt of another member's in the run is one `viewer` may not see now: unshared, or
+   * deleted. The whole run is hidden then, since its totals include that debt.
+   */
+  private async mayReadDebts(row: RunRow, viewer: Viewer): Promise<boolean> {
+    if (viewer.kind === 'apiKey') return true;
+    const { debts = [] } = JSON.parse(row.inputsJson) as Partial<SimulationInputs>;
+    // The earliest runs didn't store whose each debt was; theirs are all checked.
+    const others = [...new Set(debts.filter((d) => d.ownerUserId !== viewer.userId).map((d) => d.accountId))];
+    if (!others.length) return true;
+    return (await this.db.account.count({ where: { AND: [{ id: { in: others } }, visibleAccounts(viewer)] } })) === others.length;
   }
 
   /**
@@ -139,6 +161,7 @@ export class SimulationService {
   async replay(runId: string, strategyId: string, run: number | null, viewer: Viewer = API_KEY_VIEWER): Promise<ReplayResult> {
     const row = await this.db.simulationRun.findFirst({ where: { id: runId, ...runsOf(viewer) } });
     if (!row) return { ok: false, status: 404, error: 'Simulation run not found' };
+    if (!(await this.mayReadDebts(row, viewer))) return { ok: false, status: 404, error: NO_LONGER_SHARED };
     const inputs = JSON.parse(row.inputsJson) as Partial<SimulationInputs>;
     const strategy = inputs.strategies?.find((s) => s.id === strategyId);
     if (!strategy || !inputs.simulation) return { ok: false, status: 404, error: 'This run has no such strategy' };
@@ -260,7 +283,9 @@ export class SimulationService {
 /** Runs a viewer may read: a member only their own; APP_API_KEY every run. */
 const runsOf = (viewer: Viewer) => (viewer.kind === 'user' ? { userId: viewer.userId } : {});
 
-function toView(row: { id: string; status: string; createdAt: Date; resultsJson: string | null }): RunView {
+type RunRow = { id: string; status: string; createdAt: Date; inputsJson: string; resultsJson: string | null };
+
+function toView(row: RunRow): RunView {
   const stored = row.resultsJson ? (JSON.parse(row.resultsJson) as SimulationResults | { error: string }) : null;
   const failed = row.status === 'failed';
   return {

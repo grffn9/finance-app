@@ -374,7 +374,8 @@ export interface RunAccepted {
 // ─── Results (src/simulation/scorecard.ts, src/services/simulationService.ts) ───
 
 /** `engine_not_implemented` is left on runs submitted before the engine existed. */
-export type RunStatus = 'running' | 'done' | 'failed' | 'engine_not_implemented';
+/** `hidden`: the run includes another member's debt that is no longer shared; `error` says so. */
+export type RunStatus = 'running' | 'done' | 'failed' | 'hidden' | 'engine_not_implemented';
 
 export interface RunView {
   runId: string;
