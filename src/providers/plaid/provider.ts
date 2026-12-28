@@ -5,6 +5,8 @@ import type { DataProvider, ProviderCredentials } from '../types.js';
 import {
   mapPlaidAccount,
   mapPlaidCreditLiability,
+  mapPlaidLineOfCredit,
+  mapPlaidLoan,
   mapPlaidMortgage,
   mapPlaidStudentLoan,
   mapPlaidTransaction,
@@ -150,6 +152,9 @@ export class PlaidProvider implements DataProvider {
     try {
       const { liabilities: l } = await this.client.liabilities.get({ access_token: accessToken });
       return [
+        // First, because the last one stored wins: should a bank list a debt twice, its more detailed entry below is kept.
+        ...(l.loan ?? []).map(mapPlaidLoan),
+        ...(l.line_of_credit ?? []).map(mapPlaidLineOfCredit),
         ...(l.credit ?? []).map(mapPlaidCreditLiability),
         ...(l.mortgage ?? []).map(mapPlaidMortgage),
         ...(l.student ?? []).map(mapPlaidStudentLoan),

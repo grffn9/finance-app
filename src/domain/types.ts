@@ -98,7 +98,7 @@ export interface NormalizedDebtProfile {
   lastPaymentCents: number | null;
   lastPaymentDate: string | null;
   isOverdue: boolean | null;
-  /** Installment-loan details from Plaid Liabilities. Null for credit cards. */
+  /** Mortgage or student loan details from Plaid Liabilities. Null for every other debt. */
   loanDetails: NormalizedLoanDetails | null;
 }
 

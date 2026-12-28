@@ -100,7 +100,7 @@ export function mapPlaidMortgage(m: Plaid.MortgageLiability): NormalizedDebtProf
     lastStatementDate: null,
     lastPaymentCents: toCentsOrNull(m.last_payment_amount),
     lastPaymentDate: m.last_payment_date ?? null,
-    isOverdue: m.past_due_amount === null || m.past_due_amount === undefined ? null : m.past_due_amount > 0,
+    isOverdue: overdue(m.past_due_amount),
     loanDetails: {
       kind: 'mortgage',
       rateType: rateType(m.interest_rate?.type),
@@ -150,6 +150,56 @@ export function mapPlaidStudentLoan(s: Plaid.StudentLoan): NormalizedDebtProfile
       pslfEligibilityDate: s.pslf_status?.estimated_eligibility_date ?? null,
     },
   };
+}
+
+/** Auto, personal and other closed-end loans. */
+export function mapPlaidLoan(l: Plaid.LoanLiability): NormalizedDebtProfile {
+  const bps = percentToBps(l.interest_rate?.percentage);
+  // Minimum payments are monthly here. A bank that names no schedule is taken to mean monthly, as with a mortgage.
+  const monthly = (l.payment_frequency ?? 'monthly') === 'monthly';
+  return {
+    accountExternalId: l.account_id,
+    aprBps: bps,
+    aprs: interestRateApr(l.interest_rate),
+    minimumPaymentCents: monthly ? toCentsOrNull(l.next_payment_amount) : null,
+    nextPaymentDueDate: l.next_payment_due_date ?? null,
+    lastStatementBalanceCents: null,
+    lastStatementDate: null,
+    lastPaymentCents: toCentsOrNull(l.last_payment_amount),
+    lastPaymentDate: l.last_payment_date ?? null,
+    isOverdue: null, // Plaid doesn't say for these loans.
+    loanDetails: null,
+  };
+}
+
+export function mapPlaidLineOfCredit(l: Plaid.LineOfCreditLiability): NormalizedDebtProfile {
+  const reported: NormalizedApr[] = (l.aprs ?? []).flatMap((apr) => {
+    const bps = percentToBps(apr.apr_percentage);
+    return bps === null ? [] : [{ type: apr.apr_type, bps, balanceSubjectCents: toCentsOrNull(apr.balance_subject_to_apr) }];
+  });
+  return {
+    accountExternalId: l.account_id,
+    aprBps: percentToBps(l.interest_rate?.percentage) ?? headlineAprBps(reported),
+    aprs: reported.length > 0 ? reported : interestRateApr(l.interest_rate),
+    // Not next_payment_amount, which can be a scheduled payment above the minimum.
+    minimumPaymentCents: toCentsOrNull(l.minimum_payment_amount),
+    nextPaymentDueDate: l.next_payment_due_date ?? null,
+    lastStatementBalanceCents: toCentsOrNull(l.last_statement_balance),
+    lastStatementDate: l.last_statement_issue_date ?? null,
+    lastPaymentCents: toCentsOrNull(l.last_payment_amount),
+    lastPaymentDate: l.last_payment_date ?? null,
+    isOverdue: overdue(l.past_due_amount),
+    loanDetails: null,
+  };
+}
+
+function interestRateApr(rate: Plaid.LoanInterestRate | null | undefined): NormalizedApr[] {
+  const bps = percentToBps(rate?.percentage);
+  return bps === null ? [] : [{ type: `interest_rate_${rate?.type ?? 'unknown'}`, bps, balanceSubjectCents: null }];
+}
+
+function overdue(pastDueAmount: number | null | undefined): boolean | null {
+  return pastDueAmount === null || pastDueAmount === undefined ? null : pastDueAmount > 0;
 }
 
 function rateType(type: string | null | undefined): 'fixed' | 'variable' | null {

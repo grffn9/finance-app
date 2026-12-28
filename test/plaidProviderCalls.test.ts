@@ -101,6 +101,20 @@ describe('PlaidProvider.fetchDebtProfiles', () => {
     expect((await provider.fetchDebtProfiles(creds)).map((d) => d.accountExternalId)).toEqual(['card', 'home', 'school']);
   });
 
+  it('includes other loans and lines of credit', async () => {
+    const liabilities = { credit: null, mortgage: null, student: null, loan: [{ account_id: 'car' }], line_of_credit: [{ account_id: 'line' }] };
+    const provider = providerWith('liabilities', 'get', async () => ({ liabilities }));
+
+    expect((await provider.fetchDebtProfiles(creds)).map((d) => d.accountExternalId)).toEqual(['car', 'line']);
+  });
+
+  it('puts the more detailed entry last, where it is the one stored, if a bank lists a debt twice', async () => {
+    const liabilities = { credit: null, mortgage: [{ account_id: 'home' }], student: null, loan: [{ account_id: 'home' }], line_of_credit: null };
+    const provider = providerWith('liabilities', 'get', async () => ({ liabilities }));
+
+    expect((await provider.fetchDebtProfiles(creds)).at(-1)?.loanDetails).toMatchObject({ kind: 'mortgage' });
+  });
+
   it.each(['PRODUCTS_NOT_SUPPORTED', 'NO_LIABILITY_ACCOUNTS', 'PRODUCT_NOT_ENABLED', 'ADDITIONAL_CONSENT_REQUIRED'])(
     'finds no debts when the bank has none to report (%s)',
     async (code) => {
