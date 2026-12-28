@@ -123,6 +123,34 @@ describe('PlaidProvider.fetchAccounts', () => {
   });
 });
 
+describe('PlaidProvider.balancesReadAt', () => {
+  const readAt = (answer: () => Promise<unknown>) => providerWith('item', 'get', answer).balancesReadAt(creds);
+
+  it("is the Item's last successful transactions update", async () => {
+    const status = { transactions: { last_successful_update: '2026-10-01T09:30:00Z', last_failed_update: '2026-10-01T14:00:00Z' } };
+
+    expect(await readAt(async () => ({ item: {}, status }))).toEqual(new Date('2026-10-01T09:30:00Z'));
+  });
+
+  it.each([
+    ['no status', {}],
+    ['an empty status', { status: null }],
+    ['no transactions', { status: { transactions: null } }],
+    ['no update yet', { status: { transactions: { last_successful_update: null } } }],
+    ['a time that is none', { status: { transactions: { last_successful_update: 'soon' } } }],
+  ])('is unknown with %s', async (_what, answer) => {
+    expect(await readAt(async () => ({ item: {}, ...answer }))).toBeNull();
+  });
+
+  it('is unknown, not an error, when Plaid fails', async () => {
+    const down = async () => {
+      throw plaidError('API_ERROR', 'INTERNAL_SERVER_ERROR');
+    };
+
+    expect(await readAt(down)).toBeNull();
+  });
+});
+
 describe('PlaidProvider.revoke', () => {
   const failing = (type: string, code: string) =>
     providerWith('item', 'remove', async () => {
