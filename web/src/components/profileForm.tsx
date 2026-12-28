@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { effectiveStateTaxBps, findStateTaxRate, STATE_TAX_RATES, stateTaxRateBps } from '../../../src/simulation/taxTables';
+import { parseHundredths } from '../amounts';
 import { formatCents } from '../format';
 import { formatPercent } from '../simulation/fields';
 import { MAX_STORED_CENTS, type PayFrequency } from '../types';
@@ -10,8 +11,6 @@ export const PAY_FREQUENCY_OPTIONS: ReadonlyArray<readonly [PayFrequency, string
   ['BIWEEKLY', 'Every two weeks (biweekly)'],
   ['WEEKLY', 'Weekly'],
 ];
-
-const decimal = /^\d+(\.\d+)?$|^\.\d+$/;
 
 export function centsToInput(cents: number | null | undefined): string {
   if (cents === null || cents === undefined) return '';
@@ -28,21 +27,19 @@ export function monthsToInput(months: number[] | null | undefined): string {
 }
 
 export function parseDollarsInput(text: string): { value: number | null; error: string | null } {
-  const clean = text.replace(/[$,\s]/g, '');
-  if (!clean) return { value: null, error: null };
-  if (!decimal.test(clean)) return { value: null, error: 'Enter a dollar amount.' };
-  const cents = Math.round(Number(clean) * 100);
-  if (!Number.isFinite(cents) || cents < 0) return { value: null, error: 'Must not be negative.' };
+  const cents = parseHundredths('dollars', text);
+  if (cents === null) return { value: null, error: null };
+  if (Number.isNaN(cents)) return { value: null, error: 'Enter a dollar amount.' };
+  if (cents < 0) return { value: null, error: 'Must not be negative.' };
   if (cents > MAX_STORED_CENTS) return { value: null, error: `Must be at most ${formatCents(MAX_STORED_CENTS)}.` };
   return { value: cents, error: null };
 }
 
 export function parsePercentBpsInput(text: string): { value: number | null; error: string | null } {
-  const clean = text.replace(/[%\s]/g, '');
-  if (!clean) return { value: null, error: null };
-  if (!decimal.test(clean)) return { value: null, error: 'Enter a percentage.' };
-  const bps = Math.round(Number(clean) * 100);
-  if (!Number.isFinite(bps) || bps < 0 || bps > 10_000) return { value: null, error: 'Must be between 0% and 100%.' };
+  const bps = parseHundredths('percent', text);
+  if (bps === null) return { value: null, error: null };
+  if (Number.isNaN(bps)) return { value: null, error: 'Enter a percentage.' };
+  if (bps < 0 || bps > 10_000) return { value: null, error: 'Must be between 0% and 100%.' };
   return { value: bps, error: null };
 }
 

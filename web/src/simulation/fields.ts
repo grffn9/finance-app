@@ -1,3 +1,4 @@
+import { parseHundredths } from '../amounts';
 import { formatCents } from '../format';
 
 /** Basis points → "24.99%", "3%" (no trailing zeros). */
@@ -30,12 +31,10 @@ const LIMITS: Partial<Record<Kind, Required<Range>>> = {
   rate: { min: 0, max: 100_000 },
 };
 
-const decimal = /^-?\d+(\.\d+)?$|^-?\.\d+$/;
-
 function parseScaled(kind: 'money' | 'percent' | 'signedPercent' | 'rate', text: string): Parsed {
-  const clean = text.replace(/[$,%\s]/g, '');
-  if (!decimal.test(clean)) return { error: kind === 'money' ? 'Enter a dollar amount.' : 'Enter a percentage.' };
-  const value = Math.round(Number(clean) * 100);
+  const value = parseHundredths(kind === 'money' ? 'dollars' : 'percent', text);
+  if (value === null) return { value };
+  if (Number.isNaN(value)) return { error: kind === 'money' ? 'Enter a dollar amount.' : 'Enter a percentage.' };
   const { min, max } = LIMITS[kind]!;
   if (value < min && min === 0) return { error: 'Must not be negative.' };
   if (value < min || value > max) {

@@ -1,4 +1,5 @@
 import { type FormEvent, useId, useState } from 'react';
+import { parseHundredths } from '../amounts';
 import { MAX_STORED_CENTS, type ManualDebtInput } from '../types';
 import { FormInput, PAYMENT_MATCH_HINT, PAYMENT_MATCH_LABEL, parseTerms, type TermField, TOO_LARGE } from './EditTermsForm';
 
@@ -17,14 +18,6 @@ export const DEBT_KINDS = [
 export type DebtField = 'name' | 'balance' | 'limit' | TermField;
 type Errors = Partial<Record<DebtField, string>>;
 
-/** Dollars typed as "15,000" or "$1,234.50" → cents. Null when blank, NaN when not a valid amount. */
-function parseDollars(text: string): number | null {
-  const clean = text.replace(/[$,\s]/g, '');
-  if (!clean) return null;
-  const n = Number(clean);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : Number.NaN;
-}
-
 /** Validates the add-a-debt form. Exported for tests of the rules alone. */
 export function parseManualDebt(values: Record<DebtField, string>, kind: string): { debt: ManualDebtInput | null; errors: Errors } {
   const { terms, errors: termErrors } = parseTerms(values);
@@ -35,13 +28,13 @@ export function parseManualDebt(values: Record<DebtField, string>, kind: string)
   if (!name) errors.name = 'Give the debt a name.';
   else if (name.length > 80) errors.name = 'Keep the name to 80 characters or fewer.';
 
-  const balanceCents = parseDollars(values.balance);
+  const balanceCents = parseHundredths('dollars', values.balance);
   if (balanceCents === null) errors.balance = 'Enter the balance owed.';
-  else if (Number.isNaN(balanceCents)) errors.balance = 'Balance must be a dollar amount.';
+  else if (Number.isNaN(balanceCents) || balanceCents < 0) errors.balance = 'Balance must be a dollar amount.';
   else if (balanceCents > MAX_STORED_CENTS) errors.balance = TOO_LARGE;
 
-  const limit = isCard ? parseDollars(values.limit) : null;
-  if (Number.isNaN(limit)) errors.limit = 'Credit limit must be a dollar amount.';
+  const limit = isCard ? parseHundredths('dollars', values.limit) : null;
+  if (limit !== null && (Number.isNaN(limit) || limit < 0)) errors.limit = 'Credit limit must be a dollar amount.';
   else if (limit !== null && limit > MAX_STORED_CENTS) errors.limit = TOO_LARGE;
 
   if (Object.keys(errors).length) return { debt: null, errors };
