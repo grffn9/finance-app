@@ -2,8 +2,8 @@ import { isUsd } from '../../src/domain/currency';
 import { assetCategory, isRetirement, linkedCategory } from './accountKinds';
 import type { Connection, DebtsResponse, ManualAssetAccount } from './types';
 
-/** Plaid depository subtypes that match the "checking and savings" label. */
-const CASH_SUBTYPES: ReadonlySet<string> = new Set(['checking', 'savings']);
+/** Plaid depository subtypes that match the "checking and savings" label. Cash management is used like checking. */
+const CASH_SUBTYPES: ReadonlySet<string> = new Set(['checking', 'savings', 'cash management']);
 
 export interface NextDue {
   date: string;
@@ -25,7 +25,7 @@ export interface Summary {
   minimumDueCents: number;
   /** Debts whose minimum payment is unknown, so `minimumDueCents` is a lower bound. */
   minimumMissingCount: number;
-  /** Money in open checking and savings accounts only (not CDs, money market or investments), added by hand included. */
+  /** Money in open checking, cash management and savings accounts only (not CDs, money market or investments), added by hand included. */
   cashCents: number;
   /** Savings, including money market and CDs. The savings accounts are in `cashCents` too. */
   savingsCents: number;
