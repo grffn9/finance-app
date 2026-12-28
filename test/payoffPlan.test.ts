@@ -385,6 +385,29 @@ describe('Payment allocation (src/domain/payoff.ts)', () => {
   });
 });
 
+describe('Monthly total', () => {
+  const owed = (accountId: string, balanceOwedCents: number, minimumPaymentCents: number, paidOff = false): PlanDebtInput => ({
+    accountId, userId: 'u', ownerDisplayName: 'U', name: accountId, balanceOwedCents, aprBps: 1200, minimumPaymentCents, isShared: false, connectionShared: false, missing: [], paidOff,
+  });
+  const view = (debts: PlanDebtInput[], strategyId: string) =>
+    buildPayoffPlan({
+      userId: 'u', scope: 'personal', asOf: '2026-12-17', debts, strategyId, overrideCents: 50_000,
+      sources: { monthlyGrossIncomeCents: null, estimatedMonthlyTakeHomeCents: null, activeTargetsMonthlyCents: 0, minimumDebtPaymentsCents: 0, remainingDebtPaydownCapacityCents: null, overCommittedCents: 0 },
+    });
+
+  it('leaves out the extra under minimums-only, which never pays it', () => {
+    const debts = [owed('a', 1_000_000, 20_000)];
+    expect(view(debts, 'minimums-only')).toMatchObject({ monthlyBudgetCents: 20_000, totalRecommendedCents: 20_000, extra: { effectiveCents: 50_000 } });
+    for (const id of ['avalanche', 'snowball']) expect(view(debts, id)).toMatchObject({ monthlyBudgetCents: 70_000, totalRecommendedCents: 70_000 });
+  });
+
+  it('matches the recommended payments under minimums-only with a paid-off debt, and one owing less than its minimum', () => {
+    const debts = [owed('a', 1_000_000, 20_000), owed('b', 3_000, 5_000), owed('c', 0, 10_000, true)];
+    expect(view(debts, 'minimums-only')).toMatchObject({ rolledOverMinimumsCents: 10_000, monthlyBudgetCents: 23_000, totalRecommendedCents: 23_000 });
+    expect(view(debts, 'avalanche').monthlyBudgetCents).toBe(85_000);
+  });
+});
+
 describe('Per-balance APRs', () => {
   const apr = (type: string, bps: number, balanceSubjectCents: number | null): NormalizedApr => ({ type, bps, balanceSubjectCents });
   /** $9,000 owed: $8,000 of it a 0% balance transfer and $1,000 of purchases at 19.99%. */

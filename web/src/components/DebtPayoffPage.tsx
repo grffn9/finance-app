@@ -267,7 +267,9 @@ function StrategySection({ plan, busy, onActivate }: { plan: PayoffPlanView; bus
     <section className="group" aria-labelledby="payoff-strategies-heading">
       <h3 id="payoff-strategies-heading">Compare strategies</h3>
       <p className="muted small">
-        Each one pays every minimum first, using {formatCents(plan.monthlyBudgetCents)} a month in total. When a debt is paid off, its money moves on to the next.
+        {plan.activeStrategyId === 'minimums-only'
+          ? `Minimums only pays just the minimums, ${formatCents(plan.monthlyBudgetCents)} a month in total. When a debt is paid off, its payment stops. The others also pay the extra, and move a paid-off debt’s money on to the next.`
+          : `Each one pays every minimum first. Avalanche and Snowball use ${formatCents(plan.monthlyBudgetCents)} a month in total, and when a debt is paid off, its money moves on to the next. Minimums only stops at the minimums.`}
       </p>
       <ul className="payoff-strategies">
         {plan.strategies.map((s) => (

@@ -102,6 +102,19 @@ describe('DebtPayoffPage', () => {
     expect(screen.getByLabelText(/override extra/i)).toHaveValue('');
   });
 
+  it('shows only the minimums as the monthly total when minimums-only is active, with text that fits', async () => {
+    setup();
+    await openPayoff();
+    await userEvent.type(screen.getByLabelText(/override extra/i), '300');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(figure(/^paid toward debt each month$/i)).toBe('$375.00'));
+    expect(screen.getByText(/avalanche and snowball use \$375\.00 a month in total/i)).toBeInTheDocument();
+
+    await userEvent.click(within(strategy('Minimums only')).getByRole('button', { name: 'Activate' }));
+    await waitFor(() => expect(figure(/^paid toward debt each month$/i)).toBe('$75.00'));
+    expect(screen.getByText(/just the minimums, \$75\.00 a month in total\. when a debt is paid off, its payment stops/i)).toBeInTheDocument();
+  });
+
   it('refuses an override that is not a dollar amount without sending it', async () => {
     const { server } = setup();
     await openPayoff();
