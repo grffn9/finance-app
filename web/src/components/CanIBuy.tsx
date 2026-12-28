@@ -12,6 +12,7 @@ const VERDICT_TEXT: Record<string, string> = {
   yes: 'Yes, you can buy this. It fits within your target and your cash buffer.',
   'over-target': 'No, this is over your remaining target.',
   'over-buffer': 'No, this would take you below your cash buffer.',
+  incomplete: 'Can’t say: only its owner can check this category, because some of its purchases may be private.',
 };
 
 function parseAmount(text: string): { cents: number } | { error: string } {
@@ -158,7 +159,7 @@ export function CanIBuy({ api, targets, scope, day, onLogged, onUnauthorized }: 
           {shown && (
             <div role="status" className="can-i-buy-answer">
               <p><strong>{VERDICT_TEXT[shown.verdict] ?? shown.verdict}</strong></p>
-              <p>Target left after: {formatCents(shown.remainingTargetAfterCents)}</p>
+              {shown.remainingTargetAfterCents !== null && <p>Target left after: {formatCents(shown.remainingTargetAfterCents)}</p>}
               <p>Cash buffer after: {formatCents(shown.cashBufferAfterCents)}</p>
               <button type="button" className="primary" disabled={saving} onClick={() => void save(shown.amountCents, description.trim() || shown.categoryName, shown.categoryId)}>Log purchase</button>
             </div>
