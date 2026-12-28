@@ -5,7 +5,7 @@ import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
 import { type DataProvider, ProviderError } from '../src/providers/types.js';
 import { DebtService } from '../src/services/debtService.js';
-import { SyncService } from '../src/services/syncService.js';
+import { type Logger, SyncService } from '../src/services/syncService.js';
 
 const db = createDb();
 const cipher = new TokenCipher(Buffer.alloc(32, 1).toString('base64'));
@@ -70,7 +70,7 @@ class FakeProvider implements DataProvider {
   async revoke() {}
 }
 
-async function setup(provider: FakeProvider) {
+async function setup(provider: FakeProvider, log: Logger = silent) {
   const user = await db.user.create({ data: { displayName: 'Test User' } });
   const externalId = `item_${Math.random().toString(36).slice(2)}`;
   const conn = await db.connection.create({
@@ -83,7 +83,7 @@ async function setup(provider: FakeProvider) {
     },
   });
   const providers = { get: () => provider } as unknown as Providers;
-  return { user, conn, sync: new SyncService(db, providers, cipher, silent) };
+  return { user, conn, sync: new SyncService(db, providers, cipher, log) };
 }
 
 const txIds = async (connectionId: string) =>
@@ -511,6 +511,152 @@ describe('SyncService', () => {
     expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, removed: 1 });
     expect(await txIds(conn.id)).toEqual(['t1']);
     expect(await db.transaction.findFirstOrThrow({ where: { externalId: 't1' } })).toMatchObject({ isShared: true, categorySource: 'user' });
+  });
+});
+
+/** The most a database column holds: $21,474,836.47. */
+const MOST = 2_147_483_647;
+const UNSTORABLE = [
+  ['too large', MOST + 1],
+  ['too large the other way', -MOST - 2],
+  ['infinite', Infinity],
+  ['not a number', NaN],
+] as const;
+
+describe('SyncService, when the bank sends a number the database cannot hold', () => {
+  /** A bank with a card and a savings account, and everything its syncs log. */
+  async function bank() {
+    const logged: string[] = [];
+    const write = (level: string) => (obj: object, msg?: string) => void logged.push(JSON.stringify({ level, msg, ...obj }));
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p, { info: write('info'), warn: write('warn'), error: write('error') });
+    const savings = card({ externalId: 'acc_sav', name: 'Savings', type: 'depository', subtype: 'savings', creditLimitCents: null, apyBps: 425 });
+    p.accounts = [card(), savings];
+    const send = async (upserted: NormalizedTransaction[] = [], removed: string[] = [], cursor = 'c') => {
+      p.script.push(delta(upserted, removed, cursor));
+      logged.length = 0;
+      return sync.syncConnection(conn.id);
+    };
+    const account = (externalId: string) => db.account.findFirstOrThrow({ where: { connectionId: conn.id, externalId }, include: { debtProfile: true } });
+    const connection = () => db.connection.findUniqueOrThrow({ where: { id: conn.id } });
+    return { p, user, savings, send, account, connection, warnings: () => logged.filter((line) => line.includes('"level":"warn"')) };
+  }
+
+  it.each(UNSTORABLE)('saves everything but a transaction whose amount is %s, and takes it once it is corrected', async (_, amountCents) => {
+    const { send, account, connection, warnings } = await bank();
+    expect(await send([txn('before', '2026-10-01'), txn('huge', '2026-10-02', amountCents), txn('later', '2026-10-03', 700)], [], 'c1')).toMatchObject({
+      ok: true, status: 'active', upserted: 2, skipped: 1,
+    });
+    const { id: accountId } = await account('acc_card');
+    const stored = async () => (await db.transaction.findMany({ where: { accountId }, orderBy: { externalId: 'asc' } })).map((t) => [t.externalId, t.amountCents]);
+    expect(await stored()).toEqual([['before', 1_000], ['later', 700]]);
+    expect(await account('acc_sav')).toMatchObject({ currentBalanceCents: 120_000 });
+    expect(await connection()).toMatchObject({ transactionsCursor: 'c1', lastSyncError: null });
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain('"huge"');
+    expect(warnings()[0]).not.toMatch(/21474836|null/); // neither the amount nor what JSON makes of NaN and infinity
+
+    expect(await send([txn('huge', '2026-10-02', 4_200)])).toMatchObject({ ok: true, upserted: 1, skipped: 0 });
+    expect(await stored()).toEqual([['before', 1_000], ['huge', 4_200], ['later', 700]]);
+  });
+
+  it('keeps the last known amount of a transaction it already has, also when a pending one posts', async () => {
+    const { send, warnings } = await bank();
+    await send([txn('known', '2026-10-01', 1_000), txn('p-tip', '2026-10-01', 2_000, true)]);
+    const row = (externalId: string) => db.transaction.findFirstOrThrow({ where: { externalId } });
+    const [known, pending] = [await row('known'), await row('p-tip')];
+
+    const posted = { ...txn('tip', '2026-10-03', MOST + 1), pendingExternalId: 'p-tip' };
+    expect(await send([{ ...txn('known', '2026-10-02', -MOST - 2), description: 'renamed' }, posted], ['p-tip'])).toMatchObject({ ok: true, upserted: 2, skipped: 0 });
+    expect(await row('known')).toMatchObject({ id: known.id, amountCents: 1_000, date: '2026-10-02', description: 'renamed' });
+    expect(await row('tip')).toMatchObject({ id: pending.id, amountCents: 2_000, date: '2026-10-03', pending: false });
+    expect(warnings()).toHaveLength(2);
+
+    await send([txn('known', '2026-10-02', 1_100), txn('tip', '2026-10-03', 2_400)]);
+    expect([(await row('known')).amountCents, (await row('tip')).amountCents]).toEqual([1_100, 2_400]);
+  });
+
+  it('saves a pending transaction it had to leave out once it posts with an amount that fits', async () => {
+    const { send } = await bank();
+    expect(await send([txn('p1', '2026-10-01', MOST + 1, true)])).toMatchObject({ ok: true, skipped: 1 });
+    expect(await send([{ ...txn('t1', '2026-10-02', 900), pendingExternalId: 'p1' }], ['p1'])).toMatchObject({ ok: true, upserted: 1, skipped: 0 });
+    expect(await db.transaction.findMany({ select: { externalId: true, amountCents: true } })).toEqual([{ externalId: 't1', amountCents: 900 }]);
+  });
+
+  it.each(UNSTORABLE)('keeps the last known balance and its date when the new one is %s', async (_, tooMuch) => {
+    const { p, savings, send, account, connection, warnings } = await bank();
+    await send();
+    const before = await account('acc_sav');
+    // What is available still fits, but it isn't the balance.
+    p.accounts = [card({ currentBalanceCents: 110_000 }), { ...savings, currentBalanceCents: tooMuch, availableBalanceCents: 5_000 }];
+    expect(await send([txn('t1', '2026-10-01')])).toMatchObject({ ok: true, accounts: 2, upserted: 1 });
+    const kept = await account('acc_sav');
+    expect(kept).toMatchObject({ currentBalanceCents: 120_000, availableBalanceCents: 380_000, balanceAsOf: before.balanceAsOf });
+    const { lastSyncedAt } = await connection();
+    expect(kept.balanceAsOf! < lastSyncedAt!).toBe(true);
+    expect(await account('acc_card')).toMatchObject({ currentBalanceCents: 110_000, balanceAsOf: lastSyncedAt });
+    const history = await db.balanceSnapshot.findMany({ where: { accountId: kept.id }, orderBy: { capturedAt: 'asc' } });
+    expect(history.map((s) => [s.currentCents, s.availableCents])).toEqual([[120_000, 380_000], [null, null]]);
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain('"currentBalanceCents"');
+    expect(warnings()[0]).not.toMatch(/21474836|null/);
+
+    p.accounts = [card(), { ...savings, currentBalanceCents: 130_000 }];
+    await send();
+    expect(await account('acc_sav')).toMatchObject({ currentBalanceCents: 130_000, balanceAsOf: (await connection()).lastSyncedAt });
+  });
+
+  it('shows the balance of a new account as unknown', async () => {
+    const { p, savings, send, account } = await bank();
+    p.accounts = [card(), { ...savings, currentBalanceCents: MOST + 1, availableBalanceCents: MOST + 1 }];
+    expect(await send()).toMatchObject({ ok: true });
+    expect(await account('acc_sav')).toMatchObject({ currentBalanceCents: null, availableBalanceCents: null, balanceAsOf: null });
+  });
+
+  it.each(['availableBalanceCents', 'creditLimitCents', 'apyBps'] as const)('shows %s as unknown, and saves the rest of the account', async (field) => {
+    const { p, send, account, warnings } = await bank();
+    p.accounts = [card({ apyBps: 10, [field]: MOST + 1 })];
+    expect(await send()).toMatchObject({ ok: true });
+    const rest = { currentBalanceCents: 120_000, availableBalanceCents: 380_000, creditLimitCents: 500_000, apyBps: 10 };
+    expect(await account('acc_card')).toMatchObject({ ...rest, [field]: null });
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain(`"${field}"`);
+  });
+
+  it.each(['aprBps', 'minimumPaymentCents', 'lastStatementBalanceCents', 'lastPaymentCents'] as const)("shows a debt's %s as unknown, and saves its other terms", async (field) => {
+    const { p, user, send, account, warnings } = await bank();
+    const terms = { aprBps: 2_499, minimumPaymentCents: 4_000, lastStatementBalanceCents: 110_000, lastPaymentCents: 5_000 };
+    p.debts = [{
+      accountExternalId: 'acc_card', ...terms, [field]: MOST + 1, aprs: [], nextPaymentDueDate: '2026-11-20', lastStatementDate: null,
+      lastPaymentDate: null, isOverdue: false, loanDetails: null,
+    }];
+    expect(await send()).toMatchObject({ ok: true });
+    expect((await account('acc_card')).debtProfile).toMatchObject({ ...terms, [field]: null, nextPaymentDueDate: '2026-11-20' });
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain(`"${field}"`);
+    // The owner can type in a minimum or an APR the bank can't give.
+    const [debt] = await new DebtService(db).listDebts(user.id);
+    expect(debt!.missing).toEqual(field === 'aprBps' ? ['apr'] : field === 'minimumPaymentCents' ? ['minimumPayment'] : []);
+  });
+
+  it('leaves out one rate of a card that cannot be a rate, and keeps the others', async () => {
+    const { p, send, account } = await bank();
+    const purchase = { type: 'purchase_apr', bps: 2_499, balanceSubjectCents: 100_000 };
+    p.debts = [{
+      accountExternalId: 'acc_card', aprBps: 2_499, aprs: [purchase, { type: 'cash_apr', bps: Infinity, balanceSubjectCents: null }], minimumPaymentCents: 4_000,
+      nextPaymentDueDate: null, lastStatementBalanceCents: null, lastStatementDate: null, lastPaymentCents: null, lastPaymentDate: null, isOverdue: false, loanDetails: null,
+    }];
+    expect(await send()).toMatchObject({ ok: true });
+    expect(JSON.parse((await account('acc_card')).debtProfile!.aprsJson!)).toEqual([purchase]);
+  });
+
+  it('stores the largest numbers that fit', async () => {
+    const { p, savings, send, account, warnings } = await bank();
+    p.accounts = [card({ currentBalanceCents: MOST }), { ...savings, currentBalanceCents: -MOST, availableBalanceCents: -MOST }];
+    expect(await send([txn('out', '2026-10-01', MOST), txn('in', '2026-10-02', -MOST)])).toMatchObject({ ok: true, upserted: 2, skipped: 0 });
+    expect([(await account('acc_card')).currentBalanceCents, (await account('acc_sav')).currentBalanceCents]).toEqual([MOST, -MOST]);
+    expect((await db.transaction.findMany({ orderBy: { date: 'asc' } })).map((t) => t.amountCents)).toEqual([MOST, -MOST]);
+    expect(warnings()).toEqual([]);
   });
 });
 

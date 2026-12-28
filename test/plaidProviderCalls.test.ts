@@ -123,6 +123,24 @@ describe('PlaidProvider.fetchAccounts', () => {
   });
 });
 
+describe('PlaidProvider, when an amount is beyond what a number can hold', () => {
+  const beyond = JSON.parse('1e999') as number;
+
+  it('still returns the other accounts, transactions and debts', async () => {
+    const accounts = [beyond, 12.34].map((current, i) => ({ account_id: `a${i}`, name: 'Account', type: 'depository', balances: { current } }));
+    const banks = providerWith('accounts', 'get', async () => ({ accounts }));
+    expect((await banks.fetchAccounts(creds)).map((a) => a.currentBalanceCents)).toEqual([Infinity, 1_234]);
+
+    const added = [-beyond, 12.34].map((amount, i) => ({ transaction_id: `t${i}`, account_id: 'a1', amount, date: '2026-10-01', name: 'Purchase', pending: false }));
+    const changes = providerWith('transactions', 'sync', async () => ({ added, modified: [], removed: [], next_cursor: 'c1', has_more: false }));
+    expect((await changes.syncTransactions(creds, null)).upserted.map((t) => t.amountCents)).toEqual([-Infinity, 1_234]);
+
+    const credit = [beyond, 40].map((minimum_payment_amount, i) => ({ account_id: `a${i}`, minimum_payment_amount }));
+    const debts = providerWith('liabilities', 'get', async () => ({ liabilities: { credit } }));
+    expect((await debts.fetchDebtProfiles(creds)).map((d) => d.minimumPaymentCents)).toEqual([Infinity, 4_000]);
+  });
+});
+
 describe('PlaidProvider.balancesReadAt', () => {
   const readAt = (answer: () => Promise<unknown>) => providerWith('item', 'get', answer).balancesReadAt(creds);
 
