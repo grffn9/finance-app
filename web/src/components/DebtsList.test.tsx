@@ -226,6 +226,20 @@ describe('debts added by hand', () => {
     expect(server.mutations()).toEqual([expect.objectContaining({ method: 'PATCH', body: { userId: 'u_alex', balanceCents: 1_400_000 } })]);
   });
 
+  it('refuses a new balance it would misread, without sending it', async () => {
+    const server = await renderApp({ 'GET /api/users/u_alex/debts': debtsResponse([irs()]) });
+    await userEvent.click(within(row(/irs installment/i)).getByRole('button', { name: /update balance/i }));
+    const form = screen.getByRole('form', { name: /balance of irs installment/i });
+    const input = within(form).getByLabelText(/balance owed/i);
+    for (const text of ['1e5', '12,50', '2%']) {
+      await userEvent.clear(input);
+      await userEvent.type(input, text);
+      await userEvent.click(within(form).getByRole('button', { name: /save/i }));
+      expect(within(form).getByText(/enter the balance owed as a dollar amount/i)).toBeInTheDocument();
+    }
+    expect(server.mutations()).toEqual([]);
+  });
+
   it('deletes a debt added by hand after asking; bank debts have no delete', async () => {
     let deleted = false;
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);

@@ -1,4 +1,5 @@
 import { type FormEvent, useId, useState } from 'react';
+import { parseHundredths } from '../amounts';
 import { formatApr, formatCents } from '../format';
 import { type Debt, type DebtEditInput, type DebtTermsInput, MAX_STORED_CENTS } from '../types';
 
@@ -12,35 +13,23 @@ export const PAYMENT_MATCH_LABEL = 'Payments show in the bank as';
 export const PAYMENT_MATCH_HINT =
   "Optional. Text from the bank's description of a payment, e.g. IRS USATAXPYMT. Those payments then aren't counted as spending too.";
 
-/** Parses the form. Blank fields become null, which clears the manual value. */
+/** Parses the form. Blank fields become null, which clears the manual value. Use `terms` only when `errors` is empty. */
 export function parseTerms(values: Record<TermField, string>): { terms: Required<DebtTermsInput>; errors: Errors } {
   const errors: Errors = {};
-  const clean = (v: string) => v.replace(/[$,%\s]/g, '');
 
-  let aprBps: number | null = null;
-  const apr = clean(values.apr);
-  if (apr) {
-    const n = Number(apr);
-    if (!Number.isFinite(n) || n < 0 || n > 100) errors.apr = 'APR must be between 0 and 100.';
-    else aprBps = Math.round(n * 100);
+  const aprBps = parseHundredths('percent', values.apr);
+  if (Number.isNaN(aprBps)) errors.apr = 'APR must be a percentage, e.g. 19.99.';
+  else if (aprBps !== null && (aprBps < 0 || aprBps > 10_000)) errors.apr = 'APR must be between 0 and 100.';
+
+  const minimumPaymentCents = parseHundredths('dollars', values.minimum);
+  if (minimumPaymentCents !== null) {
+    if (Number.isNaN(minimumPaymentCents) || minimumPaymentCents < 0) errors.minimum = 'Minimum payment must be a dollar amount.';
+    else if (minimumPaymentCents > MAX_STORED_CENTS) errors.minimum = TOO_LARGE;
   }
 
-  let minimumPaymentCents: number | null = null;
-  const min = clean(values.minimum);
-  if (min) {
-    const n = Number(min);
-    if (!Number.isFinite(n) || n < 0) errors.minimum = 'Minimum payment must be a dollar amount.';
-    else if (Math.round(n * 100) > MAX_STORED_CENTS) errors.minimum = TOO_LARGE;
-    else minimumPaymentCents = Math.round(n * 100);
-  }
-
-  let paymentDueDay: number | null = null;
-  const day = clean(values.dueDay);
-  if (day) {
-    const n = Number(day);
-    if (!Number.isInteger(n) || n < 1 || n > 31) errors.dueDay = 'Due day must be a whole number from 1 to 31.';
-    else paymentDueDay = n;
-  }
+  const day = values.dueDay.trim();
+  const paymentDueDay = day ? Number(day) : null;
+  if (paymentDueDay !== null && (!/^\d+$/.test(day) || paymentDueDay < 1 || paymentDueDay > 31)) errors.dueDay = 'Due day must be a whole number from 1 to 31.';
 
   const match = values.paymentMatch.trim();
   if (match.length > 80) errors.paymentMatch = 'Keep it to 80 characters or fewer.';
