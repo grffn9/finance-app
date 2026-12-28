@@ -7,7 +7,10 @@ import { loadEnv } from '../src/config/env.js';
 import { createServices } from '../src/container.js';
 import type { HouseholdPlanResponse, HouseholdPlanView } from '../src/domain/householdPlanTypes.js';
 import { buildApp } from '../src/http/app.js';
+import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
+import type { DataProvider } from '../src/providers/types.js';
+import { SyncService } from '../src/services/syncService.js';
 
 const db = createDb();
 const apiKey = 'k'.repeat(32);
@@ -454,5 +457,78 @@ describe('the payday list', () => {
     expect(await db.paydayCheck.count()).toBe(0);
     expect(await status(alex, 'PUT', '/payday-checks', tick('extra', true, '2026-12-04'))).toBe(409);
     expect(await status(alex, 'PUT', '/payday-checks', tick('bill:nope:2026-12-20', true))).toBe(404);
+  });
+});
+
+describe('a tick followed by a sync', () => {
+  const fund = { ...taxFund, monthlyCents: 100_000 };
+  const at = (time: string) => new Date(`${TODAY}T${time}:00Z`);
+  const cipher = new TokenCipher(env.TOKEN_ENCRYPTION_KEY);
+
+  /** Alex's plan with a fund item ticked at 15:00. `sync` brings `cents` of checking, which the bank says it read at `readAt`. */
+  async function ticked() {
+    const { connection } = await bank(alex, 'Alex', true);
+    const { externalId } = await db.connection.findUniqueOrThrow({ where: { id: connection } });
+    await db.connection.update({ where: { id: connection }, data: { accessTokenCiphertext: cipher.encrypt('tok', connectionAad('plaid', externalId)) } });
+    await ok(alex, 'POST', '/join');
+    await ok(alex, 'POST', '/incomes', income);
+    const item = (await ok(alex, 'POST', '/funds', fund)).payday.find((i) => i.kind === 'fund')!;
+    const before = (await planOf(alex)).safeToSpend.amountCents!;
+    await ok(alex, 'PUT', '/payday-checks', { periodStart: PERIOD, itemKey: item.key, done: true });
+    // Shared savings hold the fund's money, so that only the tick itself is left to come off.
+    const accounts = (cents: number | null) =>
+      [
+        ['Checking', 'depository', 'checking', cents],
+        ['Card', 'credit', 'credit card', 90_000],
+        ['Loan', 'loan', 'auto', 500_000],
+        ['Savings', 'depository', 'savings', 1_000_000],
+      ] as const;
+    const sync = async (now: Date, cents: number | null, readAt: Date | null) => {
+      vi.setSystemTime(now);
+      const provider: DataProvider = {
+        name: 'plaid',
+        balancesReadAt: async () => readAt,
+        fetchAccounts: async () =>
+          accounts(cents).map(([externalId, type, subtype, currentBalanceCents]) => ({
+            externalId, name: externalId, officialName: null, mask: null, type, subtype, currency: 'USD', isClosed: false,
+            currentBalanceCents, availableBalanceCents: null, creditLimitCents: null, apyBps: null, supportsTransactions: true,
+          })),
+        syncTransactions: async () => ({ upserted: [], removedExternalIds: [], nextCursor: 'c1' }),
+        fetchDebtProfiles: async () => [],
+        revoke: async () => {},
+      };
+      const outcome = await new SyncService(db, { get: () => provider } as unknown as Providers, cipher, silent).syncConnection(connection);
+      expect(outcome).toMatchObject({ ok: true });
+      return (await planOf(alex)).safeToSpend.amountCents;
+    };
+    return { before, amountCents: item.amountCents, sync };
+  }
+
+  it("isn't settled by an unchanged balance the bank read before it", async () => {
+    const { before, amountCents, sync } = await ticked();
+    expect(amountCents).toBeGreaterThan(0);
+
+    expect(await sync(at('16:00'), 300_000, at('08:00'))).toBe(before);
+    // Nor by one that changed, if it was still read before the tick.
+    expect(await sync(at('17:00'), 299_000, at('14:59'))).toBe(before - 1_000);
+    // The bank shows the money gone: it comes off once, not twice.
+    expect(await sync(at('18:00'), 300_000 - amountCents, at('17:30'))).toBe(before);
+  });
+
+  it('is settled by an unchanged balance the bank read after it', async () => {
+    const { before, amountCents, sync } = await ticked();
+
+    expect(await sync(at('16:00'), 300_000, at('15:30'))).toBe(before + amountCents);
+    // It stays settled when the next sync can't tell the balance's age, or brings none.
+    expect(await sync(at('17:00'), 300_000, null)).toBe(before + amountCents);
+    expect(await sync(at('18:00'), null, at('17:30'))).toBe(before + amountCents);
+  });
+
+  it("is settled a day later when the bank can't say when it read the balance", async () => {
+    const { before, amountCents, sync } = await ticked();
+
+    expect(await sync(at('16:00'), 300_000, null)).toBe(before);
+    expect(await sync(new Date('2026-12-22T14:59:00Z'), 300_000, null)).toBeLessThan(before + amountCents);
+    expect(await sync(new Date('2026-12-22T15:01:00Z'), 300_000, null)).toBe(before + amountCents);
   });
 });

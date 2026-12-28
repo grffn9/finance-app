@@ -15,8 +15,8 @@ import {
 /** Liabilities errors that just mean "this institution has no debt data", not failures. */
 const NO_LIABILITIES_CODES = new Set(['PRODUCTS_NOT_SUPPORTED', 'NO_LIABILITY_ACCOUNTS', 'PRODUCT_NOT_ENABLED', 'ADDITIONAL_CONSENT_REQUIRED']);
 const MAX_SYNC_RESTARTS = 3;
-/** Per call, well under the client's default: a display name isn't worth a long wait, and a later sync asks again. */
-const INSTITUTION_LOOKUP = { timeoutInSeconds: 5 };
+/** Per call, well under the client's default: neither a display name nor a balance's age is worth a long wait, and a later sync asks again. */
+const QUICK_LOOKUP = { timeoutInSeconds: 5 };
 
 export interface PlaidLinkTokenRequest {
   userId: string;
@@ -75,13 +75,13 @@ export class PlaidProvider implements DataProvider {
   async lookUpInstitution({ accessToken }: Pick<ProviderCredentials, 'accessToken'>): Promise<Institution> {
     const found: Institution = { institutionId: null, institutionName: null };
     try {
-      const { item } = await this.client.item.get({ access_token: accessToken }, INSTITUTION_LOOKUP);
+      const { item } = await this.client.item.get({ access_token: accessToken }, QUICK_LOOKUP);
       found.institutionId = item.institution_id ?? null;
       found.institutionName = item.institution_name ?? null;
       if (item.institution_id) {
         const { institution } = await this.client.institutions.getById(
           { institution_id: item.institution_id, country_codes: [Plaid.CountryCode.Us] },
-          INSTITUTION_LOOKUP,
+          QUICK_LOOKUP,
         );
         found.institutionName = institution.name;
       }
@@ -101,6 +101,17 @@ export class PlaidProvider implements DataProvider {
       return accounts.map(mapPlaidAccount);
     } catch (err) {
       throw toPlaidProviderError(err);
+    }
+  }
+
+  /** Plaid keeps cached balances at least as new as its last transactions update. Free, unlike a real-time balance. */
+  async balancesReadAt({ accessToken }: ProviderCredentials): Promise<Date | null> {
+    try {
+      const { status } = await this.client.item.get({ access_token: accessToken }, QUICK_LOOKUP);
+      const readAt = new Date(status?.transactions?.last_successful_update ?? Number.NaN);
+      return Number.isNaN(readAt.getTime()) ? null : readAt;
+    } catch {
+      return null; // A real problem with the bank shows in the calls that fetch its data.
     }
   }
 
