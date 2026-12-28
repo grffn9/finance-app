@@ -641,6 +641,13 @@ describe('Simulation results', () => {
     expect(await results().findByRole('alert')).toHaveTextContent(/the engine fell over/i);
   });
 
+  it('asks to simulate again when a debt in the latest run is no longer shared', async () => {
+    const error = 'A debt in this run is no longer shared with you. Simulate again to see results.';
+    await openSimulation({ 'GET /api/simulation/runs/latest': runView({ status: 'hidden', results: null, error }) });
+    expect(await results().findByText(error)).toBeInTheDocument();
+    expect(results().queryByText(/failed/i)).toBeNull();
+  });
+
   it('sends a flat state income tax rate', async () => {
     const server = await openSimulation({ 'POST /api/simulation/runs': reply(202, accepted) });
     await fillRequired();

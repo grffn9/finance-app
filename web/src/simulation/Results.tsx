@@ -39,6 +39,8 @@ export function SimulationResultsPanel({
         <p role="alert" className="notice notice-bad">
           The simulation failed: {run!.error}
         </p>
+      ) : run!.status === 'hidden' ? (
+        <p className="muted">{run!.error}</p>
       ) : run!.results ? (
         <Done results={run!.results} runId={run!.runId} api={api} onError={onError} />
       ) : (
