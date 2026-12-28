@@ -92,6 +92,31 @@ describe('next steps in a new plan', () => {
     expect(dialog.getByRole('checkbox', { name: /share family checking/i })).toBeChecked();
   });
 
+  it('loads the view picked on Accounts when a share finishes after its dialog was closed', async () => {
+    const share = deferred<unknown>();
+    const samDebts = deferred<unknown>();
+    const safeToSpend = { ...planView().safeToSpend, amountCents: null, through: null, tightestDay: null };
+    const server = await open(planView({ safeToSpend, yourUnsharedAccounts: 1 }), {
+      routes: {
+        'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }, { id: 'u_sam', displayName: 'Sam' }],
+        'GET /api/users/u_sam/connections': [],
+        'GET /api/users/u_sam/debts': () => samDebts.promise,
+        'PATCH /api/accounts/acc_checking/sharing': () => share.promise,
+      },
+    });
+    const debtLoads = () => server.requests.filter((r) => r.method === 'GET' && r.path.endsWith('/debts')).length;
+    await userEvent.click(await screen.findByRole('button', { name: 'Share a checking account' }));
+    await userEvent.click(await screen.findByRole('checkbox', { name: /share checking/i }));
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+    await userEvent.selectOptions(await screen.findByLabelText(/viewing/i), 'Sam');
+    const before = debtLoads();
+    await act(async () => share.resolve({ id: 'acc_checking', kind: 'account', userId: 'u_alex', isShared: true }));
+    await waitFor(() => expect(debtLoads()).toBeGreaterThan(before)); // the refresh after the share has started
+    await act(async () => samDebts.resolve(debtsResponse([debt({ name: 'Sam card' })])));
+    expect(await screen.findByText('Sam card')).toBeInTheDocument();
+  });
+
   it('mentions accounts the plan leaves out', async () => {
     await open(planView({ yourUnsharedAccounts: 3 }));
     expect(await section('Next steps')).toHaveTextContent(/3 of your accounts aren't shared/i);
