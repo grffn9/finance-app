@@ -10,6 +10,7 @@ import { debtLinkRuleCreateSchema, debtLinkRuleUpdateSchema, debtLinkSchema } fr
 import { seriesCreateSchema, seriesUpdateSchema, suggestionActionSchema } from '../../services/recurringService.js';
 import { manualAssetCreateSchema, manualAssetUpdateSchema, profileUpdateSchema } from '../../services/profileService.js';
 import { isoCalendarDay, manualTransactionCreateSchema, targetCreateSchema, targetUpdateSchema } from '../../services/spendingService.js';
+import { isUsd } from '../../domain/currency.js';
 import { API_KEY_VIEWER, userViewer, type Viewer } from '../../domain/ownership.js';
 import { localIsoDay } from '../../domain/spending.js';
 import { registerHouseholdPlanRoutes } from './householdPlan.js';
@@ -64,12 +65,15 @@ export function actingUserId(req: FastifyRequest, named: string | undefined): st
 }
 
 const owedCents = (debts: readonly DebtView[]) => debts.reduce((sum, d) => sum + Math.max(0, d.balanceOwedCents ?? 0), 0);
-/** Totals over debts, counting only what is owed. Cosigned debts somebody else pays are totalled apart. */
-const debtsResponse = (debts: DebtView[]) => ({
-  totalOwedCents: owedCents(debts.filter(paidByHousehold)),
-  cosignedCents: owedCents(debts.filter((d) => !paidByHousehold(d))),
-  debts,
-});
+/** Totals over debts, counting only what is owed in US dollars. Cosigned debts somebody else pays are totalled apart. */
+const debtsResponse = (debts: DebtView[]) => {
+  const inUsd = debts.filter(isUsd);
+  return {
+    totalOwedCents: owedCents(inUsd.filter(paidByHousehold)),
+    cosignedCents: owedCents(inUsd.filter((d) => !paidByHousehold(d))),
+    debts,
+  };
+};
 
 export function registerApiRoutes(app: FastifyInstance, env: Env, s: AppServices) {
   registerSimulationRoutes(app, s);

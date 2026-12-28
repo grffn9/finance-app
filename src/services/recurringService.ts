@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { spendingExclusion } from '../domain/categorization.js';
+import { isUsd, usdOnly } from '../domain/currency.js';
 import { canModify, ownedTransaction, type Scope, type Viewer } from '../domain/ownership.js';
 import {
   addCadence,
@@ -141,7 +142,8 @@ const paymentSelect = { id: true, date: true, amountCents: true, description: tr
 
 /**
  * Loads `userId`'s active bills and returns the function sync uses on each incoming payment: the id of
- * the bill it is an occurrence of, or null. Deterministic text and amount matching only.
+ * the bill it is an occurrence of, or null. Deterministic text and amount matching only. Bills are in US
+ * dollars, so pass only payments that are.
  */
 export async function loadRecurringMatcher(
   db: DbLike,
@@ -195,6 +197,7 @@ async function linkOccurrences(db: DbLike, ownerId: string, seriesId: string, al
       AND: [
         ownedTransaction(ownerId),
         {
+          ...usdOnly,
           recurringSeriesId: null,
           pending: false,
           amountCents: { gt: 0, gte: series.expectedAmountCents - series.amountToleranceCents, lte: series.expectedAmountCents + series.amountToleranceCents },
@@ -261,7 +264,7 @@ export class RecurringService {
     const [txns, known, matches] = await Promise.all([
       this.db.transaction.findMany({
         where: {
-          AND: [ownedTransaction(userId), { amountCents: { gt: 0 }, pending: false, recurringSeriesId: null, date: { gte: addDays(asOf, -DETECTION_LOOKBACK_DAYS), lte: asOf } }],
+          AND: [ownedTransaction(userId), { ...usdOnly, amountCents: { gt: 0 }, pending: false, recurringSeriesId: null, date: { gte: addDays(asOf, -DETECTION_LOOKBACK_DAYS), lte: asOf } }],
         },
         select: { ...paymentSelect, accountId: true, category: true, linkedDebtAccountId: true },
       }),
@@ -279,10 +282,11 @@ export class RecurringService {
     const asOf = localIsoDay(today);
     if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
     const tx = parsed.transactionId
-      ? await this.db.transaction.findFirst({ where: { AND: [{ id: parsed.transactionId }, ownedTransaction(userId)] }, select: { ...paymentSelect, recurringSeriesId: true } })
+      ? await this.db.transaction.findFirst({ where: { AND: [{ id: parsed.transactionId }, ownedTransaction(userId)] }, select: { ...paymentSelect, currency: true, recurringSeriesId: true } })
       : null;
     if (parsed.transactionId && !tx) throw new HttpError(404, 'Transaction not found');
     if (tx && tx.amountCents <= 0) throw new HttpError(400, 'Only payments (money out) can be marked recurring');
+    if (tx && !isUsd(tx)) throw new HttpError(400, `Only payments in US dollars can be marked recurring; this one is in ${tx.currency}`);
     if (tx?.recurringSeriesId) throw new HttpError(409, 'This payment is already part of a recurring bill');
 
     const payee = parsed.payee ?? payeeOf(tx!);

@@ -58,7 +58,9 @@
 <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
-const fmt = (c) => c == null ? '—' : (c / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const fmt = (c, currency) => c == null ? '—'
+  : (currency ?? 'USD') === 'USD' ? (c / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+  : `${(c / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 const log = (...a) => { $('log').textContent = `${new Date().toLocaleTimeString()}  ${a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')}\n` + $('log').textContent; };
 const store = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} } };
 
@@ -130,9 +132,9 @@ function renderConnections(conns) {
     for (const a of c.accounts) table.append(el('tr', {},
       el('td', {}, `${a.name}${a.mask ? ' ••' + a.mask : ''}${a.isClosed ? ' (closed)' : ''}`),
       el('td', {}, `${a.type}${a.subtype ? ' / ' + a.subtype : ''}`),
-      el('td', { className: 'num' }, fmt(a.currentBalanceCents)),
-      el('td', { className: 'num' }, fmt(a.availableBalanceCents)),
-      el('td', { className: 'num' }, fmt(a.creditLimitCents)),
+      el('td', { className: 'num' }, fmt(a.currentBalanceCents, a.currency)),
+      el('td', { className: 'num' }, fmt(a.availableBalanceCents, a.currency)),
+      el('td', { className: 'num' }, fmt(a.creditLimitCents, a.currency)),
     ));
     root.append(el('div', { className: 'card' },
       el('div', { className: 'row' }, el('strong', {}, c.institutionName), el('span', { className: 'muted' }, `via ${c.provider}`),
@@ -152,9 +154,9 @@ function renderDebts({ totalOwedCents, debts }) {
     table.append(el('tr', {},
       el('td', {}, `${d.institutionName} · ${d.name}${d.mask ? ' ••' + d.mask : ''}`,
         d.missing.length ? el('div', { className: 'missing' }, `missing: ${d.missing.join(', ')}`) : ''),
-      el('td', { className: 'num' }, fmt(d.balanceOwedCents)),
+      el('td', { className: 'num' }, fmt(d.balanceOwedCents, d.currency)),
       el('td', { className: 'num' }, d.aprBps == null ? '—' : `${(d.aprBps / 100).toFixed(2)}%`, src(d.aprSource)),
-      el('td', { className: 'num' }, fmt(d.minimumPaymentCents), src(d.minimumPaymentSource)),
+      el('td', { className: 'num' }, fmt(d.minimumPaymentCents, d.currency), src(d.minimumPaymentSource)),
       el('td', {}, d.nextPaymentDueDate ?? '—', src(d.dueDateSource)),
       el('td', {}, el('button', { onclick: () => editTerms(d) }, 'Edit terms')),
     ));

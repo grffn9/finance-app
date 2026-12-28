@@ -3,6 +3,7 @@ import type { CategoryTarget } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { spendingExclusion } from '../domain/categorization.js';
+import { usdOnly } from '../domain/currency.js';
 import { hasStarted } from '../domain/householdPlan.js';
 import type { PlanPayFrequency } from '../domain/householdPlanTypes.js';
 import { canModify, canRead, isCategoryTargetVisible, type Scope, userViewer, type Viewer, visibleAccounts, visibleCategoryTargets, visibleTransactions } from '../domain/ownership.js';
@@ -30,7 +31,7 @@ import { debtPaymentMatches, ownActiveTarget } from './categorizationService.js'
 import { unlinkPayment } from './debtPaymentService.js';
 import { refreshSeries } from './recurringService.js';
 import { HttpError } from './connectionService.js';
-import { type DebtService, paidByHousehold } from './debtService.js';
+import { countsInTotals, type DebtService } from './debtService.js';
 import type { TransactionView } from './recordsService.js';
 
 const MAX_STORED_CENTS = 2_147_483_647;
@@ -170,7 +171,7 @@ export class SpendingService {
 
     const [accounts, manualCash, profile] = await Promise.all([
       this.db.account.findMany({
-        where: { AND: [visibleAccounts(userViewer(ownerId), 'household'), { type: 'depository', isClosed: false }] },
+        where: { AND: [visibleAccounts(userViewer(ownerId), 'household'), { type: 'depository', isClosed: false, ...usdOnly }] },
         select: { type: true, subtype: true, currentBalanceCents: true, availableBalanceCents: true },
       }),
       this.db.manualAssetAccount.findMany({ where: { userId: ownerId, kind: { in: ['checking', 'savings'] } }, select: { balanceCents: true } }),
@@ -326,7 +327,7 @@ export class SpendingService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       }),
       this.db.transaction.findMany({
-        where: { AND: [visibleTransactions(viewer, scope, ownerFilter), { pending: false, date: { gte: minDate, lte: asOf } }] },
+        where: { AND: [visibleTransactions(viewer, scope, ownerFilter), { ...usdOnly, pending: false, date: { gte: minDate, lte: asOf } }] },
         select: {
           userId: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, categoryTargetId: true,
           categorySource: true, linkedDebtAccountId: true, splits: { select: { categoryTargetId: true, amountCents: true } },
@@ -385,7 +386,7 @@ export class SpendingService {
   /**
    * `userId`'s monthly money left for debt, as the Spending page shows it: their household-plan
    * paychecks already paying (or, with none entered, profile income after its estimated taxes) minus their active category targets' monthly equivalents minus their debts'
-   * minimum payments (not those of cosigned debts somebody else pays, or of $0 debts never marked paid off), floored at 0. Read fresh on every call.
+   * minimum payments (not those of cosigned debts somebody else pays, debts in another currency, or $0 debts never marked paid off), floored at 0. Read fresh on every call.
    */
   async debtCapacity(userId: string, today: Date = new Date()): Promise<SpendingCapacitySummary> {
     const active = await this.db.categoryTarget.findMany({ where: { userId, isArchived: false }, select: { cadence: true, amountCents: true } });
@@ -427,7 +428,7 @@ export class SpendingService {
       paychecks.length === 0
         ? estimatedFromGross()
         : paychecks.filter(isPaying).reduce((sum, p) => sum + paycheckMonthlyCents(p.payFrequency, p.netCents), 0);
-    const minimumDebtPaymentsCents = userDebts.filter(paidByHousehold).reduce((sum, d) => sum + reservedMinimumCents(d), 0);
+    const minimumDebtPaymentsCents = userDebts.filter(countsInTotals).reduce((sum, d) => sum + reservedMinimumCents(d), 0);
     const activeTargetsMonthlyCents = activeTargets.reduce((sum, t) => sum + t.monthlyEquivalentCents, 0);
     return {
       userId,

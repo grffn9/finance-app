@@ -3,7 +3,7 @@ import { type Scope, userViewer } from '../domain/ownership.js';
 import { buildPayoffPlan, isPayoffStrategyId, type PayoffPlanView, type PayoffStrategyId } from '../domain/payoff.js';
 import { localIsoDay } from '../domain/spending.js';
 import { HttpError } from './connectionService.js';
-import { type DebtService, paidByHousehold } from './debtService.js';
+import { type DebtService, countsInTotals } from './debtService.js';
 import type { SpendingService } from './spendingService.js';
 
 export interface PayoffSettings {
@@ -28,7 +28,7 @@ export class PayoffService {
   /**
    * `userId`'s plan over the debts they may see: their own (personal), or their own plus what other
    * members shared (household). Other members' private debts never appear, nor do cosigned debts
-   * somebody else pays.
+   * somebody else pays or debts in another currency.
    */
   async getPlan(userId: string, scope: Scope, today: Date = new Date()): Promise<PayoffPlanView> {
     await this.requireUser(userId);
@@ -41,7 +41,7 @@ export class PayoffService {
       userId,
       scope,
       asOf: localIsoDay(today),
-      debts: debts.filter(paidByHousehold),
+      debts: debts.filter(countsInTotals),
       sources,
       strategyId: settings?.activeStrategyId ?? null,
       overrideCents: settings?.extraOverrideCents ?? null,

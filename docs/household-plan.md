@@ -67,6 +67,8 @@ their first day. A fund that has reached its target takes nothing more.
 **Cosigned debts** (`DebtResponsibility`) that someone else pays are left out of totals, minimums, capacity and payoff
 plans, and listed separately.
 
+**Other currencies.** The plan is in US dollars. Shared accounts, debts and transactions in another currency are left out.
+
 **Card watch.** Every shared credit card against its balance snapshot at `startDate` (the last one on or before it,
 else the first after), except cards somebody else pays. It warns when a card is more than $25 above that.
 

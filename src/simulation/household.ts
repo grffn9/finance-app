@@ -1,4 +1,5 @@
 import type { Db } from '../db.js';
+import { isUsd, usdOnly } from '../domain/currency.js';
 import { API_KEY_VIEWER, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { localIsoDay } from '../domain/spending.js';
 import { DEBT_ACCOUNT_TYPES, type AccountType, isSavingsSubtype, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
@@ -84,16 +85,17 @@ function parseJson<T>(json: string | null | undefined, fallback: T): T {
 /**
  * Loads the stored bank data `viewer` may see and derives simulation inputs from it. A member's
  * household is themselves plus the members whose shared accounts they see; nothing private to
- * another member goes in.
+ * another member goes in, nor does money in another currency.
  */
 export async function deriveHousehold(db: Db, debts: DebtService, today: Date = new Date(), viewer: Viewer = API_KEY_VIEWER): Promise<DerivedHousehold> {
-  const accounts = await db.account.findMany({
+  const openAccounts = await db.account.findMany({
     where: { AND: [visibleAccounts(viewer), { isClosed: false }] },
     include: { connection: { select: { userId: true, institutionName: true } }, debtProfile: true },
   });
+  const accounts = openAccounts.filter(isUsd);
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const ownerOf = (a: (typeof accounts)[number]) => a.userId ?? a.connection.userId;
-  const owners = new Set(accounts.map(ownerOf));
+  const owners = new Set(openAccounts.map(ownerOf));
   const users = (await db.user.findMany({ orderBy: { createdAt: 'asc' }, select: { id: true, displayName: true } })).filter(
     (u) => viewer.kind === 'apiKey' || u.id === viewer.userId || owners.has(u.id),
   );
@@ -105,7 +107,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   // Only transactions on accounts the viewer sees whole: one shared on its own, from a private account,
   // would skew income and spending detection with a partial picture.
   const rows = await db.transaction.findMany({
-    where: { date: { gte: since }, account: { AND: [visibleAccounts(viewer), { isClosed: false, type: { in: ['depository', 'credit'] } }] } },
+    where: { ...usdOnly, date: { gte: since }, account: { AND: [visibleAccounts(viewer), { ...usdOnly, isClosed: false, type: { in: ['depository', 'credit'] } }] } },
     select: {
       id: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true,
       category: true, categoryDetailed: true, pending: true, linkedDebtAccountId: true,
@@ -129,7 +131,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   // Debt terms merged the same way the dashboard shows them (manual entries win).
   // Grouped by member in sign-up order, largest balance first within each (listVisibleDebts sorts by balance).
   const userOrder = new Map(users.map((u, i) => [u.id, i]));
-  const views = (await debts.listVisibleDebts(viewer, 'household', today)).sort(
+  const views = (await debts.listVisibleDebts(viewer, 'household', today)).filter(isUsd).sort(
     (a, b) => (userOrder.get(a.userId) ?? users.length) - (userOrder.get(b.userId) ?? users.length),
   );
   // Debts somebody else pays aren't the household's to plan for. They stay in `credit`: a cosigned

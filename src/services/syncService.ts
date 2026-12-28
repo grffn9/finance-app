@@ -15,6 +15,7 @@ import { KeyedSerializer } from '../lib/keyedSerializer.js';
 import type { Providers } from '../providers/registry.js';
 import { type DataProvider, ProviderError, type ProviderCredentials } from '../providers/types.js';
 import { changeSplitAmount, loadAutoCategorizer } from './categorizationService.js';
+import { isUsd } from '../domain/currency.js';
 import { paidOffChange } from '../domain/debtPayments.js';
 import { changeLinkedAmount, clearOwnChargeLinks, linkPayment, loadAutoLinker, unlinkPayment } from './debtPaymentService.js';
 import { loadRecurringMatcher, refreshSeries } from './recurringService.js';
@@ -287,7 +288,7 @@ export class SyncService {
       if (row.recurringSeriesId !== null) touchedSeries.add(row.recurringSeriesId); // its date or amount may have changed
       else if (!t.pending) {
         // Posted payments only: a pending one may come back under a new id.
-        const seriesId = recurringMatch(t);
+        const seriesId = isUsd(t) ? recurringMatch(t) : null;
         if (seriesId && (await tx.transaction.updateMany({ where: { id: row.id, recurringSeriesId: null }, data: { recurringSeriesId: seriesId } })).count > 0) {
           touchedSeries.add(seriesId);
           billsPaid++;
@@ -296,7 +297,7 @@ export class SyncService {
       // Only posted payments never linked or unlinked before: a pending one may come back under a new id.
       let isLinked = row.linkedDebtAccountId !== null;
       if (!isLinked && row.debtLinkSource === null && !t.pending) {
-        const payment = { id: row.id, amountCents: t.amountCents, accountId, date: t.date };
+        const payment = { id: row.id, amountCents: t.amountCents, currency: t.currency, accountId, date: t.date };
         const hit = autoLink({ ...payment, description: t.description, merchantName: t.merchantName });
         if (hit && (await linkPayment(tx, payment, hit.debt, 'rule', hit.ruleId, now))) {
           isLinked = true;

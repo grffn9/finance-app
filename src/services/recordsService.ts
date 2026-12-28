@@ -38,6 +38,8 @@ export interface AccountView {
   mask: string | null;
   type: string;
   subtype: string | null;
+  /** ISO code. An account in anything but USD is left out of every dollar total. */
+  currency: string;
   isClosed: boolean;
   /** Shared on its own. */
   isShared: boolean;
@@ -144,6 +146,7 @@ const accountSelect = {
   mask: true,
   type: true,
   subtype: true,
+  currency: true,
   isClosed: true,
   isShared: true,
   currentBalanceCents: true,

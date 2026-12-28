@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { API_KEY_VIEWER, ownedAccount, type Scope, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { DEBT_ACCOUNT_TYPES, MANUAL_INSTITUTION_NAME, MANUAL_PROVIDER, type AccountType, type NormalizedApr } from '../domain/types.js';
 import { parseAprs } from '../domain/aprs.js';
+import { isUsd } from '../domain/currency.js';
 import { cycleStatus, isPaidOff, linkedPayments } from '../domain/debtPayments.js';
 import { localIsoDay } from '../domain/spending.js';
 
@@ -24,6 +25,8 @@ export interface DebtView {
   name: string;
   mask: string | null;
   type: AccountType;
+  /** ISO code of every amount here. A debt in anything but USD is listed, but left out of totals, minimums and plans. */
+  currency: string;
   balanceOwedCents: number | null;
   creditLimitCents: number | null;
   balanceAsOf: Date | null;
@@ -62,6 +65,9 @@ export interface DebtView {
 
 /** A debt the household pays itself, not one somebody else pays. */
 export const paidByHousehold = (d: Pick<DebtView, 'responsibility'>) => d.responsibility === null;
+
+/** A debt that goes into dollar totals and payoff plans: the household pays it, and it is in US dollars. */
+export const countsInTotals = (d: Pick<DebtView, 'responsibility' | 'currency'>) => paidByHousehold(d) && isUsd(d);
 
 export interface ManualTermsInput {
   aprBps?: number | null;
@@ -133,7 +139,7 @@ export class DebtService {
         debtProfile: true,
         manualDebtTerms: true,
         debtResponsibility: { select: { paidBy: true } },
-        linkedPayments: { where: { date: { gte: since } }, select: { amountCents: true, accountId: true, date: true } },
+        linkedPayments: { where: { date: { gte: since } }, select: { amountCents: true, currency: true, accountId: true, date: true } },
       },
       orderBy: [{ currentBalanceCents: 'desc' }],
     });
@@ -151,7 +157,7 @@ export class DebtService {
       if (aprBps === null) missing.push('apr');
       if (minimumPaymentCents === null) missing.push('minimumPayment');
       if (nextPaymentDueDate === null) missing.push('dueDate');
-      const payments = linkedPayments(a.linkedPayments, a.id);
+      const payments = linkedPayments(a.linkedPayments.filter((t) => t.currency === a.currency), a.id);
       const manualPaymentDueDay = m?.paymentDueDay ?? null;
       const cycle = cycleStatus({ nextPaymentDueDate, manualPaymentDueDay, minimumPaymentCents, balanceOwedCents: a.currentBalanceCents }, payments, day);
       const paidOff = isPaidOff({ paidOffAt: a.paidOffAt, balanceOwedCents: a.currentBalanceCents });
@@ -168,6 +174,7 @@ export class DebtService {
         name: a.name,
         mask: a.mask,
         type: a.type as AccountType,
+        currency: a.currency,
         balanceOwedCents: a.currentBalanceCents,
         creditLimitCents: a.creditLimitCents,
         balanceAsOf: a.balanceAsOf,
