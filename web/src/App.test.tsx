@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -227,6 +227,63 @@ describe('user selection', () => {
     fakeServer({ 'GET /api/users/u_alex/debts': reply(500, { error: 'Internal error' }) });
     render(<App />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Internal error');
+  });
+});
+
+describe('switching the view while a change is being saved', () => {
+  const click = (name: string) => userEvent.click(screen.getByRole('button', { name }));
+
+  /** Each starts a save, which the test then holds open. `problem` is the error it ends with, if any. */
+  const changes: Array<{ change: string; route: string; answer: unknown; start: () => Promise<void>; problem?: string }> = [
+    {
+      change: 'a debt edit',
+      route: 'PATCH /api/accounts/acc_irs/manual-debt',
+      answer: debt({ accountId: 'acc_irs' }),
+      start: async () => {
+        await click('Update balance');
+        const form = within(screen.getByRole('form', { name: /balance of irs plan/i }));
+        await userEvent.type(form.getByLabelText(/balance owed/i), '0');
+        await userEvent.click(form.getByRole('button', { name: /save/i }));
+      },
+    },
+    { change: 'a bank sync', route: 'POST /api/connections/conn_schwab/sync', answer: { ok: true }, start: () => click('Sync now') },
+    {
+      change: 'a bank sync that fails',
+      route: 'POST /api/connections/conn_schwab/sync',
+      answer: reply(502, { error: 'Institution is down' }),
+      start: () => click('Sync now'),
+      problem: 'Institution is down',
+    },
+    { change: 'removing a bank', route: 'DELETE /api/connections/conn_schwab', answer: reply(204), start: () => click('Remove') },
+  ];
+
+  it.each(changes)('loads the new view when $change finishes before it has loaded', async ({ route, answer, start, problem }) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const save = deferred<unknown>();
+    const samDebts = deferred<unknown>();
+    const server = fakeServer({
+      'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }, { id: 'u_sam', displayName: 'Sam' }],
+      'GET /api/users/u_alex/debts': debtsResponse([debt({ accountId: 'acc_irs', name: 'IRS plan', isManual: true })]),
+      'GET /api/users/u_sam/connections': [],
+      'GET /api/users/u_sam/debts': () => samDebts.promise,
+      [route]: () => save.promise,
+    });
+    const debtLoads = () => server.requests.filter((r) => r.method === 'GET' && r.path.endsWith('/debts')).length;
+    render(<App />);
+    await screen.findByText('IRS plan');
+
+    await start();
+    expect(server.mutations()).toHaveLength(1);
+    await userEvent.selectOptions(screen.getByLabelText(/viewing/i), 'Sam');
+    const before = debtLoads();
+    await act(async () => save.resolve(answer));
+    await waitFor(() => expect(debtLoads()).toBeGreaterThan(before)); // the refresh after the save has started
+    await act(async () => samDebts.resolve(debtsResponse([debt({ name: 'Sam card' })])));
+
+    expect(await screen.findByText('Sam card')).toBeInTheDocument();
+    expect(screen.queryByText('IRS plan')).not.toBeInTheDocument();
+    if (problem) expect(screen.getByRole('alert')).toHaveTextContent(problem);
+    else expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 
