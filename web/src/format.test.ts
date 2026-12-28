@@ -10,6 +10,17 @@ describe('formatCents', () => {
   ])('%s → %s', (cents, expected) => {
     expect(formatCents(cents)).toBe(expected);
   });
+
+  it.each([
+    [123456, 'USD', '$1,234.56'],
+    [123456, null, '$1,234.56'],
+    [123456, 'CAD', '1,234.56 CAD'],
+    [-1250, 'CAD', '-12.50 CAD'],
+    [100, 'USDT', '1.00 USDT'], // unofficial codes aren't always three letters
+    [null, 'CAD', '—'],
+  ])('%s in %s → %s', (cents, currency, expected) => {
+    expect(formatCents(cents, currency)).toBe(expected);
+  });
 });
 
 describe('formatApr', () => {

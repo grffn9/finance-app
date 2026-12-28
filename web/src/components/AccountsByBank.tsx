@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isUsd } from '../../../src/domain/currency';
 import { duplicateWarnings } from '../accountKinds';
 import { formatCents } from '../format';
 import { type Account, type Connection, type ConnectionStatus, MANUAL_PROVIDER, type ManualAssetAccount } from '../types';
@@ -157,16 +158,17 @@ export function AccountsByBank({
                         {a.name}
                         {a.mask ? <span className="muted"> ••{a.mask}</span> : null}
                         {a.isClosed ? <span className="muted"> (closed)</span> : null}
+                        {isUsd(a) ? null : <span className="muted small"> · {a.currency}, not in totals</span>}
                       </td>
                       <td>
                         {TYPE_LABEL[a.type] ?? a.type}
                         {a.subtype && a.subtype !== TYPE_LABEL[a.type]?.toLowerCase() ? <span className="muted small"> · {a.subtype}</span> : null}
                       </td>
-                      <td className="num">{formatCents(a.currentBalanceCents)}</td>
+                      <td className="num">{formatCents(a.currentBalanceCents, a.currency)}</td>
                       <td className="num">
                         {a.type === 'credit' || a.type === 'loan'
-                          ? formatCents(a.creditLimitCents)
-                          : formatCents(a.availableBalanceCents)}
+                          ? formatCents(a.creditLimitCents, a.currency)
+                          : formatCents(a.availableBalanceCents, a.currency)}
                       </td>
                       {mine && (
                         <td>

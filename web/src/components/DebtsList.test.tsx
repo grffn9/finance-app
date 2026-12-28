@@ -42,6 +42,15 @@ describe('debts list', () => {
     expect(within(row(/venture/i)).queryByText(/overdue/i)).toBeInTheDocument();
   });
 
+  it('labels a debt in another currency', async () => {
+    await renderApp({ 'GET /api/users/u_alex/debts': debtsResponse([debt(), debt({ accountId: 'cad', name: 'Maple Card', currency: 'CAD', balanceOwedCents: 90000 })]) });
+    expect(row(/maple card/i)).toHaveTextContent('CAD, not in totals');
+    expect(row(/maple card/i)).toHaveTextContent('900.00 CAD');
+    expect(row(/maple card/i)).toHaveTextContent('40.00 CAD');
+    expect(row(/venture/i)).not.toHaveTextContent('not in totals');
+    expect(screen.getByRole('group', { name: 'Total owed' })).toHaveTextContent('$1,200.00');
+  });
+
   it('shows an empty state when there are no debts', async () => {
     await renderApp({ 'GET /api/users/u_alex/debts': debtsResponse([]) });
     expect(within(debtsSection()).getByText(/no credit cards or loans/i)).toBeInTheDocument();

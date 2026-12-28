@@ -28,7 +28,7 @@ export function SummaryCards({ summary }: { summary: Summary }) {
       </Stat>
       <Stat label="Next payment" value={nextDue ? <DueValue text={formatDueDate(nextDue.date)} /> : '—'}>
         {nextDue
-          ? `${nextDue.institutionName} ${nextDue.accountName}${nextDue.minimumPaymentCents !== null ? ` · ${formatCents(nextDue.minimumPaymentCents)}` : ''}`
+          ? `${nextDue.institutionName} ${nextDue.accountName}${nextDue.minimumPaymentCents !== null ? ` · ${formatCents(nextDue.minimumPaymentCents, nextDue.currency)}` : ''}`
           : 'no due dates yet'}
       </Stat>
     </section>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isOwnCharge, suggestRulePattern } from '../../../src/domain/categorization';
+import { isUsd } from '../../../src/domain/currency';
 import { payeeOf } from '../../../src/domain/recurring';
 import { isIsoCalendarDay, isoDayToUtcDate, localIsoDay } from '../../../src/domain/spending';
 import type { Api } from '../api';
@@ -59,7 +60,7 @@ function CategoryCell({ tx }: { tx: Transaction }) {
     return (
       <span className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
         {tx.splits.map((line, i) => (
-          <span key={i} className="pill">{line.categoryTargetName ?? 'Private category'} {formatCents(line.amountCents)}</span>
+          <span key={i} className="pill">{line.categoryTargetName ?? 'Private category'} {formatCents(line.amountCents, tx.currency)}</span>
         ))}
       </span>
     );
@@ -378,10 +379,11 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onDebtsChan
                           {recurring && (
                             <span className="tx-note" title="A payment on a recurring bill (see Bills)">Recurring · {CADENCE_LABELS[tx.recurringCadence!]}</span>
                           )}
+                          {!isUsd(tx) && <span className="tx-note" title="Only US dollars count toward targets and totals">{tx.currency} · not in totals</span>}
                         </td>
                         <td><CategoryCell tx={tx} /></td>
                         <td className="muted small">{tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}</td>
-                        <td className={`num${tx.amountCents < 0 ? ' tx-credit' : ''}`}>{tx.amountCents < 0 ? `+${formatCents(-tx.amountCents)}` : formatCents(tx.amountCents)}</td>
+                        <td className={`num${tx.amountCents < 0 ? ' tx-credit' : ''}`}>{tx.amountCents < 0 ? `+${formatCents(-tx.amountCents, tx.currency)}` : formatCents(tx.amountCents, tx.currency)}</td>
                         <td>
                           <span className="tx-actions">
                             {mine ? (
@@ -400,7 +402,7 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onDebtsChan
                             {mine && (tx.amountCents > 0 || tx.linkedDebtAccountId !== null || tx.spendingExclusion === 'debtPayment') && (
                               <IconButton icon="link" label={tx.linkedDebtAccountId === null ? 'Link to debt' : 'Change link'} onClick={() => setLinking(tx)} />
                             )}
-                            {!recurring && mine && tx.amountCents > 0 && !tx.pending && (
+                            {!recurring && mine && isUsd(tx) && tx.amountCents > 0 && !tx.pending && (
                               <IconButton icon="repeat" label="Mark recurring" onClick={() => setMarkingRecurring(tx)} />
                             )}
                             {mine && tx.linkedDebtAccountId !== null && (
@@ -779,7 +781,7 @@ function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
       if (a.error) return a.error;
       if (a.value === null || a.value <= 0) return 'Enter an amount greater than $0.00 on every line.';
     }
-    if (assigned !== total) return `The split adds up to ${formatCents(assigned)}; it needs to add up to ${formatCents(total)}.`;
+    if (assigned !== total) return `The split adds up to ${formatCents(assigned, tx.currency)}; it needs to add up to ${formatCents(total, tx.currency)}.`;
     return {
       categorization: { splits: lines.map((l, i) => ({ categoryTargetId: l.targetId, amountCents: sign * parsed[i]!.value! })) },
       rule: null,
@@ -797,7 +799,7 @@ function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
   return (
     <FormDialog label="Categorize purchase" title={`Categorize ${tx.description}`} submitLabel="Save" validate={validate} onSubmit={onSubmit} onCancel={onCancel}>
       <p className="muted small" style={{ marginTop: 0 }}>
-        {formatCents(tx.amountCents)} on {fmtTxDay(tx.date)} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}
+        {formatCents(tx.amountCents, tx.currency)} on {fmtTxDay(tx.date)} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}
       </p>
       {targets.length === 0 && <p className="notice notice-warn small">Add a category target first; purchases are filed under your targets.</p>}
 
@@ -862,7 +864,7 @@ function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
             </div>
           ))}
           <p className={`small ${assigned === total ? 'muted' : 'text-bad'}`} role="status">
-            {assigned === total ? 'Fully assigned.' : assigned < total ? `${formatCents(total - assigned)} left to assign.` : `${formatCents(assigned - total)} too much.`}
+            {assigned === total ? 'Fully assigned.' : assigned < total ? `${formatCents(total - assigned, tx.currency)} left to assign.` : `${formatCents(assigned - total, tx.currency)} too much.`}
           </p>
           <div className="row" style={{ marginBottom: 12 }}>
             <button type="button" className="compact" onClick={() => setLines((ls) => [...ls, line('', null)])} disabled={lines.length >= Math.min(20, targets.length)}>
@@ -922,7 +924,7 @@ function LinkDebtModal({ tx, debts, onSubmit, onCancel }: {
   return (
     <FormDialog label="Link payment" title={`Link ${tx.description}`} submitLabel="Link payment" validate={validate} onSubmit={onSubmit} onCancel={onCancel}>
       <p className="muted small" style={{ marginTop: 0 }}>
-        {formatCents(tx.amountCents)} on {fmtTxDay(tx.date)} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}. A linked payment isn't counted as spending, and on a debt you added by hand it comes off the balance.
+        {formatCents(tx.amountCents, tx.currency)} on {fmtTxDay(tx.date)} · {tx.isManual ? 'Manual' : (tx.accountName ?? 'Bank')}. A linked payment isn't counted as spending, and {isUsd(tx) ? 'on a debt you added by hand it comes off the balance' : `because it is in ${tx.currency}, it doesn't change a balance you added by hand`}.
       </p>
       {debts !== null && debts.length === 0 && <p className="notice notice-warn small">You have no debts to link it to yet. Add one on Accounts, or connect a bank.</p>}
       {debts !== null && debts.length > 0 && linkable.length === 0 && <p className="notice notice-warn small">This is a charge on your only debt, not a payment to it.</p>}
@@ -933,7 +935,7 @@ function LinkDebtModal({ tx, debts, onSubmit, onCancel }: {
               <option value="">Choose a debt…</option>
               {linkable.map((d) => (
                 <option key={d.accountId} value={d.accountId}>
-                  {d.name} · {formatCents(d.balanceOwedCents)}
+                  {d.name} · {formatCents(d.balanceOwedCents, d.currency)}
                 </option>
               ))}
             </select>

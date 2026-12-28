@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
+import { isUsd } from '../../../src/domain/currency';
 import { parseHundredths } from '../amounts';
 import { formatApr, formatCents, formatDueDate } from '../format';
 import { type Debt, type DebtEditInput, type ManualDebtInput, MAX_STORED_CENTS, type MissingTerm, type TermSource } from '../types';
@@ -83,6 +84,7 @@ export function DebtsList({
                     {d.isOverdue && <span className="pill pill-bad">Overdue</span>}
                     <DebtPaymentStatus debt={d} />
                     {d.responsibility && <span className="pill">Cosigned, paid by {d.responsibility.paidBy}</span>}
+                    {!isUsd(d) && <span className="pill">{d.currency}, not in totals</span>}
                     {!mine && <SharedBy name={d.ownerDisplayName} />}
                     {mine && (
                       <ShareToggle name={d.name} shared={d.isShared} inherited={d.connectionShared} onChange={(next) => onShare(d, next)} />
@@ -106,9 +108,9 @@ export function DebtsList({
                 </div>
 
                 <dl className="debt-stats">
-                  <Term label="Owed" value={formatCents(d.balanceOwedCents)} />
+                  <Term label="Owed" value={formatCents(d.balanceOwedCents, d.currency)} />
                   <Term label="APR" value={formatApr(d.aprBps)} source={d.aprSource} />
-                  <Term label="Minimum" value={formatCents(d.minimumPaymentCents)} source={d.minimumPaymentSource} />
+                  <Term label="Minimum" value={formatCents(d.minimumPaymentCents, d.currency)} source={d.minimumPaymentSource} />
                   <Term label="Due" value={<DueDate date={d.nextPaymentDueDate} />} source={d.dueDateSource} />
                 </dl>
 

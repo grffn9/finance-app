@@ -298,7 +298,7 @@ function LinkedBank({ bank, meId }: { bank: Connection; meId: string }) {
                 {a.mask && <span className="muted small">••{a.mask}</span>}
                 <span className="pill">{accountLabel(a)}</span>
               </div>
-              <span className="num profile-account-balance">{formatCents(a.currentBalanceCents)}</span>
+              <span className="num profile-account-balance">{formatCents(a.currentBalanceCents, a.currency)}</span>
             </li>
           ))}
         </ul>

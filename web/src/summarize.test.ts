@@ -45,6 +45,28 @@ describe('summarize', () => {
     expect(s).toMatchObject({ cashCents: 153000, savingsCents: 72000, investmentsCents: 300000, retirementCents: 403000 });
   });
 
+  it('leaves accounts in another currency out of every total', () => {
+    const inEach = (currency: string | null | undefined, id: string) => [
+      account({ id: `${id}-chk`, currency, currentBalanceCents: 100000 }),
+      account({ id: `${id}-sav`, currency, subtype: 'savings', currentBalanceCents: 100000 }),
+      account({ id: `${id}-brk`, currency, type: 'investment', subtype: 'brokerage', currentBalanceCents: 100000 }),
+      account({ id: `${id}-roth`, currency, type: 'investment', subtype: 'roth', currentBalanceCents: 100000 }),
+    ];
+    // No currency (an older server) is US dollars.
+    const conns = [connection({ accounts: [...inEach('USD', 'a'), ...inEach('CAD', 'b'), ...inEach(null, 'c'), ...inEach(undefined, 'd')] })];
+    expect(summarize(conns, debtsResponse([]))).toMatchObject({ cashCents: 600000, savingsCents: 300000, investmentsCents: 300000, retirementCents: 300000 });
+  });
+
+  it('leaves debts in another currency out of the minimums and count, but not the next payment', () => {
+    const s = summarize([], debtsResponse([
+      debt({ accountId: 'a', currency: 'USD', balanceOwedCents: 120000, minimumPaymentCents: 4000, nextPaymentDueDate: '2026-11-20' }),
+      debt({ accountId: 'b', currency: 'CAD', name: 'Maple Card', balanceOwedCents: 90000, minimumPaymentCents: 3000, nextPaymentDueDate: '2026-11-10' }),
+      debt({ accountId: 'c', currency: 'CAD', balanceOwedCents: 90000, minimumPaymentCents: null, nextPaymentDueDate: null }),
+    ]));
+    expect(s).toMatchObject({ totalOwedCents: 120000, debtCount: 1, minimumDueCents: 4000, minimumMissingCount: 0 });
+    expect(s.nextDue).toMatchObject({ date: '2026-11-10', accountName: 'Maple Card', minimumPaymentCents: 3000, currency: 'CAD' });
+  });
+
   it('passes through total owed and sums known minimum payments', () => {
     const s = summarize([], debtsResponse([
       debt({ accountId: 'a', balanceOwedCents: 120000, minimumPaymentCents: 4000 }),

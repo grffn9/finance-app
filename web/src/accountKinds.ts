@@ -1,3 +1,4 @@
+import { isUsd } from '../../src/domain/currency';
 import { classifyRetirement, inferAssetBucket, type RetirementBucket } from '../../src/simulation/derive';
 import { type Account, type Connection, type DuplicateAccount, MANUAL_PROVIDER, type ManualAssetAccount } from './types';
 
@@ -62,13 +63,13 @@ const words = (text: string) =>
  *   - the name says nothing more than the kind ("Roth IRA"), or
  *   - the name shares a telling word with the linked account, its bank or its last digits ("Schwab Roth"), or
  *   - the balances are within a dollar of each other.
- * So "Fidelity Roth IRA" next to a Roth linked at Schwab is fine. Only ever used to warn, never to block or hide.
+ * One in another currency is in no total, so nothing is counted twice. So "Fidelity Roth IRA" next to a Roth linked at Schwab is fine. Only ever used to warn, never to block or hide.
  */
 export function findLikelyDuplicate(
   entry: { name: string; category: AccountCategory; balanceCents: number | null },
   linked: LinkedAccount[],
 ): LinkedAccount | null {
-  const sameKind = linked.filter((a) => linkedCategory(a) === entry.category);
+  const sameKind = linked.filter((a) => isUsd(a) && linkedCategory(a) === entry.category);
   const all = words(entry.name);
   const telling = all.filter((w) => !GENERIC.has(w));
   const sameName = (a: LinkedAccount) => {

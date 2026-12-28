@@ -41,6 +41,21 @@ describe('accounts by bank', () => {
     expect(within(capone).getByRole('row', { name: /venture/i })).toHaveTextContent('$5,000.00');
   });
 
+  it('labels an account in another currency and leaves it out of the cash total', async () => {
+    await renderApp({
+      'GET /api/users/u_alex/connections': [
+        connection({ accounts: [account({ currency: 'USD' }), account({ id: 'cad', name: 'Maple savings', subtype: 'savings', currency: 'CAD', currentBalanceCents: 100000, availableBalanceCents: 90000 })] }),
+      ],
+    });
+    const maple = within(bank(/charles schwab/i)).getByRole('row', { name: /maple savings/i });
+    expect(maple).toHaveTextContent('CAD, not in totals');
+    expect(maple).toHaveTextContent('1,000.00 CAD');
+    expect(maple).toHaveTextContent('900.00 CAD');
+    expect(maple).not.toHaveTextContent('$');
+    expect(within(bank(/charles schwab/i)).getByRole('row', { name: /checking/i })).not.toHaveTextContent('not in totals');
+    expect(screen.getByRole('group', { name: 'Cash in bank' })).toHaveTextContent('$2,500.00');
+  });
+
   it('warns under each bank that looks linked twice', async () => {
     const copy = { accountId: 'x', userId: 'u_alex', ownerDisplayName: 'Alex', institutionName: 'Charles Schwab', name: 'Checking', mask: '1111' };
     await renderApp({

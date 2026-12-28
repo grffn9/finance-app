@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 import { buildPayoffPlan, isPayoffStrategyId, reservedMinimumCents } from '../../../src/domain/payoff';
 import { matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
+import { isUsd } from '../../../src/domain/currency';
 import { cycleStatus, linkedPayments, paymentCents } from '../../../src/domain/debtPayments';
 import {
   addCadence, billStanding, defaultToleranceCents, detectRecurring, payeeKey, payeeOf, pickSeries, RECURRING_CADENCES, type RecurringCadence,
@@ -767,7 +768,7 @@ async function capacityFor(
 ) {
   const { profile } = profileFor(userId);
   const debts = await routeBody<DebtsResponse>(getTable, getTable()[`GET /api/users/${userId}/debts`] ? `GET /api/users/${userId}/debts` : 'GET /api/debts', req);
-  const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId && d.responsibility === null).reduce((s, d) => s + reservedMinimumCents(d), 0);
+  const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId && d.responsibility === null && isUsd(d)).reduce((s, d) => s + reservedMinimumCents(d), 0);
   const activeTargetsMonthlyCents = targets.filter((t) => t.userId === userId && !t.isArchived).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
   // Taxed for the summary's own day, like the server: a new year can change take-home.
   const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, asOf).monthlyNetCents;
@@ -807,7 +808,7 @@ function payoffRoutes(
       const asOf = localIsoDay();
       const key = scope === 'personal' && getTable()[`GET /api/users/${me().id}/debts`] ? `GET /api/users/${me().id}/debts` : 'GET /api/debts';
       const all = (await routeBody<DebtsResponse>(getTable, key, req))?.debts ?? [];
-      const debts = all.filter((d) => d.responsibility === null && (d.userId === me().id || (scope === 'household' && (d.isShared || d.connectionShared))));
+      const debts = all.filter((d) => d.responsibility === null && isUsd(d) && (d.userId === me().id || (scope === 'household' && (d.isShared || d.connectionShared))));
       const settings = settingsOf(me().id);
       return buildPayoffPlan({
         userId: me().id, scope, asOf, debts, sources: await capacityFor(me().id, req, asOf, profileFor, targets, getTable),
