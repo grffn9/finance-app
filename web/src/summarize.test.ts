@@ -67,6 +67,25 @@ describe('summarize', () => {
     expect(s.nextDue?.date).toBe('2026-11-20');
   });
 
+  it('leaves debts that owe nothing out of the minimums and next payment', () => {
+    const s = summarize([], debtsResponse([
+      debt({ accountId: 'a', name: 'Card A', balanceOwedCents: 0, minimumPaymentCents: 4000, nextPaymentDueDate: '2026-11-05' }),
+      debt({ accountId: 'b', name: 'Card B', balanceOwedCents: 100000, minimumPaymentCents: 3000, nextPaymentDueDate: '2026-11-20' }),
+      debt({ accountId: 'c', name: 'Overpaid', balanceOwedCents: -500, minimumPaymentCents: null, nextPaymentDueDate: '2026-11-01' }),
+    ]));
+    expect(s).toMatchObject({ debtCount: 3, minimumDueCents: 3000, minimumMissingCount: 0 });
+    expect(s.nextDue).toMatchObject({ date: '2026-11-20', accountName: 'Card B' });
+  });
+
+  it('still counts a debt whose balance is unknown', () => {
+    const s = summarize([], debtsResponse([
+      debt({ accountId: 'a', name: 'Card A', balanceOwedCents: null, minimumPaymentCents: 4000, nextPaymentDueDate: '2026-11-05' }),
+      debt({ accountId: 'b', name: 'Card B', balanceOwedCents: 100000, minimumPaymentCents: 3000, nextPaymentDueDate: '2026-11-20' }),
+    ]));
+    expect(s.minimumDueCents).toBe(7000);
+    expect(s.nextDue).toMatchObject({ date: '2026-11-05', accountName: 'Card A' });
+  });
+
   it('picks the earliest due date as the next payment', () => {
     const s = summarize([], debtsResponse([
       debt({ accountId: 'a', name: 'Venture', nextPaymentDueDate: '2026-11-20', minimumPaymentCents: 4000 }),
