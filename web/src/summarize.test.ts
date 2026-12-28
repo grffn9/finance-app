@@ -24,6 +24,12 @@ describe('summarize', () => {
     expect(summarize(conns, debtsResponse([])).cashCents).toBe(152500);
   });
 
+  it('counts a cash management account as cash, not as savings or investments', () => {
+    const cma = (over: Parameters<typeof account>[0]) => connection({ accounts: [account({ subtype: 'cash management', currentBalanceCents: 800000, ...over })] });
+    expect(summarize([cma({})], debtsResponse([]))).toMatchObject({ cashCents: 800000, savingsCents: 0, investmentsCents: 0, retirementCents: 0 });
+    expect(summarize([cma({ isClosed: true })], debtsResponse([])).cashCents).toBe(0);
+  });
+
   it('totals savings, investments and retirement, with the accounts added by hand', () => {
     const conns = [
       connection({
