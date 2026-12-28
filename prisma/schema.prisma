@@ -339,7 +339,7 @@ model DebtLinkRule {
 /// Paid/upcoming: a payment is an occurrence when its merchant name or description contains `payeeKey` and
 /// its amount is within the tolerance. Occurrences are linked through Transaction.recurringSeriesId (by
 /// sync, inside the same DB transaction as the cursor). `lastPaidDate` is the latest occurrence and
-/// `nextDueDate` one cadence after it; whether the bill is paid, due or overdue is worked out on read from
+/// `nextDueDate` the due date after the one it paid; whether the bill is paid, due or overdue is worked out on read from
 /// these and today's date. Owned by and private to its user until `isShared`.
 model RecurringSeries {
   id                   String        @id @default(cuid())
@@ -364,9 +364,9 @@ model RecurringSeries {
   lastPaidCents        Int?
   /// When the next payment is due (YYYY-MM-DD); null for a dismissed suggestion.
   nextDueDate          String?
-  /// `nextDueDate` as it was before the first linked payment moved it, or as typed since; put back when no
-  /// payments are left. Null (keep `nextDueDate`) when unknown: a bill made from its payments, or paid before
-  /// this column was added.
+  /// `nextDueDate` as it was before the first linked payment moved it, or as typed since: later due dates keep
+  /// its day, and it is put back when no payments are left. Null (count from the payments, keep `nextDueDate`)
+  /// when unknown: a bill made from its payments, one whose cadence changed, or paid before this column was added.
   dueDateBeforePaid    String?
   /// Shared with the household: other members see the bill (never its payments unless those are shared).
   isShared             Boolean       @default(false)

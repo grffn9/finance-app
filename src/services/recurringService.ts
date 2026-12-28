@@ -45,7 +45,7 @@ const fields = {
 /**
  * Marks a payee recurring (`payee` and `expectedAmountCents`), or a transaction (`transactionId`: the
  * payee and amount default to the transaction's). The tolerance defaults to 5% of the amount (at least
- * $1.00); the next due date to one cadence after the latest matching payment, else today.
+ * $1.00); the next due date to one cadence after the latest matching payment (see scheduleFromOccurrences), else today.
  */
 export const seriesCreateSchema = z
   .object({
@@ -159,9 +159,9 @@ export async function loadRecurringMatcher(
 
 /**
  * Brings each bill's last payment and next due date up to date with the payments linked to it: the
- * latest posted one, and one cadence after it. Run after occurrences are linked, removed or deleted.
- * The first payment's due date is remembered and put back when no payments are left, unless
- * `restoreDueDate` is false.
+ * latest posted one, and the due date after the one it paid. Run after occurrences are linked, removed or
+ * deleted. The first payment's due date is remembered: later ones keep its day, and it is put back when no
+ * payments are left, unless `restoreDueDate` is false.
  */
 export async function refreshSeries(db: DbLike, seriesIds: Iterable<string>, { restoreDueDate = true } = {}): Promise<void> {
   for (const seriesId of new Set(seriesIds)) {
@@ -170,17 +170,20 @@ export async function refreshSeries(db: DbLike, seriesIds: Iterable<string>, { r
       select: { cadence: true, status: true, lastPaidDate: true, lastPaidCents: true, nextDueDate: true, dueDateBeforePaid: true },
     });
     if (!s || s.status !== 'active') continue;
-    const latest = await db.transaction.findFirst({
+    const payments = await db.transaction.findMany({
       where: { recurringSeriesId: seriesId, pending: false },
       orderBy: [{ date: 'desc' }, { id: 'desc' }],
+      take: 2,
       select: { date: true, amountCents: true },
     });
+    const latest = payments[0];
     if ((latest?.date ?? null) === s.lastPaidDate && (latest?.amountCents ?? null) === s.lastPaidCents) continue;
+    const dueDateBeforePaid = s.lastPaidDate === null ? s.nextDueDate : s.dueDateBeforePaid;
     await db.recurringSeries.update({
       where: { id: seriesId },
       data: {
-        ...scheduleFromOccurrences(s.cadence as RecurringCadence, latest ? [latest] : [], s.nextDueDate, restoreDueDate ? s.dueDateBeforePaid : null),
-        ...(latest && s.lastPaidDate === null ? { dueDateBeforePaid: s.nextDueDate } : {}),
+        ...scheduleFromOccurrences(s.cadence as RecurringCadence, payments, s.nextDueDate, latest || restoreDueDate ? dueDateBeforePaid : null),
+        dueDateBeforePaid,
       },
     });
   }
@@ -312,13 +315,14 @@ export class RecurringService {
       // Tracking a payee by hand replaces a suggestion for it that was dismissed.
       await db.recurringSeries.deleteMany({ where: { userId, payeeKey: key, status: 'dismissed' } });
       const row = await db.recurringSeries.create({
-        data: { userId, payee, ...series, cadence: parsed.cadence, source: 'user', status: 'active', nextDueDate: parsed.nextDueDate ?? asOf, isShared: parsed.isShared ?? false },
+        data: { userId, payee, ...series, cadence: parsed.cadence, source: 'user', status: 'active', nextDueDate: parsed.nextDueDate, isShared: parsed.isShared ?? false },
       });
       await linkOccurrences(db, userId, row.id, tx ? [tx.id] : []);
       await refreshSeries(db, [row.id]);
       // A due date typed in wins over the one worked out from past payments (until the next payment).
-      // Without one there is no earlier due date to put back: today was only a placeholder.
-      await db.recurringSeries.update({ where: { id: row.id }, data: { nextDueDate: parsed.nextDueDate, dueDateBeforePaid: parsed.nextDueDate ?? null } });
+      // Without one there is no earlier due date to put back or keep the day of, and with no payments either it is today.
+      if (parsed.nextDueDate) await db.recurringSeries.update({ where: { id: row.id }, data: { nextDueDate: parsed.nextDueDate, dueDateBeforePaid: parsed.nextDueDate } });
+      else await db.recurringSeries.updateMany({ where: { id: row.id, nextDueDate: null }, data: { nextDueDate: asOf } });
       return row.id;
     });
     return this.view(seriesId, asOf);
@@ -333,11 +337,11 @@ export class RecurringService {
     await this.db.$transaction(async (db) => {
       const before = await db.recurringSeries.findUniqueOrThrow({ where: { id: seriesId }, select: { cadence: true, lastPaidDate: true, nextDueDate: true } });
       const cadence = rest.cadence ?? (before.cadence as RecurringCadence);
-      const nextDueDate =
-        rest.nextDueDate ?? (rest.cadence !== undefined && rest.cadence !== before.cadence && before.lastPaidDate ? addCadence(before.lastPaidDate, cadence) : undefined);
+      const newCadence = cadence !== before.cadence;
+      const nextDueDate = rest.nextDueDate ?? (newCadence && before.lastPaidDate ? addCadence(before.lastPaidDate, cadence) : undefined);
       // A newly typed due date is the one to keep if the bill's payments are removed. The edit dialog always sends one, so
-      // one that didn't change wasn't typed.
-      const typed = rest.nextDueDate !== undefined && rest.nextDueDate !== before.nextDueDate ? { dueDateBeforePaid: rest.nextDueDate } : {};
+      // one that didn't change wasn't typed. A new cadence starts over: the old due day says nothing about it.
+      const typed = newCadence || (rest.nextDueDate !== undefined && rest.nextDueDate !== before.nextDueDate) ? { dueDateBeforePaid: rest.nextDueDate ?? null } : {};
       await db.recurringSeries.update({ where: { id: seriesId }, data: { ...rest, ...(payee === undefined ? {} : { payee, payeeKey: key }), nextDueDate, ...typed } });
       await linkOccurrences(db, s.userId, seriesId);
       // An edit removes no payment. If they are gone, their bank was disconnected, and the date before them may be years old.
@@ -377,11 +381,13 @@ export class RecurringService {
       const row = await db.recurringSeries.create({
         data: {
           userId, payee: s.payee, payeeKey: s.payeeKey, cadence: s.cadence, expectedAmountCents: s.expectedAmountCents,
-          amountToleranceCents: s.amountToleranceCents, source: 'detected', status: 'active', nextDueDate: s.nextDueDate, isShared,
+          amountToleranceCents: s.amountToleranceCents, source: 'detected', status: 'active', isShared,
         },
       });
       await linkOccurrences(db, userId, row.id, s.transactionIds);
+      // The payments set the next due date. The suggested one isn't stored before them: worked out from them, it is no known due day.
       await refreshSeries(db, [row.id]);
+      await db.recurringSeries.updateMany({ where: { id: row.id, nextDueDate: null }, data: { nextDueDate: s.nextDueDate } });
       return row.id;
     });
     return this.view(seriesId, asOf);

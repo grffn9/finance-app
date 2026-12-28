@@ -60,6 +60,29 @@ export function addCadence(iso: string, cadence: RecurringCadence, n = 1): strin
   return addMonths(iso, cadence === 'monthly' ? n : 12 * n);
 }
 
+/**
+ * How many days before or after a due date a payment still counts as paying it, so the due day is kept. Further away it
+ * can't be told which of two due dates was paid, and the next one is counted from the payment. A weekly bill is always
+ * counted from its payment.
+ */
+export const DUE_DATE_WINDOW_DAYS: Record<RecurringCadence, number> = { weekly: 0, monthly: 10, annual: 30 };
+
+/**
+ * The due date after the one `paidOn` paid, for a bill with a due date on `dueDate` (any one of them). Every date is
+ * counted from `dueDate`, so a bill due on the 31st goes Feb 28, then Mar 31. One cadence after the payment when that
+ * is too far from a due date (see DUE_DATE_WINDOW_DAYS).
+ */
+function dueAfterPayment(paidOn: string, cadence: RecurringCadence, dueDate: string): string {
+  if (cadence !== 'weekly') {
+    const [paid, due] = [parseDay(paidOn), parseDay(dueDate)];
+    const nearest = Math.round(((paid.y - due.y) * 12 + paid.m - due.m) / (cadence === 'monthly' ? 1 : 12));
+    for (const n of [nearest - 1, nearest, nearest + 1]) {
+      if (Math.abs(daysBetween(addCadence(dueDate, cadence, n), paidOn)) <= DUE_DATE_WINDOW_DAYS[cadence]) return addCadence(dueDate, cadence, n + 1);
+    }
+  }
+  return addCadence(paidOn, cadence);
+}
+
 // ─── Payees and occurrences ───────────────────────────────────────────────────
 
 interface TextFields {
@@ -143,8 +166,9 @@ export function billStanding(
 ): BillStanding {
   const daysUntilDue = daysBetween(today, bill.nextDueDate);
   if (daysUntilDue > 0) {
-    // Paid when the latest payment's cycle reaches the next due date.
-    const covered = bill.lastPaidDate !== null && bill.lastPaidDate <= today && addCadence(bill.lastPaidDate, bill.cadence) >= bill.nextDueDate;
+    // Paid when the latest payment is for the due date before the next one, which it may be a few days ahead of.
+    const paidFrom = addDays(addCadence(bill.nextDueDate, bill.cadence, -1), -DUE_DATE_WINDOW_DAYS[bill.cadence]);
+    const covered = bill.lastPaidDate !== null && bill.lastPaidDate <= today && bill.lastPaidDate >= paidFrom;
     return { status: covered ? 'paid' : 'upcoming', daysUntilDue };
   }
   return { status: daysUntilDue >= -OVERDUE_GRACE_DAYS ? 'due' : 'overdue', daysUntilDue };
@@ -166,9 +190,10 @@ export function dueDatesWithin(bill: { cadence: RecurringCadence; nextDueDate: s
 }
 
 /**
- * Last paid and next due from a bill's occurrences: the latest one, and one cadence after it. With no
- * occurrences the last payment is cleared and the due date from before them is put back; when that isn't
- * known, the current one is kept.
+ * Last paid and next due from a bill's occurrences: the latest one, and the due date after the one it paid, on the same
+ * day of the month as `dueDateBeforePaid`. When that isn't known, it is one cadence after the latest payment, back on
+ * the day of the payment before if only a short month moved it (Jan 31, Feb 28, then Mar 31). With no occurrences the
+ * last payment is cleared and the due date from before them is put back, or the current one kept when that isn't known.
  */
 export function scheduleFromOccurrences(
   cadence: RecurringCadence,
@@ -176,10 +201,10 @@ export function scheduleFromOccurrences(
   currentNextDue: string | null,
   dueDateBeforePaid: string | null = null,
 ): { lastPaidDate: string | null; lastPaidCents: number | null; nextDueDate: string | null } {
-  let latest: { date: string; amountCents: number } | null = null;
-  for (const o of occurrences) if (latest === null || o.date > latest.date) latest = o;
-  if (latest === null) return { lastPaidDate: null, lastPaidCents: null, nextDueDate: dueDateBeforePaid ?? currentNextDue };
-  return { lastPaidDate: latest.date, lastPaidCents: latest.amountCents, nextDueDate: addCadence(latest.date, cadence) };
+  const [latest, previous] = [...occurrences].sort((a, b) => b.date.localeCompare(a.date));
+  if (!latest) return { lastPaidDate: null, lastPaidCents: null, nextDueDate: dueDateBeforePaid ?? currentNextDue };
+  const onSchedule = previous && addCadence(previous.date, cadence) === latest.date ? previous.date : latest.date;
+  return { lastPaidDate: latest.date, lastPaidCents: latest.amountCents, nextDueDate: dueAfterPayment(latest.date, cadence, dueDateBeforePaid ?? onSchedule) };
 }
 
 // ─── Detection ────────────────────────────────────────────────────────────────
@@ -314,7 +339,7 @@ export function detectRecurring(
           occurrences: run.length,
           firstDate: run[0]!.date,
           lastDate: last.date,
-          nextDueDate: addCadence(last.date, cadence),
+          nextDueDate: scheduleFromOccurrences(cadence, run, null).nextDueDate!,
           transactionIds: run.map((t) => t.id),
         };
         out.push({ key: suggestionKey(suggestion), ...suggestion });

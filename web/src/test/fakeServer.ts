@@ -593,11 +593,11 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
   };
   /** Like refreshSeries: last paid and next due from the latest posted payment linked to the bill. */
   const refresh = (b: FakeBill) => {
-    const occurrences = transactions.filter((t) => t.recurringSeriesId === b.id && !t.pending);
-    const latest = occurrences.reduce<Transaction | null>((best, t) => (best === null || t.date > best.date ? t : best), null);
+    const occurrences = transactions.filter((t) => t.recurringSeriesId === b.id && !t.pending).sort((x, y) => y.date.localeCompare(x.date));
+    const latest = occurrences[0];
     if ((latest?.date ?? null) === b.lastPaidDate && (latest?.amountCents ?? null) === b.lastPaidCents) return;
-    const before = latest && b.lastPaidDate === null ? { dueDateBeforePaid: b.nextDueDate } : {};
-    Object.assign(b, scheduleFromOccurrences(b.cadence, latest ? [latest] : [], b.nextDueDate, b.dueDateBeforePaid), before);
+    const dueDateBeforePaid = b.lastPaidDate === null ? b.nextDueDate : (b.dueDateBeforePaid ?? null);
+    Object.assign(b, scheduleFromOccurrences(b.cadence, occurrences, b.nextDueDate, dueDateBeforePaid), { dueDateBeforePaid });
   };
   const link = (t: Transaction, b: FakeBill) => Object.assign(t, { recurringSeriesId: b.id, recurringCadence: b.cadence });
   /** Like linkOccurrences: the owner's unlinked posted payments whose best match is `b` (or `also`, when it matches). */
@@ -626,10 +626,13 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
     const b: FakeBill = {
       id: `bill_${seq++}`, userId: me().id, payee: s.payee, payeeKey: s.payeeKey, cadence: s.cadence, expectedAmountCents: s.expectedAmountCents,
       amountToleranceCents: s.amountToleranceCents, status, source: 'detected', lastPaidDate: null, lastPaidCents: null,
-      nextDueDate: status === 'active' ? s.nextDueDate : null, isShared: req.body?.isShared === true, createdAt: NOW, updatedAt: NOW,
+      nextDueDate: null, isShared: req.body?.isShared === true, createdAt: NOW, updatedAt: NOW,
     };
     bills.push(b);
-    if (status === 'active') linkMatching(b, s.transactionIds);
+    if (status === 'active') {
+      linkMatching(b, s.transactionIds);
+      b.nextDueDate ??= s.nextDueDate;
+    }
     return reply(201, view(b, asOfOf(req)));
   };
 
@@ -656,7 +659,7 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
       const b: FakeBill = {
         id: `bill_${seq++}`, userId: me().id, payee, payeeKey: payeeKey(payee), cadence, expectedAmountCents,
         amountToleranceCents: typeof body.amountToleranceCents === 'number' ? body.amountToleranceCents : defaultToleranceCents(expectedAmountCents),
-        status: 'active', source: 'user', lastPaidDate: null, lastPaidCents: null, nextDueDate: typeof body.nextDueDate === 'string' ? body.nextDueDate : localIsoDay(),
+        status: 'active', source: 'user', lastPaidDate: null, lastPaidCents: null, nextDueDate: typeof body.nextDueDate === 'string' ? body.nextDueDate : null,
         isShared: body.isShared === true, createdAt: NOW, updatedAt: NOW,
       };
       if (tx && !seriesMatches(b, tx)) return reply(400, { error: `The payee and amount must match this payment` });
@@ -666,17 +669,20 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
       for (let i = bills.length - 1; i >= 0; i--) if (bills[i]!.userId === me().id && bills[i]!.payeeKey === b.payeeKey && bills[i]!.status === 'dismissed') bills.splice(i, 1);
       bills.push(b);
       linkMatching(b, tx ? [tx.id] : []);
-      if (typeof body.nextDueDate === 'string') b.nextDueDate = body.nextDueDate;
+      b.nextDueDate = typeof body.nextDueDate === 'string' ? body.nextDueDate : (b.nextDueDate ?? localIsoDay());
       b.dueDateBeforePaid = typeof body.nextDueDate === 'string' ? body.nextDueDate : null;
       return reply(201, view(b, localIsoDay()));
     },
     'PATCH /api/recurring/:id': (req: FakeRequest) =>
       owned(req, (b) => {
         const body = req.body ?? {};
-        if (typeof body.cadence === 'string' && body.cadence !== b.cadence && b.lastPaidDate && body.nextDueDate === undefined) {
+        const newCadence = typeof body.cadence === 'string' && body.cadence !== b.cadence;
+        if (newCadence || (typeof body.nextDueDate === 'string' && body.nextDueDate !== b.nextDueDate)) {
+          b.dueDateBeforePaid = typeof body.nextDueDate === 'string' ? body.nextDueDate : null;
+        }
+        if (newCadence && b.lastPaidDate && body.nextDueDate === undefined) {
           b.nextDueDate = addCadence(b.lastPaidDate, body.cadence as RecurringCadence);
         }
-        if (typeof body.nextDueDate === 'string' && body.nextDueDate !== b.nextDueDate) b.dueDateBeforePaid = body.nextDueDate;
         for (const k of ['cadence', 'expectedAmountCents', 'amountToleranceCents', 'nextDueDate'] as const) if (body[k] !== undefined) Object.assign(b, { [k]: body[k] });
         if (typeof body.payee === 'string') Object.assign(b, { payee: body.payee.trim(), payeeKey: payeeKey(body.payee) });
         linkMatching(b);
