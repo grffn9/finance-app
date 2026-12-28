@@ -3,7 +3,7 @@ import { localIsoDay } from '../../../src/domain/spending';
 import { type Api, UnauthorizedError } from '../api';
 import { CanIBuy } from './CanIBuy';
 import { PageSkeleton } from './chrome';
-import { formatPlanMonth } from './DebtPayoffPage';
+import { formatPlanMonth, missingNote } from './DebtPayoffPage';
 import { PlanPage } from './plan/PlanPage';
 import { usePlan } from './plan/usePlan';
 import { useLocalDay } from './useLocalDay';
@@ -139,7 +139,7 @@ function Progress({ api, user, onUnauthorized }: Omit<MobileHomeProps, 'onLogout
       {payoff && (
         <section aria-labelledby="mobile-debt-heading">
           <div className="mobile-section-heading"><h2 id="mobile-debt-heading">Debt payoff progress</h2></div>
-          <p className="card mobile-debt-total">Total owed <strong>{formatCents(payoff.totalOwedCents)}</strong></p>
+          <p className="card mobile-debt-total">Total owed <strong>{formatCents(payoff.totalOwedCents)}{missingNote(payoff)}</strong></p>
           {payoff.debts.length === 0 ? <p className="card muted">No debts to pay off.</p> : (
             <ul className="mobile-progress-list">
               {payoff.debts.map((debt) => (

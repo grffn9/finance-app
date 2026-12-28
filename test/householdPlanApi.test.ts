@@ -282,6 +282,34 @@ describe('the figures', () => {
     expect(plan.safeToSpend.checkingCents).toBe(300_000);
   });
 
+  it('say which shared balances are missing or from before the last sync, and settle ticks only against known ones', async () => {
+    const ids = await bank(alex, 'Alex', true);
+    await ok(alex, 'POST', '/join');
+    await ok(alex, 'POST', '/incomes', income);
+    const balanceWarnings = async () => (await planOf(alex)).warnings.filter((w) => w.kind === 'missing-balance' || w.kind === 'old-balance').map((w) => [w.kind, w.message]);
+    const read = new Date('2026-12-20T12:00:00Z');
+    await db.connection.update({ where: { id: ids.connection }, data: { lastSyncedAt: read } });
+    expect(await balanceWarnings()).toEqual([]);
+
+    await db.connection.update({ where: { id: ids.connection }, data: { lastSyncedAt: new Date('2026-12-21T12:00:00Z') } });
+    await db.account.updateMany({ where: { id: { in: [ids.checking, ids.loan] } }, data: { balanceAsOf: new Date('2026-12-21T12:00:00Z') } });
+    const extra = await db.account.create({
+      data: { connectionId: ids.connection, userId: alex.id, externalId: 'new', name: 'New Checking', type: 'depository', subtype: 'checking' },
+    });
+    expect(await balanceWarnings()).toEqual([
+      ['missing-balance', expect.stringContaining('New Checking')],
+      ['old-balance', expect.stringContaining('Alex Card')],
+    ]);
+    expect((await planOf(alex)).safeToSpend.checkingCents).toBe(300_000);
+
+    // Nothing to work from once no checking balance is known: no figure rather than one that starts at $0.
+    await db.account.deleteMany({ where: { id: ids.checking } });
+    expect((await planOf(alex)).safeToSpend.amountCents).toBeNull();
+    // What is available is a figure too.
+    await db.account.update({ where: { id: extra.id }, data: { availableBalanceCents: 70_000, balanceAsOf: read } });
+    expect((await planOf(alex)).safeToSpend.checkingCents).toBe(70_000);
+  });
+
   it('agree with the debts list on a debt due on the 31st in a short month', async () => {
     const ids = await bank(alex, 'Alex', true);
     await ok(alex, 'POST', '/join');

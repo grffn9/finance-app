@@ -35,7 +35,8 @@ starts from, so they are never asked for or taken off. Below 0 shows as 0 with `
 - Checking is every shared deposit account whose subtype isn't savings, money market, cd, hsa or ebt, at the lower of its
   current and available balance (available can include an overdraft).
 - Ticking an item doesn't raise the figure: its money comes off until every shared checking balance has been read after
-  the tick. Money taken out of a fund frees nothing until then either. A payment that clears after that reading is the one
+  the tick (an account whose balance the bank left out keeps its old reading). Money taken out of a fund frees nothing
+  until then either. A payment that clears after that reading is the one
   gap: the figure is too high by that amount until the bank shows it.
 
 **Late payments.** A bill counts once for each due date missed since the plan started, and at most once from before it.
@@ -73,7 +74,8 @@ plans, and listed separately.
 else the first after), except cards somebody else pays. It warns when a card is more than $25 above that.
 
 **Warnings.** Short this period; a card rising; no tax fund; a fund behind; an income ending within 18 months; debts
-missing an APR or minimum; a bank that needs reconnecting. Plain sentences, no blame.
+missing an APR or minimum; a bank that needs reconnecting; a shared account whose bank never sent a balance, or left it out
+of the last sync. Plain sentences, no blame.
 
 **What if.** Before and after for removing debts at a cash cost, ending an income, cutting spending, extra debt money
 or a lump sum. `extraDebtMonthlyCents` is on top of the plan's own extra, and spending can't be cut by more than bills and

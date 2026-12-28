@@ -1,5 +1,6 @@
 import { isUsd } from '../../src/domain/currency';
 import { assetCategory, isRetirement, linkedCategory } from './accountKinds';
+import { type BalanceGaps, isOldBalance } from './balances';
 import type { Connection, DebtsResponse, ManualAssetAccount } from './types';
 
 /** Plaid depository subtypes that match the "checking and savings" label. Cash management is used like checking. */
@@ -33,12 +34,15 @@ export interface Summary {
   investmentsCents: number;
   /** 401(k)s, IRAs, HSAs and pensions. */
   retirementCents: number;
+  /** Balances the totals above can't vouch for: in `totalOwedCents`, in `cashCents`, and in savings, investments and retirement. */
+  gaps: { owed: BalanceGaps; cash: BalanceGaps; held: BalanceGaps };
   /** The debt with the earliest due date, past or upcoming, among those that still owe something. */
   nextDue: NextDue | null;
 }
 
 /** `assets` are the accounts added by hand that belong on this view. */
 export function summarize(connections: Connection[], { totalOwedCents, cosignedCents, debts }: DebtsResponse, assets: ManualAssetAccount[] = []): Summary {
+  const oldIds = new Set(connections.flatMap((c) => c.accounts.filter((a) => isOldBalance(a, c)).map((a) => a.id)));
   const held = [
     ...connections
       .flatMap((c) => c.accounts)
@@ -46,11 +50,16 @@ export function summarize(connections: Connection[], { totalOwedCents, cosignedC
       .map((a) => ({
         cash: a.type === 'depository' && CASH_SUBTYPES.has(a.subtype ?? ''),
         category: linkedCategory(a),
-        cents: a.currentBalanceCents ?? 0,
+        cents: a.currentBalanceCents,
+        old: oldIds.has(a.id),
       })),
-    ...assets.map((a) => ({ cash: CASH_SUBTYPES.has(a.kind), category: assetCategory(a), cents: a.balanceCents })),
+    ...assets.map((a) => ({ cash: CASH_SUBTYPES.has(a.kind), category: assetCategory(a), cents: a.balanceCents, old: false })),
   ];
-  const total = (include: (a: (typeof held)[number]) => boolean) => held.reduce((sum, a) => (include(a) ? sum + a.cents : sum), 0);
+  const total = (include: (a: (typeof held)[number]) => boolean) => held.reduce((sum, a) => (include(a) ? sum + (a.cents ?? 0) : sum), 0);
+  const gaps = (list: ReadonlyArray<{ cents: number | null; old: boolean }>): BalanceGaps => ({
+    missing: list.filter((a) => a.cents === null).length,
+    old: list.filter((a) => a.old).length,
+  });
 
   let minimumDueCents = 0;
   let minimumMissingCount = 0;
@@ -86,6 +95,11 @@ export function summarize(connections: Connection[], { totalOwedCents, cosignedC
     savingsCents: total((a) => a.category === 'savings'),
     investmentsCents: total((a) => a.category === 'taxable'),
     retirementCents: total((a) => isRetirement(a.category)),
+    gaps: {
+      owed: gaps(paidByUs.filter(isUsd).map((d) => ({ cents: d.balanceOwedCents, old: oldIds.has(d.accountId) }))),
+      cash: gaps(held.filter((a) => a.cash)),
+      held: gaps(held.filter((a) => a.category === 'savings' || a.category === 'taxable' || isRetirement(a.category))),
+    },
     nextDue,
   };
 }

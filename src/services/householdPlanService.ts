@@ -162,7 +162,7 @@ export class HouseholdPlanService {
         where: sharedByActive,
         select: {
           id: true, name: true, type: true, subtype: true, currency: true, currentBalanceCents: true, availableBalanceCents: true, balanceAsOf: true,
-          connection: { select: { institutionName: true, status: true, user: { select: { displayName: true } } } },
+          connection: { select: { institutionName: true, status: true, lastSyncedAt: true, user: { select: { displayName: true } } } },
         },
         orderBy: oldestFirst,
       }),
@@ -189,8 +189,15 @@ export class HouseholdPlanService {
     const cards = accounts.filter((a) => a.type === 'credit' && ours.has(a.id));
     const cardIds = new Set(cards.map((c) => c.id));
     const spendingIds = [...deposits.map((a) => a.id), ...cardIds];
+    const hasFigure = (a: (typeof accounts)[number]) => a.currentBalanceCents !== null || (isSpendableDeposit(a) && a.availableBalanceCents !== null);
+    // Accounts whose bank never sent a balance add nothing, so when they were read doesn't matter either.
+    const checkingKnown = checking.filter(hasFigure);
+    /** Every account whose balance is part of the plan. */
+    const counted = accounts.filter((a) => deposits.includes(a) || ours.has(a.id));
+    const isOld = (a: (typeof accounts)[number]) =>
+      hasFigure(a) && a.balanceAsOf !== null && a.connection.lastSyncedAt !== null && a.balanceAsOf < a.connection.lastSyncedAt;
     /** Checking as last read: anything ticked later isn't in it yet. */
-    const checkingReadAt = checking.reduce((t, a) => Math.min(t, a.balanceAsOf?.getTime() ?? 0), Number.POSITIVE_INFINITY);
+    const checkingReadAt = checkingKnown.reduce((t, a) => Math.min(t, a.balanceAsOf?.getTime() ?? 0), Number.POSITIVE_INFINITY);
     const settled = (at: Date) => at.getTime() < checkingReadAt;
 
     const incomeInputs = incomes.map((i) => ({
@@ -234,7 +241,7 @@ export class HouseholdPlanService {
       extraDebtMonthlyCents: plan.extraDebtMonthlyCents,
       strategyId: plan.strategyId as PlanStrategyId,
       incomes: incomeInputs,
-      checkingCents: checking.length === 0 ? null : total(checking),
+      checkingCents: checkingKnown.length === 0 ? null : total(checkingKnown),
       savingsCents: total(deposits.filter(isSavings)),
       funds: funds.map((f) => {
         const sum = (entries: typeof f.entries) => entries.reduce((s, e) => s + e.amountCents, 0);
@@ -262,6 +269,8 @@ export class HouseholdPlanService {
       transactions: transactions.map((t) => ({ ...t, accountId: t.accountId!, onCard: cardIds.has(t.accountId!), linkedDebtAccountId: sharedLink(t) })),
       dataSince: oldest._min.date,
       staleBanks: [...new Set(accounts.filter((a) => a.connection.status !== 'active').map((a) => a.connection.institutionName))],
+      missingBalances: counted.filter((a) => !hasFigure(a)).map((a) => a.name),
+      oldBalances: counted.filter(isOld).map((a) => a.name),
     };
     return {
       input,

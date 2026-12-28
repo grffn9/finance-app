@@ -151,6 +151,10 @@ export interface PlanInput {
   dataSince: string | null;
   /** Shared banks whose connection isn't working. */
   staleBanks: readonly string[];
+  /** Shared accounts whose bank never sent a balance, which count as 0. */
+  missingBalances: readonly string[];
+  /** Shared accounts whose bank left the balance out of its last sync, so an earlier one is used. */
+  oldBalances: readonly string[];
 }
 
 const sum = <T>(items: readonly T[], cents: (item: T) => number) => items.reduce((s, i) => s + cents(i), 0);
@@ -607,6 +611,8 @@ export function planWarnings(input: PlanInput, safe: SafeToSpend, cards: readonl
   const missing = householdDebts(input.debts).filter((d) => (d.balanceOwedCents === null || d.balanceOwedCents > 0) && (d.aprBps === null || d.minimumPaymentCents === null));
   if (missing.length > 0) warn('missing-terms', `Add the interest rate and minimum payment for ${names(missing.map((d) => d.name))}. Until then the plan leaves out part of what they cost.`);
   for (const bank of input.staleBanks) warn('stale-bank', `${bank} may need reconnecting. Until then its numbers can be out of date.`);
+  if (input.missingBalances.length > 0) warn('missing-balance', `The bank sent no balance for ${names(input.missingBalances)}. Until it does, the plan's totals leave that out.`);
+  if (input.oldBalances.length > 0) warn('old-balance', `The bank's last update had no balance for ${names(input.oldBalances)}. The plan uses the last one it sent, which can be out of date.`);
   if (yourUnsharedAccounts > 0) {
     warn('not-shared', yourUnsharedAccounts === 1 ? "One of your accounts isn't shared, so the plan leaves it out." : `${yourUnsharedAccounts} of your accounts aren't shared, so the plan leaves them out.`);
   }

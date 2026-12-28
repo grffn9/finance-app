@@ -56,6 +56,28 @@ describe('accounts by bank', () => {
     expect(screen.getByRole('group', { name: 'Cash in bank' })).toHaveTextContent('$2,500.00');
   });
 
+  it('dates a balance from before the last sync, and says in the totals which are old or missing', async () => {
+    await renderApp({
+      'GET /api/users/u_alex/connections': [
+        connection({
+          lastSyncedAt: '2026-11-20T12:00:00.000Z',
+          accounts: [
+            account({ balanceAsOf: '2026-11-20T12:00:00.000Z' }),
+            account({ id: 'old', name: 'Rainy day', subtype: 'savings', currentBalanceCents: 100000 }),
+            account({ id: 'none', name: 'Brokerage', type: 'investment', subtype: 'brokerage', currentBalanceCents: null, availableBalanceCents: null, balanceAsOf: null }),
+          ],
+        }),
+      ],
+    });
+    const row = (name: RegExp) => within(bank(/charles schwab/i)).getByRole('row', { name });
+    expect(row(/rainy day/i)).toHaveTextContent('$1,000.00as of Nov 5, 2026');
+    expect(row(/checking/i)).not.toHaveTextContent(/as of/i);
+    expect(row(/brokerage/i)).toHaveTextContent(/no balance from the bank/i);
+    expect(screen.getByRole('group', { name: 'Cash in bank' })).toHaveTextContent('checking and savings · 1 balance out of date');
+    expect(screen.getByRole('group', { name: 'Savings and investments' })).toHaveTextContent('1 balance missing, 1 out of date');
+    expect(screen.getByRole('group', { name: 'Total owed' })).not.toHaveTextContent(/missing|out of date/);
+  });
+
   it('warns under each bank that looks linked twice', async () => {
     const copy = { accountId: 'x', userId: 'u_alex', ownerDisplayName: 'Alex', institutionName: 'Charles Schwab', name: 'Checking', mask: '1111' };
     await renderApp({

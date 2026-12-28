@@ -6,7 +6,7 @@ import { dayText, minus, wholeDollars, weekdayText } from './text';
 /** The page's one big number. Without a paycheck or a checking account it says what is missing instead. */
 export function SafeToSpend({ plan }: { plan: HouseholdPlanView }) {
   const safe = plan.safeToSpend;
-  const notes = <Notes warnings={plan.warnings} kinds={['stale-bank']} />;
+  const notes = <Notes warnings={plan.warnings} kinds={['stale-bank', 'missing-balance', 'old-balance']} />;
   if (safe.amountCents === null) {
     return (
       <section className="card plan-hero" aria-labelledby="plan-safe-heading">
