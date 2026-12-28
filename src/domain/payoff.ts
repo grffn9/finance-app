@@ -339,7 +339,10 @@ export interface PayoffPlanView {
    * sends them to its current target (`minimumRollsTo` on each paid-off debt).
    */
   rolledOverMinimumsCents: number;
-  /** Minimums on what is owed, plus paid-off debts' minimums, plus the extra: what the plan pays each month. */
+  /**
+   * What the plan pays each month: minimums on what is owed, plus paid-off debts' minimums, plus the
+   * extra. Minimums-only pays neither of the last two, so there it is `totalRecommendedCents`.
+   */
   monthlyBudgetCents: number;
   totalRecommendedCents: number;
   strategies: PayoffStrategyComparison[];
@@ -405,6 +408,8 @@ export function buildPayoffPlan(input: BuildPlanInput): PayoffPlanView {
     };
   });
 
+  const totalRecommendedCents = debts.reduce((s, d) => s + d.recommendedPaymentCents, 0);
+
   return {
     userId: input.userId,
     scope: input.scope,
@@ -414,8 +419,8 @@ export function buildPayoffPlan(input: BuildPlanInput): PayoffPlanView {
     extra: { ...input.sources, derivedCents, overrideCents: input.overrideCents, effectiveCents },
     totalOwedCents: planDebts.reduce((s, d) => s + d.balanceCents, 0),
     rolledOverMinimumsCents,
-    monthlyBudgetCents: planBudgetCents(planDebts, planExtraCents),
-    totalRecommendedCents: debts.reduce((s, d) => s + d.recommendedPaymentCents, 0),
+    monthlyBudgetCents: active === 'minimums-only' ? totalRecommendedCents : planBudgetCents(planDebts, planExtraCents),
+    totalRecommendedCents,
     strategies: PAYOFF_STRATEGY_IDS.map((id) => {
       const o = outcomes.get(id)!;
       return { ...payoffStrategyInfo(id), isActive: id === active, monthsToDebtFree: o.months, debtFreeMonth: o.months === null ? null : month(Math.max(1, o.months)), totalInterestCents: o.totalInterestCents };
