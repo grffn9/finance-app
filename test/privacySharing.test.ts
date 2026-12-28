@@ -394,6 +394,7 @@ describe('simulation', () => {
     for (const e of form.earners) Object.assign(e, { grossSalaryCents: 9_000_000, age: 60, retirementAge: 65 });
     Object.assign(form.taxes, { filingStatus: 'married_joint', state: 'OH' });
     Object.assign(form.spending, { essentialMonthlyCents: 200_000, discretionaryMonthlyCents: 50_000 });
+    for (const d of form.debts) Object.assign(d, { aprBps: 2_000, minimumPaymentCents: 2_500 });
     form.simulation.runs = 2;
     const res = await call(who, 'POST', '/api/simulation/runs', form);
     expect(res.statusCode, res.body).toBe(202);
@@ -461,8 +462,6 @@ describe('simulation', () => {
   });
 
   it('hides a saved run too when its debt was shared through its bank, or is deleted by its owner', async () => {
-    const terms = { userId: alex.id, aprBps: 2_000, minimumPaymentCents: 2_500, paymentDueDay: null };
-    expect((await call(alex, 'PUT', `/api/accounts/${alexCard}/debt-terms`, terms)).statusCode).toBe(200);
     await call(alex, 'PATCH', `/api/connections/${alexBank}/sharing`, { isShared: true });
     const throughBank = await simulate(blair);
     await expectReadable(blair, throughBank, 'Alex Card');
