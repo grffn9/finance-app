@@ -193,6 +193,57 @@ describe('SyncService', () => {
     expect(await syncOwing(3_000)).toEqual({ paidOff: false, mark: null });
   });
 
+  it('keeps the last known balance and its date when the bank sends none', async () => {
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p);
+    const syncWith = async (...accounts: NormalizedAccount[]) => {
+      p.accounts = accounts;
+      p.script.push(delta([], [], 'c'));
+      expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true });
+      const { lastSyncedAt } = await db.connection.findUniqueOrThrow({ where: { id: conn.id } });
+      const stored = await db.account.findMany({ where: { connectionId: conn.id } });
+      return { lastSyncedAt: lastSyncedAt!, of: (externalId: string) => stored.find((a) => a.externalId === externalId)! };
+    };
+    const none = { currentBalanceCents: null, availableBalanceCents: null };
+    const fresh = card({ externalId: 'acc_new', name: 'New card' });
+    const brokerage = card({ externalId: 'acc_brk', name: 'Brokerage', type: 'investment', subtype: 'brokerage', currentBalanceCents: 900_000, availableBalanceCents: 1_000 });
+
+    const first = await syncWith(card(), brokerage, { ...fresh, ...none });
+    expect(first.of('acc_card').balanceAsOf).toEqual(first.lastSyncedAt);
+    expect(first.of('acc_new')).toMatchObject({ currentBalanceCents: null, balanceAsOf: null }); // never known, so there is nothing to keep
+
+    // What is available on a card or in a brokerage account isn't its balance.
+    const second = await syncWith(card({ ...none, availableBalanceCents: 400_000, name: 'Renamed' }), { ...brokerage, currentBalanceCents: null, availableBalanceCents: 2_000 }, fresh);
+    expect(second.lastSyncedAt > first.lastSyncedAt).toBe(true);
+    expect(second.of('acc_card')).toMatchObject({ name: 'Renamed', currentBalanceCents: 120_000, availableBalanceCents: 380_000, balanceAsOf: first.lastSyncedAt });
+    expect(second.of('acc_brk')).toMatchObject({ currentBalanceCents: 900_000, availableBalanceCents: 1_000, balanceAsOf: first.lastSyncedAt });
+    expect(second.of('acc_new')).toMatchObject({ currentBalanceCents: 120_000, balanceAsOf: second.lastSyncedAt });
+    const history = await db.balanceSnapshot.findMany({ where: { account: { externalId: 'acc_card', connectionId: conn.id } }, orderBy: { capturedAt: 'asc' } });
+    expect(history.map((s) => s.currentCents)).toEqual([120_000, null]);
+
+    // A payoff the next reading shows still counts as one.
+    const third = await syncWith(card({ currentBalanceCents: 0 }), brokerage, fresh);
+    expect(third.of('acc_card')).toMatchObject({ currentBalanceCents: 0, balanceAsOf: third.lastSyncedAt, paidOffAt: third.lastSyncedAt });
+    expect((await new DebtService(db).listDebts(user.id)).find((d) => d.name === 'Venture')).toMatchObject({ paidOff: true });
+  });
+
+  it('takes what is available as the balance of a checking account that sends nothing else, but not of a CD', async () => {
+    const p = new FakeProvider();
+    const { conn, sync } = await setup(p);
+    const bank = (currentBalanceCents: number | null, availableBalanceCents: number) =>
+      ['checking', 'cd'].map((subtype) => card({ externalId: subtype, name: subtype, type: 'depository', subtype, creditLimitCents: null, currentBalanceCents, availableBalanceCents }));
+    p.script = [delta([], [], 'c1'), delta([], [], 'c2')];
+    p.accounts = bank(50_000, 45_000);
+    await sync.syncConnection(conn.id);
+    p.accounts = bank(null, 30_000);
+    await sync.syncConnection(conn.id);
+    const { lastSyncedAt } = await db.connection.findUniqueOrThrow({ where: { id: conn.id } });
+    const [cd, checking] = await db.account.findMany({ where: { connectionId: conn.id }, orderBy: { externalId: 'asc' } });
+    expect(checking).toMatchObject({ currentBalanceCents: 30_000, availableBalanceCents: 30_000, balanceAsOf: lastSyncedAt });
+    expect(cd).toMatchObject({ currentBalanceCents: 50_000, availableBalanceCents: 45_000 });
+    expect(cd!.balanceAsOf! < lastSyncedAt!).toBe(true);
+  });
+
   it('flags re-auth and stops syncing until the user reconnects', async () => {
     const p = new FakeProvider();
     p.script = [new ProviderError('plaid', 'reauth_required', 'ITEM_LOGIN_REQUIRED', 'login')];

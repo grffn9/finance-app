@@ -5,6 +5,7 @@ import { type BillInput, buildHouseholdPlan, currentPeriod, householdDebts, type
 import type { BonusAllocation, HouseholdPlanResponse, PlanFundKind, PlanPayFrequency, PlanStrategyId, WhatIfResult } from '../domain/householdPlanTypes.js';
 import { API_KEY_VIEWER, ownedAccount, sharedAccount } from '../domain/ownership.js';
 import { paidDebtId, type StoredDebtLink } from '../domain/categorization.js';
+import { isUsd, usdOnly } from '../domain/currency.js';
 import { linkedPayments } from '../domain/debtPayments.js';
 import { addDays, addMonths, type RecurringCadence } from '../domain/recurring.js';
 import { isIsoCalendarDay, localIsoDay, monthlyEquivalentCents, type TargetCadence } from '../domain/spending.js';
@@ -156,12 +157,12 @@ export class HouseholdPlanService {
     const oldestFirst = [{ createdAt: 'asc' as const }, { id: 'asc' as const }];
     const sharedByActive: Prisma.AccountWhereInput = { AND: [{ isClosed: false }, sharedAccount, { OR: activeIds.map(ownedAccount) }] };
 
-    const [accounts, debtViews, incomes, funds, bills, targets, checks, bonuses, yourUnsharedAccounts] = await Promise.all([
+    const [sharedAccounts, debtViews, incomes, funds, bills, targets, checks, bonuses, yourUnsharedAccounts] = await Promise.all([
       this.db.account.findMany({
         where: sharedByActive,
         select: {
-          id: true, name: true, type: true, subtype: true, currentBalanceCents: true, availableBalanceCents: true, balanceAsOf: true,
-          connection: { select: { institutionName: true, status: true, user: { select: { displayName: true } } } },
+          id: true, name: true, type: true, subtype: true, currency: true, currentBalanceCents: true, availableBalanceCents: true, balanceAsOf: true,
+          connection: { select: { institutionName: true, status: true, lastSyncedAt: true, user: { select: { displayName: true } } } },
         },
         orderBy: oldestFirst,
       }),
@@ -175,8 +176,10 @@ export class HouseholdPlanService {
       this.db.account.count({ where: { AND: [ownedAccount(viewerId), { isClosed: false, type: { in: ['depository', 'credit', 'loan'] } }, { NOT: sharedAccount }] } }),
     ]);
 
-    const sharedIds = new Set(accounts.map((a) => a.id));
-    const debts = debtViews.filter((d) => sharedIds.has(d.accountId)).sort((a, b) => (b.balanceOwedCents ?? 0) - (a.balanceOwedCents ?? 0) || (a.accountId < b.accountId ? -1 : 1));
+    const sharedIds = new Set(sharedAccounts.map((a) => a.id));
+    // The plan is in US dollars: accounts and debts in another currency stay out of it.
+    const accounts = sharedAccounts.filter(isUsd);
+    const debts = debtViews.filter((d) => sharedIds.has(d.accountId) && isUsd(d)).sort((a, b) => (b.balanceOwedCents ?? 0) - (a.balanceOwedCents ?? 0) || (a.accountId < b.accountId ? -1 : 1));
     const ours = new Set(householdDebts(debts).map((d) => d.accountId));
     const deposits = accounts.filter(isSpendableDeposit);
     const isSavings = (a: { subtype: string | null }) => isSavingsSubtype(a.subtype);
@@ -186,8 +189,15 @@ export class HouseholdPlanService {
     const cards = accounts.filter((a) => a.type === 'credit' && ours.has(a.id));
     const cardIds = new Set(cards.map((c) => c.id));
     const spendingIds = [...deposits.map((a) => a.id), ...cardIds];
+    const hasFigure = (a: (typeof accounts)[number]) => a.currentBalanceCents !== null || (isSpendableDeposit(a) && a.availableBalanceCents !== null);
+    // Accounts whose bank never sent a balance add nothing, so when they were read doesn't matter either.
+    const checkingKnown = checking.filter(hasFigure);
+    /** Every account whose balance is part of the plan. */
+    const counted = accounts.filter((a) => deposits.includes(a) || ours.has(a.id));
+    const isOld = (a: (typeof accounts)[number]) =>
+      hasFigure(a) && a.balanceAsOf !== null && a.connection.lastSyncedAt !== null && a.balanceAsOf < a.connection.lastSyncedAt;
     /** Checking as last read: anything ticked later isn't in it yet. */
-    const checkingReadAt = checking.reduce((t, a) => Math.min(t, a.balanceAsOf?.getTime() ?? 0), Number.POSITIVE_INFINITY);
+    const checkingReadAt = checkingKnown.reduce((t, a) => Math.min(t, a.balanceAsOf?.getTime() ?? 0), Number.POSITIVE_INFINITY);
     const settled = (at: Date) => at.getTime() < checkingReadAt;
 
     const incomeInputs = incomes.map((i) => ({
@@ -200,7 +210,7 @@ export class HouseholdPlanService {
 
     const [transactions, oldest, billPayments, debtPayments, cardsWithStart] = await Promise.all([
       this.db.transaction.findMany({
-        where: { accountId: { in: spendingIds }, date: { gte: since, lte: today } },
+        where: { ...usdOnly, accountId: { in: spendingIds }, date: { gte: since, lte: today } },
         select: { accountId: true, amountCents: true, date: true, description: true, merchantName: true, category: true, linkedDebtAccountId: true, pending: true },
       }),
       this.db.transaction.aggregate({ where: { accountId: { in: spendingIds } }, _min: { date: true } }),
@@ -210,7 +220,7 @@ export class HouseholdPlanService {
         orderBy: [{ date: 'desc' }, { id: 'desc' }],
       }),
       this.db.transaction.findMany({
-        where: { linkedDebtAccountId: { in: [...ours] }, date: { gte: addDays(today, -DEBT_PAYMENT_DAYS) } },
+        where: { ...usdOnly, linkedDebtAccountId: { in: [...ours] }, date: { gte: addDays(today, -DEBT_PAYMENT_DAYS) } },
         select: { linkedDebtAccountId: true, accountId: true, amountCents: true, date: true },
       }),
       Promise.all(cards.map(async (c) => ({
@@ -231,7 +241,7 @@ export class HouseholdPlanService {
       extraDebtMonthlyCents: plan.extraDebtMonthlyCents,
       strategyId: plan.strategyId as PlanStrategyId,
       incomes: incomeInputs,
-      checkingCents: checking.length === 0 ? null : total(checking),
+      checkingCents: checkingKnown.length === 0 ? null : total(checkingKnown),
       savingsCents: total(deposits.filter(isSavings)),
       funds: funds.map((f) => {
         const sum = (entries: typeof f.entries) => entries.reduce((s, e) => s + e.amountCents, 0);
@@ -259,6 +269,8 @@ export class HouseholdPlanService {
       transactions: transactions.map((t) => ({ ...t, accountId: t.accountId!, onCard: cardIds.has(t.accountId!), linkedDebtAccountId: sharedLink(t) })),
       dataSince: oldest._min.date,
       staleBanks: [...new Set(accounts.filter((a) => a.connection.status !== 'active').map((a) => a.connection.institutionName))],
+      missingBalances: counted.filter((a) => !hasFigure(a)).map((a) => a.name),
+      oldBalances: counted.filter(isOld).map((a) => a.name),
     };
     return {
       input,

@@ -1,11 +1,16 @@
+import { isUsd } from '../../src/domain/currency';
+
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const plain = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const DAY_MS = 86_400_000;
 
 export const DASH = '—';
 
-/** Integer cents → "$1,234.56". */
-export function formatCents(cents: number | null): string {
-  return cents === null ? DASH : usd.format(cents / 100);
+/** Integer cents → "$1,234.56", or "1,234.56 CAD" in another currency (no currency means USD). */
+export function formatCents(cents: number | null, currency?: string | null): string {
+  if (cents === null) return DASH;
+  // Not Intl's own currency style: it refuses codes that aren't three letters, which banks may report.
+  return isUsd({ currency }) ? usd.format(cents / 100) : `${plain.format(cents / 100)} ${currency}`;
 }
 
 /** Basis points → "24.99%". */

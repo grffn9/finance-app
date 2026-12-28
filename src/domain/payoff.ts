@@ -296,7 +296,8 @@ export interface PayoffPlanDebt {
   isShared: boolean;
   connectionShared: boolean;
   name: string;
-  balanceOwedCents: number;
+  /** Null when the bank never sent one: the plan's totals then count it as 0. */
+  balanceOwedCents: number | null;
   aprBps: number | null;
   minimumPaymentCents: number | null;
   /** What to pay this month under the active strategy, from today's balance. */
@@ -388,7 +389,7 @@ export function buildPayoffPlan(input: BuildPlanInput): PayoffPlanView {
       isShared: d.isShared,
       connectionShared: d.connectionShared,
       name: d.name,
-      balanceOwedCents: balance,
+      balanceOwedCents: d.balanceOwedCents === null ? null : balance,
       aprBps: d.aprBps,
       minimumPaymentCents: d.minimumPaymentCents,
       recommendedPaymentCents: recommended,

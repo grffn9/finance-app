@@ -1,4 +1,5 @@
 import { type FormEvent, useId, useState } from 'react';
+import { isUsd } from '../../../src/domain/currency';
 import { parseHundredths } from '../amounts';
 import { formatApr, formatCents } from '../format';
 import { type Debt, type DebtEditInput, type DebtTermsInput, MAX_STORED_CENTS } from '../types';
@@ -148,7 +149,7 @@ export function EditTermsForm({
       <p className="muted small">{debt.isManual ? 'Blank fields stay unknown.' : "Leave a field blank to use the bank's value when it has one."}</p>
       <div className="terms-grid">
         {input('apr', 'APR (%)', bank(debt.aprSource, formatApr(debt.aprBps)), 'decimal')}
-        {input('minimum', 'Minimum payment ($)', bank(debt.minimumPaymentSource, formatCents(debt.minimumPaymentCents)), 'decimal')}
+        {input('minimum', `Minimum payment (${isUsd(debt) ? '$' : debt.currency})`, bank(debt.minimumPaymentSource, formatCents(debt.minimumPaymentCents, debt.currency)), 'decimal')}
         {input('dueDay', 'Due day of month', bank(debt.dueDateSource, debt.nextPaymentDueDate ?? ''), 'numeric')}
         {input('paymentMatch', PAYMENT_MATCH_LABEL, 'Not set', 'text', PAYMENT_MATCH_HINT)}
       </div>

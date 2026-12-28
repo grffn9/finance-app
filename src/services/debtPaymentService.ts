@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { isOwnCharge, matchKey, RULE_FIELDS, type RuleField } from '../domain/categorization.js';
+import { isUsd, usdOnly } from '../domain/currency.js';
 import { type DebtLinkSource, MAX_TOLERANCE_CENTS, paidOffChange, paymentCents, pickDebtLinkRule } from '../domain/debtPayments.js';
 import { ownedAccount, type Viewer } from '../domain/ownership.js';
 import { localIsoDay } from '../domain/spending.js';
@@ -145,12 +146,13 @@ async function adjustManualBalance(tx: Tx, accountId: string, deltaCents: number
  * off the balance, never below 0, and the amount taken off is kept on the transaction so unlinking
  * can put it back. A rule leaves the balance alone when it already reflects the payment: one dated
  * before the day the balance was last typed in (`debtLinkAppliedCents` null), or one that came off it
- * before its bank was removed and added again (`debtLinkAppliedCents` as it was). False when it isn't
+ * before its bank was removed and added again (`debtLinkAppliedCents` as it was). So does a payment in
+ * another currency, since that balance is in US dollars (`debtLinkAppliedCents` null). False when it isn't
  * a payment toward that debt or something linked it first.
  */
 export async function linkPayment(
   tx: Tx,
-  payment: { id: string; amountCents: number; accountId: string | null; date: string },
+  payment: { id: string; amountCents: number; currency: string; accountId: string | null; date: string },
   debt: LinkableDebt,
   source: DebtLinkSource,
   ruleId: string | null,
@@ -164,6 +166,10 @@ export async function linkPayment(
   });
   if (count === 0) return false;
   if (debt.isManual) {
+    if (!isUsd(payment)) {
+      await tx.transaction.update({ where: { id: payment.id }, data: { debtLinkAppliedCents: null } });
+      return true;
+    }
     if (source === 'rule') {
       const counted = await takeRemovedPayment(tx, debt.id, payment);
       if (counted || payment.date < debt.balanceTypedOn) {
@@ -184,7 +190,7 @@ export async function linkPayment(
  */
 export async function rememberRemovedPayments(tx: Tx, connectionId: string): Promise<void> {
   const rows = await tx.transaction.findMany({
-    where: { account: { connectionId }, linkedDebt: { connection: { provider: MANUAL_PROVIDER } } },
+    where: { ...usdOnly, account: { connectionId }, linkedDebt: { connection: { provider: MANUAL_PROVIDER } } },
     select: { linkedDebtAccountId: true, date: true, amountCents: true, debtLinkAppliedCents: true },
   });
   await tx.removedDebtPayment.createMany({
@@ -323,7 +329,7 @@ export class DebtPaymentService {
   /**
    * Links a transaction to one of its owner's debts, moves it to another, or unlinks it (null). A
    * linked payment is a debt payment: it never counts toward a category, and on a debt added by hand
-   * it lowers the balance. A rule never relinks a payment its owner linked or unlinked by hand.
+   * it lowers the balance (unless it is in another currency). A rule never relinks a payment its owner linked or unlinked by hand.
    */
   async link(viewer: Viewer, transactionId: string, input: DebtLinkInput, claimedUserId?: string, now: Date = new Date()): Promise<TransactionView> {
     const { debtAccountId, rule } = debtLinkSchema.parse(input);
@@ -332,7 +338,7 @@ export class DebtPaymentService {
     if (debtAccountId !== null && !debt) throw new HttpError(404, 'Debt not found');
     const payment = await this.db.transaction.findUniqueOrThrow({
       where: { id: transactionId },
-      select: { id: true, amountCents: true, accountId: true, date: true, linkedDebtAccountId: true },
+      select: { id: true, amountCents: true, currency: true, accountId: true, date: true, linkedDebtAccountId: true },
     });
     if (debt && isOwnCharge(payment, debt.id)) {
       throw new HttpError(400, 'This is a charge on that debt, not a payment to it. Link the payment from the account it was paid from, or the payment the debt received');

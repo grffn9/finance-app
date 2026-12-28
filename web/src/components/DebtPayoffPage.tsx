@@ -1,7 +1,8 @@
 import { type FormEvent, useEffect, useId, useState } from 'react';
 import type { Api } from '../api';
 import type { PayoffPlans } from '../payoffPlans';
-import { formatApr, formatCents } from '../format';
+import { gapsText } from '../balances';
+import { DASH, formatApr, formatCents } from '../format';
 import type { PayoffPlanDebt, PayoffPlanView, PayoffStrategyComparison, ProfileData, Scope, SessionUser } from '../types';
 import { DebtPaymentStatus } from './DebtPaymentStatus';
 import { centsToInput, parseDollarsInput } from './profileForm';
@@ -27,6 +28,12 @@ interface DebtPayoffPageProps {
 /** How often an open page re-reads the plan, so background syncs show up without a reload. */
 const POLL_MS = 60_000;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** Says how many debts the plan's total counts as $0 because their bank never sent a balance. */
+export function missingNote(plan: PayoffPlanView) {
+  const text = gapsText({ missing: plan.debts.filter((d) => d.balanceOwedCents === null).length, old: 0 });
+  return text && <span className="muted small"> {text}</span>;
+}
 
 /** "2027-04" → "Apr 2027". */
 export function formatPlanMonth(month: string | null): string {
@@ -121,7 +128,10 @@ export function DebtPayoffPage({ api, me, plans, errors, refresh, profileData, r
           <dl className="payoff-headline">
             <div>
               <dt className="muted small">Total owed</dt>
-              <dd>{formatCents(current.totalOwedCents)}</dd>
+              <dd>
+                {formatCents(current.totalOwedCents)}
+                {missingNote(current)}
+              </dd>
             </div>
             <div>
               <dt className="muted small">Paid toward debt each month</dt>
@@ -343,7 +353,7 @@ function PlanTable({ plan, meId, onShare }: { plan: PayoffPlanView; meId: string
                     <strong>{formatCents(d.recommendedPaymentCents)}</strong>
                   </td>
                   <td className="num">{formatCents(d.aboveMinimumCents)}</td>
-                  <td>{d.balanceOwedCents === 0 ? 'Paid off' : formatPlanMonth(d.payoffMonth)}</td>
+                  <td>{d.balanceOwedCents === null ? DASH : d.balanceOwedCents === 0 ? 'Paid off' : formatPlanMonth(d.payoffMonth)}</td>
                   <td>
                     {d.userId === meId ? (
                       <ShareToggle name={d.name} shared={d.isShared} inherited={d.connectionShared} onChange={(next) => onShare(d, next)} />

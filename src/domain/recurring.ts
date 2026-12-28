@@ -167,16 +167,18 @@ export function dueDatesWithin(bill: { cadence: RecurringCadence; nextDueDate: s
 
 /**
  * Last paid and next due from a bill's occurrences: the latest one, and one cadence after it. With no
- * occurrences the last payment is cleared and the due date kept.
+ * occurrences the last payment is cleared and the due date from before them is put back; when that isn't
+ * known, the current one is kept.
  */
 export function scheduleFromOccurrences(
   cadence: RecurringCadence,
   occurrences: ReadonlyArray<{ date: string; amountCents: number }>,
   currentNextDue: string | null,
+  dueDateBeforePaid: string | null = null,
 ): { lastPaidDate: string | null; lastPaidCents: number | null; nextDueDate: string | null } {
   let latest: { date: string; amountCents: number } | null = null;
   for (const o of occurrences) if (latest === null || o.date > latest.date) latest = o;
-  if (latest === null) return { lastPaidDate: null, lastPaidCents: null, nextDueDate: currentNextDue };
+  if (latest === null) return { lastPaidDate: null, lastPaidCents: null, nextDueDate: dueDateBeforePaid ?? currentNextDue };
   return { lastPaidDate: latest.date, lastPaidCents: latest.amountCents, nextDueDate: addCadence(latest.date, cadence) };
 }
 

@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 import { buildPayoffPlan, isPayoffStrategyId, reservedMinimumCents } from '../../../src/domain/payoff';
 import { matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
+import { isUsd } from '../../../src/domain/currency';
 import { cycleStatus, linkedPayments, paymentCents } from '../../../src/domain/debtPayments';
 import {
   addCadence, billStanding, defaultToleranceCents, detectRecurring, payeeKey, payeeOf, pickSeries, RECURRING_CADENCES, type RecurringCadence,
@@ -558,7 +559,7 @@ function debtLinkRoutes(session: { user: FakeAccount | null }, transactions: Tra
 }
 
 /** A recurring bill as the fake stores it: the server's view without the parts worked out on read. */
-export type FakeBill = Omit<RecurringBill, 'paymentStatus' | 'daysUntilDue' | 'occurrences' | 'ownerDisplayName'> & { payeeKey: string };
+export type FakeBill = Omit<RecurringBill, 'paymentStatus' | 'daysUntilDue' | 'occurrences' | 'ownerDisplayName'> & { payeeKey: string; dueDateBeforePaid?: string | null };
 
 /** A stored bill (Alex's, monthly, active, private unless overridden). */
 export function fakeBill(b: Partial<FakeBill> & Pick<FakeBill, 'id' | 'payee' | 'expectedAmountCents'>): FakeBill {
@@ -583,7 +584,7 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
   const asOfOf = (req: FakeRequest) => query(req).get('asOf') ?? (typeof req.body?.asOf === 'string' ? req.body.asOf : localIsoDay());
   const activeOf = (userId: string) => bills.filter((b) => b.userId === userId && b.status === 'active');
   const view = (b: FakeBill, asOf: string): RecurringBill => {
-    const { payeeKey: _key, ...rest } = b;
+    const { payeeKey: _key, dueDateBeforePaid: _before, ...rest } = b;
     const standing = b.status === 'active' && b.nextDueDate !== null ? billStanding({ cadence: b.cadence, lastPaidDate: b.lastPaidDate, nextDueDate: b.nextDueDate }, asOf) : null;
     return {
       ...rest, ownerDisplayName: accounts.find((a) => a.id === b.userId)?.displayName ?? '', paymentStatus: standing?.status ?? null,
@@ -595,7 +596,8 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
     const occurrences = transactions.filter((t) => t.recurringSeriesId === b.id && !t.pending);
     const latest = occurrences.reduce<Transaction | null>((best, t) => (best === null || t.date > best.date ? t : best), null);
     if ((latest?.date ?? null) === b.lastPaidDate && (latest?.amountCents ?? null) === b.lastPaidCents) return;
-    Object.assign(b, scheduleFromOccurrences(b.cadence, latest ? [latest] : [], b.nextDueDate));
+    const before = latest && b.lastPaidDate === null ? { dueDateBeforePaid: b.nextDueDate } : {};
+    Object.assign(b, scheduleFromOccurrences(b.cadence, latest ? [latest] : [], b.nextDueDate, b.dueDateBeforePaid), before);
   };
   const link = (t: Transaction, b: FakeBill) => Object.assign(t, { recurringSeriesId: b.id, recurringCadence: b.cadence });
   /** Like linkOccurrences: the owner's unlinked posted payments whose best match is `b` (or `also`, when it matches). */
@@ -665,6 +667,7 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
       bills.push(b);
       linkMatching(b, tx ? [tx.id] : []);
       if (typeof body.nextDueDate === 'string') b.nextDueDate = body.nextDueDate;
+      b.dueDateBeforePaid = typeof body.nextDueDate === 'string' ? body.nextDueDate : null;
       return reply(201, view(b, localIsoDay()));
     },
     'PATCH /api/recurring/:id': (req: FakeRequest) =>
@@ -673,6 +676,7 @@ function recurringRoutes(session: { user: FakeAccount | null }, accounts: FakeAc
         if (typeof body.cadence === 'string' && body.cadence !== b.cadence && b.lastPaidDate && body.nextDueDate === undefined) {
           b.nextDueDate = addCadence(b.lastPaidDate, body.cadence as RecurringCadence);
         }
+        if (typeof body.nextDueDate === 'string' && body.nextDueDate !== b.nextDueDate) b.dueDateBeforePaid = body.nextDueDate;
         for (const k of ['cadence', 'expectedAmountCents', 'amountToleranceCents', 'nextDueDate'] as const) if (body[k] !== undefined) Object.assign(b, { [k]: body[k] });
         if (typeof body.payee === 'string') Object.assign(b, { payee: body.payee.trim(), payeeKey: payeeKey(body.payee) });
         linkMatching(b);
@@ -767,7 +771,7 @@ async function capacityFor(
 ) {
   const { profile } = profileFor(userId);
   const debts = await routeBody<DebtsResponse>(getTable, getTable()[`GET /api/users/${userId}/debts`] ? `GET /api/users/${userId}/debts` : 'GET /api/debts', req);
-  const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId && d.responsibility === null).reduce((s, d) => s + reservedMinimumCents(d), 0);
+  const minimumDebtPaymentsCents = (debts?.debts ?? []).filter((d) => d.userId === userId && d.responsibility === null && isUsd(d)).reduce((s, d) => s + reservedMinimumCents(d), 0);
   const activeTargetsMonthlyCents = targets.filter((t) => t.userId === userId && !t.isArchived).reduce((s, t) => s + t.monthlyEquivalentCents, 0);
   // Taxed for the summary's own day, like the server: a new year can change take-home.
   const takeHome = profile.incomeCents === null ? null : estimateMonthlyAfterTaxCents(profile.incomeCents, profile.effectiveStateTaxBps, asOf).monthlyNetCents;
@@ -807,7 +811,7 @@ function payoffRoutes(
       const asOf = localIsoDay();
       const key = scope === 'personal' && getTable()[`GET /api/users/${me().id}/debts`] ? `GET /api/users/${me().id}/debts` : 'GET /api/debts';
       const all = (await routeBody<DebtsResponse>(getTable, key, req))?.debts ?? [];
-      const debts = all.filter((d) => d.responsibility === null && (d.userId === me().id || (scope === 'household' && (d.isShared || d.connectionShared))));
+      const debts = all.filter((d) => d.responsibility === null && isUsd(d) && (d.userId === me().id || (scope === 'household' && (d.isShared || d.connectionShared))));
       const settings = settingsOf(me().id);
       return buildPayoffPlan({
         userId: me().id, scope, asOf, debts, sources: await capacityFor(me().id, req, asOf, profileFor, targets, getTable),

@@ -425,6 +425,8 @@ describe('Per-balance APRs', () => {
       expect(parts.every((p) => Number.isInteger(p.balanceCents) && p.balanceCents > 0)).toBe(true);
     }
     expect(splitByApr(0, 1999, transferAprs)).toEqual([]);
+    // A balance the bank never sent isn't a paid-off one.
+    expect(view([card({ balanceOwedCents: null })], 0)).toMatchObject({ totalOwedCents: 0, debts: [{ balanceOwedCents: null, paidOff: false }] });
     expect(view([card({ balanceOwedCents: 0 })], 0)).toMatchObject({ totalOwedCents: 0, monthlyBudgetCents: 0 });
   });
 

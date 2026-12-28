@@ -46,7 +46,7 @@ const tx = (over: Partial<BankTransaction> = {}): BankTransaction => ({
 });
 const input = (over: Partial<PlanInput> = {}): PlanInput => ({
   today: TODAY, startDate: '2026-12-01', cushionCents: 0, extraDebtMonthlyCents: 0, strategyId: 'avalanche', incomes: [income()], checkingCents: 100_000, savingsCents: 0,
-  funds: [], bills: [], debts: [], targets: [], checks: [], cards: [], transactions: [], dataSince: null, staleBanks: [], ...over,
+  funds: [], bills: [], debts: [], targets: [], checks: [], cards: [], transactions: [], dataSince: null, staleBanks: [], missingBalances: [], oldBalances: [], ...over,
 });
 const build = (over: Partial<PlanInput> = {}) => buildHouseholdPlan(input(over), { members: [], bonuses: [], yourUnsharedAccounts: 0 });
 const safe = (over: Partial<PlanInput> = {}) => {
@@ -375,6 +375,10 @@ describe('monthly picture, funds, cards and warnings', () => {
     expect(kinds({ cards: [{ ...card, balanceCents: 12_500 }], funds: [fund()] })).toEqual([]);
     expect(kinds({ incomes: [income({ endsOn: '2027-06-30' })], debts: [debt({ aprBps: null })], staleBanks: ['Bank'], checkingCents: 0 }))
       .toEqual(['short', 'tax-fund-missing', 'income-ending', 'missing-terms', 'stale-bank']);
+    const balances = build({ funds: [fund()], missingBalances: ['Joint Checking'], oldBalances: ['Visa', 'Savings'] }).warnings;
+    expect(balances.map((w) => w.kind)).toEqual(['missing-balance', 'old-balance']);
+    expect(balances[0]!.message).toContain('Joint Checking');
+    expect(balances[1]!.message).toContain('Visa, Savings');
   });
 });
 

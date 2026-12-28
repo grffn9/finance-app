@@ -49,6 +49,8 @@ export interface Account {
   mask: string | null;
   type: AccountType;
   subtype: string | null;
+  /** ISO code; null or missing (servers older than the app) means USD. Anything else is left out of totals. */
+  currency?: string | null;
   isClosed: boolean;
   currentBalanceCents: number | null;
   availableBalanceCents: number | null;
@@ -90,6 +92,8 @@ export interface Debt {
   name: string;
   mask: string | null;
   type: AccountType;
+  /** ISO code of every amount here; null or missing means USD. Anything else is left out of totals. */
+  currency?: string | null;
   balanceOwedCents: number | null;
   creditLimitCents: number | null;
   balanceAsOf: string | null;
@@ -126,7 +130,7 @@ export interface Debt {
 }
 
 export interface DebtsResponse {
-  /** Without cosigned debts somebody else pays; those are in `cosignedCents`. */
+  /** Without cosigned debts somebody else pays; those are in `cosignedCents`. Both in US dollars only. */
   totalOwedCents: number;
   cosignedCents: number;
   debts: Debt[];

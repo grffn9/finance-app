@@ -1,4 +1,5 @@
 import type { Db } from '../db.js';
+import { isUsd, usdOnly } from '../domain/currency.js';
 import { API_KEY_VIEWER, type Viewer, visibleAccounts } from '../domain/ownership.js';
 import { localIsoDay } from '../domain/spending.js';
 import { DEBT_ACCOUNT_TYPES, type AccountType, isSavingsSubtype, type NormalizedApr, type NormalizedLoanDetails } from '../domain/types.js';
@@ -28,11 +29,12 @@ export interface DerivedHousehold {
   assets: {
     /** Checking, savings, money market, CDs and cash management. */
     cashCents: number;
-    cashAccounts: Array<{ accountId: string; name: string; institutionName: string; balanceCents: number; apyBps: number | null }>;
+    /** A null balance is one the bank never sent; the totals count it as 0. */
+    cashAccounts: Array<{ accountId: string; name: string; institutionName: string; balanceCents: number | null; apyBps: number | null }>;
     /** Balance-weighted APY across cash accounts that report one. */
     savingsApyBps: number | null;
     buckets: Record<RetirementBucket, number>;
-    investmentAccounts: Array<{ accountId: string; name: string; institutionName: string; bucket: RetirementBucket; balanceCents: number }>;
+    investmentAccounts: Array<{ accountId: string; name: string; institutionName: string; bucket: RetirementBucket; balanceCents: number | null }>;
   };
   credit: {
     /** Total card balances over total card limits. */
@@ -50,6 +52,8 @@ export interface DerivedDebt {
   type: AccountType;
   subtype: string | null;
   balanceCents: number;
+  /** The bank never sent a balance, so `balanceCents` is 0. */
+  balanceMissing?: boolean;
   creditLimitCents: number | null;
   aprBps: number | null;
   aprSource: TermSource;
@@ -84,16 +88,17 @@ function parseJson<T>(json: string | null | undefined, fallback: T): T {
 /**
  * Loads the stored bank data `viewer` may see and derives simulation inputs from it. A member's
  * household is themselves plus the members whose shared accounts they see; nothing private to
- * another member goes in.
+ * another member goes in, nor does money in another currency.
  */
 export async function deriveHousehold(db: Db, debts: DebtService, today: Date = new Date(), viewer: Viewer = API_KEY_VIEWER): Promise<DerivedHousehold> {
-  const accounts = await db.account.findMany({
+  const openAccounts = await db.account.findMany({
     where: { AND: [visibleAccounts(viewer), { isClosed: false }] },
     include: { connection: { select: { userId: true, institutionName: true } }, debtProfile: true },
   });
+  const accounts = openAccounts.filter(isUsd);
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const ownerOf = (a: (typeof accounts)[number]) => a.userId ?? a.connection.userId;
-  const owners = new Set(accounts.map(ownerOf));
+  const owners = new Set(openAccounts.map(ownerOf));
   const users = (await db.user.findMany({ orderBy: { createdAt: 'asc' }, select: { id: true, displayName: true } })).filter(
     (u) => viewer.kind === 'apiKey' || u.id === viewer.userId || owners.has(u.id),
   );
@@ -105,7 +110,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   // Only transactions on accounts the viewer sees whole: one shared on its own, from a private account,
   // would skew income and spending detection with a partial picture.
   const rows = await db.transaction.findMany({
-    where: { date: { gte: since }, account: { AND: [visibleAccounts(viewer), { isClosed: false, type: { in: ['depository', 'credit'] } }] } },
+    where: { ...usdOnly, date: { gte: since }, account: { AND: [visibleAccounts(viewer), { ...usdOnly, isClosed: false, type: { in: ['depository', 'credit'] } }] } },
     select: {
       id: true, accountId: true, amountCents: true, date: true, description: true, merchantName: true,
       category: true, categoryDetailed: true, pending: true, linkedDebtAccountId: true,
@@ -129,7 +134,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   // Debt terms merged the same way the dashboard shows them (manual entries win).
   // Grouped by member in sign-up order, largest balance first within each (listVisibleDebts sorts by balance).
   const userOrder = new Map(users.map((u, i) => [u.id, i]));
-  const views = (await debts.listVisibleDebts(viewer, 'household', today)).sort(
+  const views = (await debts.listVisibleDebts(viewer, 'household', today)).filter(isUsd).sort(
     (a, b) => (userOrder.get(a.userId) ?? users.length) - (userOrder.get(b.userId) ?? users.length),
   );
   // Debts somebody else pays aren't the household's to plan for. They stay in `credit`: a cosigned
@@ -149,6 +154,7 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
       type: v.type,
       subtype: a?.subtype ?? null,
       balanceCents: Math.max(0, v.balanceOwedCents ?? 0),
+      balanceMissing: v.balanceOwedCents === null,
       creditLimitCents: v.creditLimitCents,
       aprBps: v.aprBps,
       aprSource: v.aprSource,
@@ -169,19 +175,19 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
   const cashAccounts = accounts
     .filter((a) => a.type === 'depository' && isCash(a.subtype))
     .map((a) => ({
-      accountId: a.id, name: a.name, institutionName: a.connection.institutionName, balanceCents: a.currentBalanceCents ?? 0, apyBps: a.apyBps,
+      accountId: a.id, name: a.name, institutionName: a.connection.institutionName, balanceCents: a.currentBalanceCents, apyBps: a.apyBps,
     }));
-  const withApy = cashAccounts.filter((a) => a.apyBps !== null && a.balanceCents > 0);
+  const withApy = cashAccounts.flatMap((a) => (a.apyBps !== null && a.balanceCents !== null && a.balanceCents > 0 ? [{ apyBps: a.apyBps, balanceCents: a.balanceCents }] : []));
   const apyWeight = withApy.reduce((s, a) => s + a.balanceCents, 0);
 
   const investmentAccounts = accounts.flatMap((a) => {
     const bucket = classifyRetirement(a.type, a.subtype);
     return bucket
-      ? [{ accountId: a.id, name: a.name, institutionName: a.connection.institutionName, bucket, balanceCents: a.currentBalanceCents ?? 0 }]
+      ? [{ accountId: a.id, name: a.name, institutionName: a.connection.institutionName, bucket, balanceCents: a.currentBalanceCents }]
       : [];
   });
   const buckets: Record<RetirementBucket, number> = { traditional: 0, roth: 0, taxable: 0, hsa: 0 };
-  for (const a of investmentAccounts) buckets[a.bucket] += a.balanceCents;
+  for (const a of investmentAccounts) buckets[a.bucket] += a.balanceCents ?? 0;
 
   // Accounts added by hand on Profile belong strictly to their owner and stay live
   // in derived assets rather than being frozen into SimulationForm fields.
@@ -208,9 +214,9 @@ export async function deriveHousehold(db: Db, debts: DebtService, today: Date = 
     spending: summarizeSpending(txns, asOf, paymentMatches),
     debts: derivedDebts.filter((d) => DEBT_ACCOUNT_TYPES.has(d.type) && !paidByOthers.has(d.accountId)),
     assets: {
-      cashCents: cashAccounts.reduce((s, a) => s + a.balanceCents, 0) + manualCashCents,
+      cashCents: cashAccounts.reduce((s, a) => s + (a.balanceCents ?? 0), 0) + manualCashCents,
       cashAccounts,
-      savingsApyBps: apyWeight ? Math.round(withApy.reduce((s, a) => s + a.apyBps! * a.balanceCents, 0) / apyWeight) : null,
+      savingsApyBps: apyWeight ? Math.round(withApy.reduce((s, a) => s + a.apyBps * a.balanceCents, 0) / apyWeight) : null,
       buckets,
       investmentAccounts,
     },

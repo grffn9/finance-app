@@ -4,6 +4,29 @@ import { account, connection, debt, debtsResponse } from './test/fixtures';
 import type { ManualAssetAccount } from './types';
 
 describe('summarize', () => {
+  it('counts the balances each total is missing, and those from before the last sync', () => {
+    const old = { balanceAsOf: '2026-11-04T12:00:00.000Z' };
+    const conns = [
+      connection({
+        accounts: [
+          account({ id: 'a' }),
+          account({ id: 'b', currentBalanceCents: null }),
+          account({ id: 'c', subtype: 'savings', ...old }),
+          account({ id: 'd', type: 'investment', subtype: 'roth', currentBalanceCents: null }),
+          account({ id: 'gone', currentBalanceCents: null, isClosed: true }),
+          account({ id: 'card', type: 'credit', subtype: 'credit card', ...old }),
+        ],
+      }),
+      connection({ id: 'never', lastSyncedAt: null, accounts: [account({ id: 'e', ...old })] }),
+    ];
+    const debts = debtsResponse([
+      debt({ accountId: 'card' }),
+      debt({ accountId: 'loan', balanceOwedCents: null }),
+      debt({ accountId: 'cosigned', balanceOwedCents: null, responsibility: { paidBy: 'Sam' } }),
+    ]);
+    expect(summarize(conns, debts).gaps).toEqual({ owed: { missing: 1, old: 1 }, cash: { missing: 1, old: 1 }, held: { missing: 1, old: 1 } });
+  });
+
   it('counts cash only from open checking and savings accounts', () => {
     const conns = [
       connection({
@@ -22,6 +45,12 @@ describe('summarize', () => {
       connection({ id: 'other', accounts: [account({ id: 'g', currentBalanceCents: 2500 })] }),
     ];
     expect(summarize(conns, debtsResponse([])).cashCents).toBe(152500);
+  });
+
+  it('counts a cash management account as cash, not as savings or investments', () => {
+    const cma = (over: Parameters<typeof account>[0]) => connection({ accounts: [account({ subtype: 'cash management', currentBalanceCents: 800000, ...over })] });
+    expect(summarize([cma({})], debtsResponse([]))).toMatchObject({ cashCents: 800000, savingsCents: 0, investmentsCents: 0, retirementCents: 0 });
+    expect(summarize([cma({ isClosed: true })], debtsResponse([])).cashCents).toBe(0);
   });
 
   it('totals savings, investments and retirement, with the accounts added by hand', () => {
@@ -43,6 +72,28 @@ describe('summarize', () => {
     });
     const s = summarize(conns, debtsResponse([]), [byHand('cu', 'checking', 1000), byHand('jar', 'savings', 2000), byHand('work', 'retirement', 3000)]);
     expect(s).toMatchObject({ cashCents: 153000, savingsCents: 72000, investmentsCents: 300000, retirementCents: 403000 });
+  });
+
+  it('leaves accounts in another currency out of every total', () => {
+    const inEach = (currency: string | null | undefined, id: string) => [
+      account({ id: `${id}-chk`, currency, currentBalanceCents: 100000 }),
+      account({ id: `${id}-sav`, currency, subtype: 'savings', currentBalanceCents: 100000 }),
+      account({ id: `${id}-brk`, currency, type: 'investment', subtype: 'brokerage', currentBalanceCents: 100000 }),
+      account({ id: `${id}-roth`, currency, type: 'investment', subtype: 'roth', currentBalanceCents: 100000 }),
+    ];
+    // No currency (an older server) is US dollars.
+    const conns = [connection({ accounts: [...inEach('USD', 'a'), ...inEach('CAD', 'b'), ...inEach(null, 'c'), ...inEach(undefined, 'd')] })];
+    expect(summarize(conns, debtsResponse([]))).toMatchObject({ cashCents: 600000, savingsCents: 300000, investmentsCents: 300000, retirementCents: 300000 });
+  });
+
+  it('leaves debts in another currency out of the minimums and count, but not the next payment', () => {
+    const s = summarize([], debtsResponse([
+      debt({ accountId: 'a', currency: 'USD', balanceOwedCents: 120000, minimumPaymentCents: 4000, nextPaymentDueDate: '2026-11-20' }),
+      debt({ accountId: 'b', currency: 'CAD', name: 'Maple Card', balanceOwedCents: 90000, minimumPaymentCents: 3000, nextPaymentDueDate: '2026-11-10' }),
+      debt({ accountId: 'c', currency: 'CAD', balanceOwedCents: 90000, minimumPaymentCents: null, nextPaymentDueDate: null }),
+    ]));
+    expect(s).toMatchObject({ totalOwedCents: 120000, debtCount: 1, minimumDueCents: 4000, minimumMissingCount: 0 });
+    expect(s.nextDue).toMatchObject({ date: '2026-11-10', accountName: 'Maple Card', minimumPaymentCents: 3000, currency: 'CAD' });
   });
 
   it('passes through total owed and sums known minimum payments', () => {

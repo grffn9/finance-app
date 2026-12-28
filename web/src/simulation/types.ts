@@ -250,6 +250,8 @@ export interface DerivedDebt {
   type: AccountType;
   subtype: string | null;
   balanceCents: number;
+  /** The bank never sent a balance, so `balanceCents` is 0. */
+  balanceMissing?: boolean;
   creditLimitCents: number | null;
   aprBps: number | null;
   aprSource: TermSource;
@@ -284,10 +286,11 @@ export interface DerivedHousehold {
   debts: DerivedDebt[];
   assets: {
     cashCents: number;
-    cashAccounts: Array<{ accountId: string; name: string; institutionName: string; balanceCents: number; apyBps: number | null }>;
+    /** A null balance is one the bank never sent; the totals count it as 0. */
+    cashAccounts: Array<{ accountId: string; name: string; institutionName: string; balanceCents: number | null; apyBps: number | null }>;
     savingsApyBps: number | null;
     buckets: Record<RetirementBucket, number>;
-    investmentAccounts: Array<{ accountId: string; name: string; institutionName: string; bucket: RetirementBucket; balanceCents: number }>;
+    investmentAccounts: Array<{ accountId: string; name: string; institutionName: string; bucket: RetirementBucket; balanceCents: number | null }>;
   };
   credit: { utilizationBps: number | null; anyOverdue: boolean };
 }

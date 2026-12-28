@@ -6,6 +6,7 @@ interface PaymentStatusOf {
   paidThisCycle: boolean;
   paidThisCycleCents: number;
   minimumPaymentCents: number | null;
+  currency?: string | null;
   cycleStart?: string | null;
   cycleEnd?: string | null;
 }
@@ -25,8 +26,8 @@ export function DebtPaymentStatus({ debt }: { debt: PaymentStatusOf }) {
       ) : (
         debt.paidThisCycleCents > 0 && (
           <span className="pill" title={cycle}>
-            Paid {formatCents(debt.paidThisCycleCents)}
-            {debt.minimumPaymentCents ? ` of ${formatCents(debt.minimumPaymentCents)}` : ''} this cycle
+            Paid {formatCents(debt.paidThisCycleCents, debt.currency)}
+            {debt.minimumPaymentCents ? ` of ${formatCents(debt.minimumPaymentCents, debt.currency)}` : ''} this cycle
           </span>
         )
       )}

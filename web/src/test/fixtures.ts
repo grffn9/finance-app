@@ -1,3 +1,4 @@
+import { isUsd } from '../../../src/domain/currency';
 import type { Account, Connection, Debt, DebtsResponse } from '../types';
 
 export const account = (over: Partial<Account> = {}): Account => ({
@@ -69,7 +70,7 @@ export const debt = (over: Partial<Debt> = {}): Debt => ({
 });
 
 export const debtsResponse = (debts: Debt[]): DebtsResponse => ({
-  totalOwedCents: debts.reduce((s, d) => s + (d.responsibility ? 0 : Math.max(0, d.balanceOwedCents ?? 0)), 0),
-  cosignedCents: debts.reduce((s, d) => s + (d.responsibility ? Math.max(0, d.balanceOwedCents ?? 0) : 0), 0),
+  totalOwedCents: debts.filter(isUsd).reduce((s, d) => s + (d.responsibility ? 0 : Math.max(0, d.balanceOwedCents ?? 0)), 0),
+  cosignedCents: debts.filter(isUsd).reduce((s, d) => s + (d.responsibility ? Math.max(0, d.balanceOwedCents ?? 0) : 0), 0),
   debts,
 });

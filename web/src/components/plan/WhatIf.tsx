@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
+import { isUsd } from '../../../../src/domain/currency';
 import { type Api, UnauthorizedError } from '../../api';
 import { formatCents } from '../../format';
 import type { Debt, HouseholdPlanView, WhatIfInput, WhatIfOutcome, WhatIfResult } from '../../types';
@@ -51,7 +52,7 @@ export function WhatIf({ api, plan, onUnauthorized }: { api: Api; plan: Househol
 
   const members = new Set(plan.members.filter((m) => m.status === 'active').map((m) => m.userId));
   const choices = (debts ?? []).filter(
-    (d) => members.has(d.userId) && (d.isShared || d.connectionShared) && d.responsibility === null && (d.balanceOwedCents ?? 0) > 0,
+    (d) => members.has(d.userId) && (d.isShared || d.connectionShared) && d.responsibility === null && isUsd(d) && (d.balanceOwedCents ?? 0) > 0,
   );
   const incomes = plan.incomes.filter((i) => i.nextPayday !== null);
 

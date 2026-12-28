@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { spendingExclusion } from '../domain/categorization.js';
+import { isUsd, usdOnly } from '../domain/currency.js';
 import { canModify, ownedTransaction, type Scope, type Viewer } from '../domain/ownership.js';
 import {
   addCadence,
@@ -111,7 +112,7 @@ export type { RecurringSuggestion as RecurringSuggestionView } from '../domain/r
 const seriesInclude = { user: { select: { displayName: true } }, _count: { select: { transactions: true } } } as const;
 type SeriesRow = Prisma.RecurringSeriesGetPayload<{ include: typeof seriesInclude }>;
 
-function toView({ user, _count, payeeKey: _key, ...s }: SeriesRow, asOf: string): RecurringBillView {
+function toView({ user, _count, payeeKey: _key, dueDateBeforePaid: _before, ...s }: SeriesRow, asOf: string): RecurringBillView {
   const cadence = s.cadence as RecurringCadence;
   const standing = s.status === 'active' && s.nextDueDate !== null ? billStanding({ cadence, lastPaidDate: s.lastPaidDate, nextDueDate: s.nextDueDate }, asOf) : null;
   return {
@@ -141,7 +142,8 @@ const paymentSelect = { id: true, date: true, amountCents: true, description: tr
 
 /**
  * Loads `userId`'s active bills and returns the function sync uses on each incoming payment: the id of
- * the bill it is an occurrence of, or null. Deterministic text and amount matching only.
+ * the bill it is an occurrence of, or null. Deterministic text and amount matching only. Bills are in US
+ * dollars, so pass only payments that are.
  */
 export async function loadRecurringMatcher(
   db: DbLike,
@@ -158,12 +160,14 @@ export async function loadRecurringMatcher(
 /**
  * Brings each bill's last payment and next due date up to date with the payments linked to it: the
  * latest posted one, and one cadence after it. Run after occurrences are linked, removed or deleted.
+ * The first payment's due date is remembered and put back when no payments are left, unless
+ * `restoreDueDate` is false.
  */
-export async function refreshSeries(db: DbLike, seriesIds: Iterable<string>): Promise<void> {
+export async function refreshSeries(db: DbLike, seriesIds: Iterable<string>, { restoreDueDate = true } = {}): Promise<void> {
   for (const seriesId of new Set(seriesIds)) {
     const s = await db.recurringSeries.findUnique({
       where: { id: seriesId },
-      select: { cadence: true, status: true, lastPaidDate: true, lastPaidCents: true, nextDueDate: true },
+      select: { cadence: true, status: true, lastPaidDate: true, lastPaidCents: true, nextDueDate: true, dueDateBeforePaid: true },
     });
     if (!s || s.status !== 'active') continue;
     const latest = await db.transaction.findFirst({
@@ -174,7 +178,10 @@ export async function refreshSeries(db: DbLike, seriesIds: Iterable<string>): Pr
     if ((latest?.date ?? null) === s.lastPaidDate && (latest?.amountCents ?? null) === s.lastPaidCents) continue;
     await db.recurringSeries.update({
       where: { id: seriesId },
-      data: scheduleFromOccurrences(s.cadence as RecurringCadence, latest ? [latest] : [], s.nextDueDate),
+      data: {
+        ...scheduleFromOccurrences(s.cadence as RecurringCadence, latest ? [latest] : [], s.nextDueDate, restoreDueDate ? s.dueDateBeforePaid : null),
+        ...(latest && s.lastPaidDate === null ? { dueDateBeforePaid: s.nextDueDate } : {}),
+      },
     });
   }
 }
@@ -195,6 +202,7 @@ async function linkOccurrences(db: DbLike, ownerId: string, seriesId: string, al
       AND: [
         ownedTransaction(ownerId),
         {
+          ...usdOnly,
           recurringSeriesId: null,
           pending: false,
           amountCents: { gt: 0, gte: series.expectedAmountCents - series.amountToleranceCents, lte: series.expectedAmountCents + series.amountToleranceCents },
@@ -261,7 +269,7 @@ export class RecurringService {
     const [txns, known, matches] = await Promise.all([
       this.db.transaction.findMany({
         where: {
-          AND: [ownedTransaction(userId), { amountCents: { gt: 0 }, pending: false, recurringSeriesId: null, date: { gte: addDays(asOf, -DETECTION_LOOKBACK_DAYS), lte: asOf } }],
+          AND: [ownedTransaction(userId), { ...usdOnly, amountCents: { gt: 0 }, pending: false, recurringSeriesId: null, date: { gte: addDays(asOf, -DETECTION_LOOKBACK_DAYS), lte: asOf } }],
         },
         select: { ...paymentSelect, accountId: true, category: true, linkedDebtAccountId: true },
       }),
@@ -279,10 +287,11 @@ export class RecurringService {
     const asOf = localIsoDay(today);
     if (!(await this.db.user.findUnique({ where: { id: userId }, select: { id: true } }))) throw new HttpError(404, 'User not found');
     const tx = parsed.transactionId
-      ? await this.db.transaction.findFirst({ where: { AND: [{ id: parsed.transactionId }, ownedTransaction(userId)] }, select: { ...paymentSelect, recurringSeriesId: true } })
+      ? await this.db.transaction.findFirst({ where: { AND: [{ id: parsed.transactionId }, ownedTransaction(userId)] }, select: { ...paymentSelect, currency: true, recurringSeriesId: true } })
       : null;
     if (parsed.transactionId && !tx) throw new HttpError(404, 'Transaction not found');
     if (tx && tx.amountCents <= 0) throw new HttpError(400, 'Only payments (money out) can be marked recurring');
+    if (tx && !isUsd(tx)) throw new HttpError(400, `Only payments in US dollars can be marked recurring; this one is in ${tx.currency}`);
     if (tx?.recurringSeriesId) throw new HttpError(409, 'This payment is already part of a recurring bill');
 
     const payee = parsed.payee ?? payeeOf(tx!);
@@ -308,7 +317,8 @@ export class RecurringService {
       await linkOccurrences(db, userId, row.id, tx ? [tx.id] : []);
       await refreshSeries(db, [row.id]);
       // A due date typed in wins over the one worked out from past payments (until the next payment).
-      if (parsed.nextDueDate) await db.recurringSeries.update({ where: { id: row.id }, data: { nextDueDate: parsed.nextDueDate } });
+      // Without one there is no earlier due date to put back: today was only a placeholder.
+      await db.recurringSeries.update({ where: { id: row.id }, data: { nextDueDate: parsed.nextDueDate, dueDateBeforePaid: parsed.nextDueDate ?? null } });
       return row.id;
     });
     return this.view(seriesId, asOf);
@@ -321,13 +331,17 @@ export class RecurringService {
     const { payee, ...rest } = seriesUpdateSchema.parse(changes);
     const key = payee === undefined ? undefined : payeeKey(payee);
     await this.db.$transaction(async (db) => {
-      const before = await db.recurringSeries.findUniqueOrThrow({ where: { id: seriesId }, select: { cadence: true, lastPaidDate: true } });
+      const before = await db.recurringSeries.findUniqueOrThrow({ where: { id: seriesId }, select: { cadence: true, lastPaidDate: true, nextDueDate: true } });
       const cadence = rest.cadence ?? (before.cadence as RecurringCadence);
       const nextDueDate =
         rest.nextDueDate ?? (rest.cadence !== undefined && rest.cadence !== before.cadence && before.lastPaidDate ? addCadence(before.lastPaidDate, cadence) : undefined);
-      await db.recurringSeries.update({ where: { id: seriesId }, data: { ...rest, ...(payee === undefined ? {} : { payee, payeeKey: key }), nextDueDate } });
+      // A newly typed due date is the one to keep if the bill's payments are removed. The edit dialog always sends one, so
+      // one that didn't change wasn't typed.
+      const typed = rest.nextDueDate !== undefined && rest.nextDueDate !== before.nextDueDate ? { dueDateBeforePaid: rest.nextDueDate } : {};
+      await db.recurringSeries.update({ where: { id: seriesId }, data: { ...rest, ...(payee === undefined ? {} : { payee, payeeKey: key }), nextDueDate, ...typed } });
       await linkOccurrences(db, s.userId, seriesId);
-      await refreshSeries(db, [seriesId]);
+      // An edit removes no payment. If they are gone, their bank was disconnected, and the date before them may be years old.
+      await refreshSeries(db, [seriesId], { restoreDueDate: false });
     });
     return this.view(seriesId, localIsoDay(today));
   }

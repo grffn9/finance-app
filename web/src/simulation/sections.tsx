@@ -471,7 +471,7 @@ function DebtFields({ debt: d, form: f, view, set }: { debt: DerivedDebt; form: 
 
   const facts = [
     d.institutionName,
-    `${formatCents(d.balanceCents)} owed`,
+    d.balanceMissing ? 'no balance from the bank, counted as $0' : `${formatCents(d.balanceCents)} owed`,
     d.creditLimitCents ? `${formatCents(d.creditLimitCents)} limit` : null,
     d.aprs.length > 1 ? d.aprs.map((a) => `${a.type.replace(/_apr$/, '').replace(/_/g, ' ')} ${formatPercent(a.bps)}`).join(', ') : null,
     mortgage?.rateType ? `${mortgage.rateType} rate` : null,
@@ -580,6 +580,7 @@ function AssetsSectionImpl({ view, form, update }: SectionProps) {
     value: a[key],
     onChange: (v: SimulationForm['assets'][K] | null) => update((f) => void (f.assets[key] = v as SimulationForm['assets'][K])),
   });
+  const noBalance = [...da.cashAccounts, ...da.investmentAccounts].filter((x) => x.balanceCents === null).map((x) => x.name);
   const cashSource = (m?.cashCents ?? 0) > 0 && da.cashAccounts.length === 0 ? 'profile' : 'bank';
   const bucketSource = (k: keyof typeof da.buckets) => {
     const manualCents =
@@ -597,6 +598,9 @@ function AssetsSectionImpl({ view, form, update }: SectionProps) {
           : 'No investment or retirement accounts are linked. Connect the bank that holds them, add them on Profile, or enter the balances here.'}
         {hasManual && ' Totals include the accounts you added by hand on Profile and stay live while fields are left blank.'}
       </SectionHead>
+      {noBalance.length > 0 && (
+        <p className="notice notice-warn small">The bank sent no balance for {noBalance.join(', ')}, so the totals below leave it out. Type the full total if you know it.</p>
+      )}
       <Group legend="Balances">
         <Subgroup title="Cash">
           <TextField {...field('cashCents')} label="Cash on hand ($)" kind="money" fallback={fallback(cashSource, 'money', da.cashCents)} hint="Checking, savings, money market and CDs." />

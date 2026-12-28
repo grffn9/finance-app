@@ -55,7 +55,7 @@ Each input is tagged with where it comes from:
 | Input | Source | Why |
 |---|---|---|
 | Balance | P | Core |
-| APR (`aprBps`) | P / M override | Core |
+| APR (`aprBps`) | P / M override | Core. A typed APR replaces every rate the bank reports (section 3, Setup). |
 | Per-balance APRs: purchase, balance transfer, cash advance (`aprsJson`) | P | A card can carry several balances at different APRs. Payments above the minimum must go to the highest-APR balance by law. |
 | Minimum payment rule: fixed, or % of balance + interest with a floor | P (current amount) + M (formula) | The minimum changes as the balance falls |
 | Statement date, due day | P / M | When utilization gets reported; late-payment timing |
@@ -154,6 +154,9 @@ With a fixed monthly budget, avalanche is also the fastest way to become debt-fr
 ### Setup (once)
 
 1. Load balances, limits, APRs, and minimums from the app's data, then apply manual overrides.
+   - A typed APR (on the simulation form, else in the debt's saved terms) replaces **every** rate the bank reports for that debt: purchases, balance transfers and cash advances alike. The Debt Payoff page does the same.
+   - The one exception is a balance the bank reports at the promo APR typed on the form, when a promo end date is typed too: it keeps the promo APR until that date, then charges the typed APR. To keep a 0% balance transfer at 0% next to a typed APR, enter its promo APR and end date.
+   - With no typed APR, each reported balance charges its own rate, and the debt's APR covers the rest.
 2. Work out spending, seasonal bills, and income from 12 months of transactions.
 3. Build the starting state for each strategy:
    - Debts, with balances split by APR type
