@@ -199,17 +199,19 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
   /**
    * Saves a change, then refreshes. Reports whether the save worked: a refresh that fails afterwards
    * is shown as an error but doesn't make the form act as though the save failed, which would
-   * invite a retry that adds the same debt twice.
+   * invite a retry that adds the same debt twice. The refresh is for the view selected by then:
+   * reloading the one the save began on would cancel the load of a newly picked view.
    */
   const saveThenRefresh = useCallback(
     async (save: () => Promise<unknown>): Promise<boolean> => {
       const saved = await run(async () => {
         await save();
       });
-      if (saved && userId) await run(() => reload(userId));
+      const id = activeUser.current;
+      if (saved && id) await run(() => reload(id));
       return saved;
     },
-    [run, reload, userId],
+    [run, reload],
   );
 
   /** Reloads what Accounts shows after another page changed a debt. The view may have changed while that was being saved. */
@@ -354,7 +356,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               onUnauthorized={onUnauthorized}
               onAccountsChanged={() => {
                 setLinkRevision((n) => n + 1);
-                if (userId) void run(() => reload(userId));
+                reloadAccounts();
               }}
             />
           </>
@@ -478,7 +480,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
                   }
                   // Refresh either way: a failed sync still updates status and lastSyncError.
                   try {
-                    await reload(userId!);
+                    await reload(activeUser.current ?? me.id);
                   } catch (err) {
                     // Report the refresh failure unless there's a sync error to report instead.
                     if (err instanceof UnauthorizedError || syncError === null) throw err;
@@ -490,7 +492,7 @@ export function Dashboard({ api: baseApi, user: me, profileData: externalProfile
               onRemove={(c) =>
                 run(async () => {
                   await api.removeConnection(c.id, me.id);
-                  await reload(userId!);
+                  await reload(activeUser.current ?? me.id);
                 })
               }
             />
