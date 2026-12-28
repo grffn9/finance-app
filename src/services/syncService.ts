@@ -3,6 +3,7 @@ import type { Db } from '../db.js';
 import {
   type ConnectionStatus,
   DEBT_ACCOUNT_TYPES,
+  isSpendableDeposit,
   MANUAL_PROVIDER,
   type NormalizedAccount,
   type NormalizedDebtProfile,
@@ -44,6 +45,13 @@ export interface Logger {
 }
 
 const DELETE_CHUNK = 500;
+
+/**
+ * The balance the bank sent. A bank may send only what is available: for checking and savings that is money held, for other
+ * accounts it isn't the balance (credit left on a card, cash in a brokerage account, what a CD or HSA lets go of today).
+ */
+const heldOrOwedCents = (a: NormalizedAccount): number | null =>
+  a.currentBalanceCents ?? (isSpendableDeposit(a) && a.subtype?.toLowerCase() !== 'cd' ? a.availableBalanceCents : null);
 
 export class SyncService {
   private readonly serializer = new KeyedSerializer();
@@ -197,6 +205,14 @@ export class SyncService {
     const accountIds = new Map<string, string>(); // externalId -> our id
 
     for (const a of accounts) {
+      const where = { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } };
+      const currentBalanceCents = heldOrOwedCents(a);
+      const before =
+        DEBT_ACCOUNT_TYPES.has(a.type) || currentBalanceCents === null
+          ? await tx.account.findUnique({ where, select: { currentBalanceCents: true, paidOffAt: true } })
+          : null;
+      // No balance this time: keep the last known one, with its own date, rather than count the account as $0.
+      const keepLast = currentBalanceCents === null && (before?.currentBalanceCents ?? null) !== null;
       const data = {
         name: a.name,
         officialName: a.officialName,
@@ -205,20 +221,14 @@ export class SyncService {
         subtype: a.subtype,
         currency: a.currency,
         isClosed: a.isClosed,
-        currentBalanceCents: a.currentBalanceCents,
-        availableBalanceCents: a.availableBalanceCents,
         creditLimitCents: a.creditLimitCents,
         apyBps: a.apyBps,
-        balanceAsOf: now,
+        ...(keepLast ? {} : { currentBalanceCents, availableBalanceCents: a.availableBalanceCents, balanceAsOf: currentBalanceCents === null ? null : now }),
         // The bank's owner owns its accounts; setting it on update too repairs rows from before ownership existed.
         userId: conn.userId,
       };
-      const where = { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } };
       // A debt whose balance reaches 0 is marked paid off (and unmarked when it owes again).
-      const before = DEBT_ACCOUNT_TYPES.has(a.type)
-        ? await tx.account.findUnique({ where, select: { currentBalanceCents: true, paidOffAt: true } })
-        : null;
-      const paidOffAt = before ? paidOffChange(before.currentBalanceCents, a.currentBalanceCents, before.paidOffAt, now) : undefined;
+      const paidOffAt = before && DEBT_ACCOUNT_TYPES.has(a.type) ? paidOffChange(before.currentBalanceCents, currentBalanceCents, before.paidOffAt, now) : undefined;
       const row = await tx.account.upsert({
         where,
         create: { connectionId: conn.id, externalId: a.externalId, ...data },
@@ -228,6 +238,7 @@ export class SyncService {
       await tx.balanceSnapshot.create({
         data: {
           accountId: row.id,
+          // As the bank sent it: a kept balance isn't a new reading.
           currentCents: a.currentBalanceCents,
           availableCents: a.availableBalanceCents,
           limitCents: a.creditLimitCents,
