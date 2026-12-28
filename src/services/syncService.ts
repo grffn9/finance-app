@@ -46,6 +46,8 @@ export interface Logger {
 }
 
 const DELETE_CHUNK = 500;
+/** How old a balance is taken to be when the provider can't say. Plaid reads a bank one to four times a day. */
+const UNKNOWN_BALANCE_AGE_MS = 24 * 60 * 60_000;
 
 /**
  * The balance the bank sent. A bank may send only what is available: for checking and savings that is money held, for other
@@ -163,11 +165,12 @@ export class SyncService {
       };
       // Network first, then one DB transaction. The cursor only advances if every row it
       // covers was written, so a crash mid-sync just replays the same delta next time.
+      const readAt = await this.balancesReadAt(connectionId, provider, creds); // before the balances, so they can't be older
       const accounts = await provider.fetchAccounts(creds);
       const txns = await provider.syncTransactions(creds, conn.transactionsCursor);
       const debts = await provider.fetchDebtProfiles(creds);
 
-      const stats = await this.db.$transaction((tx) => this.persist(tx, conn, accounts, txns, debts), {
+      const stats = await this.db.$transaction((tx) => this.persist(tx, conn, accounts, readAt, txns, debts), {
         timeout: 120_000,
         maxWait: 10_000,
       });
@@ -178,6 +181,12 @@ export class SyncService {
     } catch (err) {
       return this.handleFailure(conn, err);
     }
+  }
+
+  /** Asked only for a bank with a deposit account: the household plan is the only one to use it, for checking. */
+  private async balancesReadAt(connectionId: string, provider: DataProvider, creds: ProviderCredentials): Promise<Date | null> {
+    const deposits = await this.db.account.count({ where: { connectionId, type: 'depository' } });
+    return deposits > 0 ? ((await provider.balancesReadAt?.(creds)) ?? null) : null;
   }
 
   /** Runs once the sync's data is stored, and never throws: a missing name must not turn a good sync into a failed one. */
@@ -199,6 +208,7 @@ export class SyncService {
     tx: Tx,
     conn: Connection,
     accounts: NormalizedAccount[],
+    readAt: Date | null,
     txns: TransactionSyncResult,
     debts: NormalizedDebtProfile[],
   ): Promise<{ upserted: number; removed: number; categorized: number; linked: number; billsPaid: number }> {
@@ -208,12 +218,15 @@ export class SyncService {
     for (const a of accounts) {
       const where = { connectionId_externalId: { connectionId: conn.id, externalId: a.externalId } };
       const currentBalanceCents = heldOrOwedCents(a);
-      const before =
-        DEBT_ACCOUNT_TYPES.has(a.type) || currentBalanceCents === null
-          ? await tx.account.findUnique({ where, select: { currentBalanceCents: true, paidOffAt: true } })
-          : null;
+      const before = await tx.account.findUnique({ where, select: { currentBalanceCents: true, paidOffAt: true, balanceReadAt: true } });
       // No balance this time: keep the last known one, with its own date, rather than count the account as $0.
       const keepLast = currentBalanceCents === null && (before?.currentBalanceCents ?? null) !== null;
+      // Not known this time: assume an old one, but never older than an earlier sync already knew.
+      const balanceReadAt = readAt ?? new Date(Math.max(now.getTime() - UNKNOWN_BALANCE_AGE_MS, before?.balanceReadAt?.getTime() ?? 0));
+      const balance =
+        currentBalanceCents === null
+          ? { currentBalanceCents, availableBalanceCents: a.availableBalanceCents, balanceAsOf: null, balanceReadAt: null }
+          : { currentBalanceCents, availableBalanceCents: a.availableBalanceCents, balanceAsOf: now, balanceReadAt };
       const data = {
         name: a.name,
         officialName: a.officialName,
@@ -224,7 +237,7 @@ export class SyncService {
         isClosed: a.isClosed,
         creditLimitCents: a.creditLimitCents,
         apyBps: a.apyBps,
-        ...(keepLast ? {} : { currentBalanceCents, availableBalanceCents: a.availableBalanceCents, balanceAsOf: currentBalanceCents === null ? null : now }),
+        ...(keepLast ? {} : balance),
         // The bank's owner owns its accounts; setting it on update too repairs rows from before ownership existed.
         userId: conn.userId,
       };

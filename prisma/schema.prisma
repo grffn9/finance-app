@@ -134,6 +134,9 @@ model Account {
   /// Deposit accounts: APY in basis points, when the institution reports it.
   apyBps                Int?
   balanceAsOf           DateTime?
+  /// Synced balances: the balance shows everything up to at least this time. A bank's balance can be hours older than
+  /// the sync that brought it (`balanceAsOf`). Null = as new as `balanceAsOf`: added by hand, or not synced since this was added.
+  balanceReadAt         DateTime?
   /// Debts added by hand: when a new balance was last typed in; null = not since it was added. Payment
   /// rules take nothing off for payments dated before that day. Linked payments don't move it.
   balanceTypedAt        DateTime?
