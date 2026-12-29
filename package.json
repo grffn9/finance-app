@@ -63,7 +63,7 @@
   "overrides": {
     "mysql2": "^3.27.0",
     "@prisma/config": {
-      "deepmerge-ts": "^8.0.3",
+      "deepmerge-ts": "^9.0.0",
       "effect": "^3.22.1"
     }
   },
