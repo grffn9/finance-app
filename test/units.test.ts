@@ -11,6 +11,8 @@ import {
   headlineAprBps,
   mapPlaidAccount,
   mapPlaidCreditLiability,
+  mapPlaidLineOfCredit,
+  mapPlaidLoan,
   mapPlaidMortgage,
   mapPlaidStudentLoan,
   mapPlaidTransaction,
@@ -237,6 +239,110 @@ describe('Plaid mappers', () => {
       pslfPaymentsMade: 60,
       pslfPaymentsRemaining: 60,
       pslfEligibilityDate: '2029-01-01',
+    });
+  });
+
+  // Typed, not cast: Plaid's types accept any extra field, so only a complete fake shows that the names are right.
+  const autoLoan: Plaid.LoanLiability = {
+    account_id: 'l1',
+    account_number: null,
+    interest_rate: { percentage: 6.49, type: 'fixed' },
+    principal_balance: 18250,
+    origination_principal_amount: 32000,
+    origination_date: '2023-09-01',
+    loan_term_months: 72,
+    maturity_date: '2029-09-01',
+    payment_count: 72,
+    payment_frequency: 'monthly',
+    next_payment_amount: 525.4,
+    next_payment_due_date: '2026-12-01',
+    last_payment_amount: 520.15,
+    last_payment_date: '2026-11-01',
+    payoff_amount: 18190.25,
+    ytd_interest_paid: 612.18,
+    compounding_period: 'monthly',
+  };
+
+  const lineOfCredit: Plaid.LineOfCreditLiability = {
+    account_id: 'l2',
+    interest_rate: { percentage: 8.25, type: 'variable' },
+    credit_limit: 100000,
+    available_credit: 76000,
+    principal_balance: 24000,
+    minimum_payment_amount: 180.55,
+    next_payment_amount: 300,
+    next_payment_due_date: '2026-12-05',
+    last_payment_amount: 200,
+    last_payment_date: '2026-11-05',
+    last_statement_balance: 24000.1,
+    last_statement_issue_date: '2026-11-01',
+    past_due_amount: 0,
+    finance_charges: 162.5,
+    draw_period_end_date: '2032-03-10',
+    aprs: [
+      { apr_percentage: 9.75, apr_type: 'cash_apr', balance_subject_to_apr: 1000.5, interest_charge_amount: null },
+      { apr_percentage: 8.25, apr_type: 'purchase_apr', balance_subject_to_apr: null, interest_charge_amount: null },
+    ],
+  };
+
+  it('maps the terms of auto, personal and other loans', () => {
+    expect(mapPlaidLoan(autoLoan)).toEqual({
+      accountExternalId: 'l1',
+      aprBps: 649,
+      aprs: [{ type: 'interest_rate_fixed', bps: 649, balanceSubjectCents: null }],
+      minimumPaymentCents: 52540,
+      nextPaymentDueDate: '2026-12-01',
+      lastStatementBalanceCents: null,
+      lastStatementDate: null,
+      lastPaymentCents: 52015,
+      lastPaymentDate: '2026-11-01',
+      isOverdue: null,
+      loanDetails: null,
+    });
+  });
+
+  it('takes a loan payment as the monthly minimum only when it is monthly', () => {
+    expect(mapPlaidLoan({ ...autoLoan, payment_frequency: null }).minimumPaymentCents).toBe(52540);
+    expect(mapPlaidLoan({ ...autoLoan, payment_frequency: 'biweekly' })).toMatchObject({ aprBps: 649, minimumPaymentCents: null, nextPaymentDueDate: '2026-12-01' });
+  });
+
+  it('maps the terms of lines of credit', () => {
+    expect(mapPlaidLineOfCredit(lineOfCredit)).toEqual({
+      accountExternalId: 'l2',
+      aprBps: 825,
+      aprs: [
+        { type: 'cash_apr', bps: 975, balanceSubjectCents: 100050 },
+        { type: 'purchase_apr', bps: 825, balanceSubjectCents: null },
+      ],
+      minimumPaymentCents: 18055,
+      nextPaymentDueDate: '2026-12-05',
+      lastStatementBalanceCents: 2400010,
+      lastStatementDate: '2026-11-01',
+      lastPaymentCents: 20000,
+      lastPaymentDate: '2026-11-05',
+      isOverdue: false,
+      loanDetails: null,
+    });
+    expect(mapPlaidLineOfCredit({ ...lineOfCredit, past_due_amount: 180 }).isOverdue).toBe(true);
+  });
+
+  it('reads the rate of a line of credit from whichever field has it', () => {
+    expect(mapPlaidLineOfCredit({ ...lineOfCredit, aprs: [] }).aprs).toEqual([{ type: 'interest_rate_variable', bps: 825, balanceSubjectCents: null }]);
+    expect(mapPlaidLineOfCredit({ ...lineOfCredit, interest_rate: null }).aprBps).toBe(825);
+  });
+
+  it('keeps loan and line of credit terms the bank leaves out as null', () => {
+    const unknown = {
+      aprBps: null, aprs: [], minimumPaymentCents: null, nextPaymentDueDate: null, lastStatementBalanceCents: null, lastStatementDate: null,
+      lastPaymentCents: null, lastPaymentDate: null, isOverdue: null, loanDetails: null,
+    };
+    const rate = { percentage: null, type: null };
+    expect(mapPlaidLoan({ account_id: 'l1' } as never)).toEqual({ accountExternalId: 'l1', ...unknown });
+    expect(mapPlaidLoan({ account_id: 'l1', interest_rate: rate, next_payment_amount: null } as never)).toEqual({ accountExternalId: 'l1', ...unknown });
+    expect(mapPlaidLineOfCredit({ account_id: 'l2' } as never)).toEqual({ accountExternalId: 'l2', ...unknown });
+    // A next payment is not reported as the minimum.
+    expect(mapPlaidLineOfCredit({ account_id: 'l2', interest_rate: rate, minimum_payment_amount: null, next_payment_amount: 300, aprs: [] } as never)).toEqual({
+      accountExternalId: 'l2', ...unknown,
     });
   });
 

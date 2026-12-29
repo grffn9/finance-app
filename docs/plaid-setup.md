@@ -27,7 +27,7 @@ Restart the server after changing it, and register the same URI in the Plaid das
 - **Removing a connection does not free a slot.** The app revokes it at Plaid (`/item/remove`), but on the Trial plan every Production access token ever created counts toward the Item limit. Removing and re-adding the same bank uses two slots.
 - **To fix a broken bank login, reconnect instead.** Call `POST /api/link/plaid/token` with the `connectionId`. Plaid's update mode re-authenticates the existing Item and uses no new slot.
 - Check how many Items you've used on the Plaid Dashboard homepage.
-- Each new link asks Plaid for `transactions`, plus `liabilities` where the bank supports it. Liabilities is where APR, minimum payment and due date come from.
+- Each new link asks Plaid for `transactions`, plus `liabilities` where the bank supports it. Liabilities is where APR, minimum payment and due date come from, for cards, mortgages, student loans, other loans (auto, personal) and lines of credit. A loan paid on any schedule but monthly gets no minimum payment: type in what it comes to per month.
 
 ## 4. Webhooks (optional; scheduled sync works without them)
 1. Expose the server over HTTPS with a tunnel, e.g. `cloudflared tunnel --url http://localhost:3000`.

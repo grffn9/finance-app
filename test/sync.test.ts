@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { NormalizedAccount, NormalizedDebtProfile, NormalizedTransaction, TransactionSyncResult } from '../src/domain/types.js';
 import { connectionAad, TokenCipher } from '../src/lib/crypto.js';
 import type { Providers } from '../src/providers/registry.js';
+import { mapPlaidLoan } from '../src/providers/plaid/mappers.js';
 import { type DataProvider, ProviderError } from '../src/providers/types.js';
 import { DebtService } from '../src/services/debtService.js';
 import { SyncService } from '../src/services/syncService.js';
@@ -515,6 +516,29 @@ describe('SyncService', () => {
 });
 
 describe('DebtService', () => {
+  it('fills in by hand only what the bank leaves out for a loan', async () => {
+    const p = new FakeProvider();
+    p.accounts = [card({ externalId: 'acc_car', name: 'Car loan', type: 'loan', subtype: 'auto' })];
+    p.debts = [
+      mapPlaidLoan({
+        account_id: 'acc_car', interest_rate: { percentage: 6.49, type: 'fixed' }, next_payment_amount: null, next_payment_due_date: '2026-11-20',
+      } as never),
+    ];
+    p.script = [delta([], [], 'c1')];
+    const { user, conn, sync } = await setup(p);
+    await sync.syncConnection(conn.id);
+
+    const debts = new DebtService(db);
+    const today = new Date('2026-11-05T12:00:00Z');
+    const fromBank = { aprBps: 649, aprSource: 'provider', nextPaymentDueDate: '2026-11-20', dueDateSource: 'provider' };
+    const [synced] = await debts.listDebts(user.id, today);
+    expect(synced).toMatchObject({ ...fromBank, minimumPaymentCents: null, missing: ['minimumPayment'] });
+
+    await debts.setManualTerms(user.id, synced!.accountId, { minimumPaymentCents: 52540 });
+    const [merged] = await debts.listDebts(user.id, today);
+    expect(merged).toMatchObject({ ...fromBank, minimumPaymentCents: 52540, minimumPaymentSource: 'manual', missing: [] });
+  });
+
   it('merges provider terms with manual overrides and reports gaps', async () => {
     const p = new FakeProvider();
     p.accounts = [card(), card({ externalId: 'acc_no_liabilities', name: 'Quicksilver', currentBalanceCents: 50000 })];
