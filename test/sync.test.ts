@@ -256,6 +256,7 @@ describe('SyncService', () => {
 
   it('reports a failed sync, rather than throwing, when the connection is removed while it runs', async () => {
     const p = new FakeProvider();
+    p.script = [delta([], [], 'c1')]; // transactions are asked for before accounts
     const { conn, sync } = await setup(p);
     // Removing the bank mid-sync revokes the token, so the provider call fails.
     p.fetchAccounts = async () => {
