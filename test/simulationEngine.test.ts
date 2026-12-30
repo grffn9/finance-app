@@ -242,19 +242,19 @@ describe('deterministic mode: income and taxes', () => {
     // $600,000 salary deferring 10%: $5,000 a month. Match: 100% of deferrals up to 5% of pay ($2,500).
     const high = (over: Partial<EarnerInput>) => earner({ grossSalaryCents: 60_000_000, contributionBps: 1000, matchBps: 10_000, matchCapBps: 500, ...over });
     const young = runPath(makeInputs({ earners: [high({})] }), 'minimums-only').months;
-    expect(young.slice(0, 6).map((m) => m.contributionsCents)).toEqual([500_000, 500_000, 500_000, 500_000, 450_000, 0]);
-    expect(young.slice(0, 6).map((m) => m.matchCents)).toEqual([250_000, 250_000, 250_000, 250_000, 250_000, 0]);
+    expect(young.slice(0, 7).map((m) => m.contributionsCents)).toEqual([...Array(5).fill(500_000), 50_000, 0]);
+    expect(young.slice(0, 7).map((m) => m.matchCents)).toEqual([...Array(5).fill(250_000), 50_000, 0]);
     expect(young[12]!.contributionsCents).toBe(500_000); // January 2028
 
     const fifty = runPath(makeInputs({ earners: [high({ age: 50, retirementAge: 53 })] }), 'minimums-only').months;
-    expect(fifty.slice(0, 8).map((m) => m.contributionsCents)).toEqual([...Array(6).fill(500_000), 250_000, 0]);
+    expect(fifty.slice(0, 8).map((m) => m.contributionsCents)).toEqual([...Array(6).fill(500_000), 400_000, 0]);
 
     // A 457(b) has its own limit, so it keeps going after the 401(k) stops.
     const with457 = runPath(
       makeInputs({ earners: [high({ additionalPlans: [{ label: '457(b)', kind: '457b', contributionBps: 1000, traditionalShareBps: 10_000, matchBps: 0, matchCapBps: 0 }] })] }),
       'minimums-only',
     ).months;
-    expect(with457.slice(0, 6).map((m) => m.contributionsCents)).toEqual([1_000_000, 1_000_000, 1_000_000, 1_000_000, 900_000, 0]);
+    expect(with457.slice(0, 7).map((m) => m.contributionsCents)).toEqual([...Array(5).fill(1_000_000), 100_000, 0]);
   });
 });
 

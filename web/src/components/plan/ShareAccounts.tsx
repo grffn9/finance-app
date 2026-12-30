@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isUsd } from '../../../../src/domain/currency';
 import { type Api, UnauthorizedError } from '../../api';
 import type { Connection, Debt } from '../../types';
 import { Dialog } from '../formDialog';
@@ -17,16 +18,19 @@ interface Choice {
 /** Investments and retirement never count in the plan, so there is no need to offer them here. */
 const COUNTED: ReadonlySet<string> = new Set(['depository', 'credit', 'loan']);
 
+/** The plan is in US dollars, so sharing an account in another currency doesn't add it. */
+const currencyNote = (a: { currency?: string | null }) => (isUsd(a) ? '' : ` · ${a.currency}, not in the plan`);
+
 function choicesFrom(connections: Connection[], debts: Debt[]): Choice[] {
   const accounts = connections.flatMap((c) =>
     c.accounts
       .filter((a) => !a.isClosed && COUNTED.has(a.type))
-      .map((a) => ({ id: a.id, name: a.name, detail: `${c.institutionName}${a.mask ? ` ending ${a.mask}` : ''}`, shared: a.isShared, inherited: c.isShared })),
+      .map((a) => ({ id: a.id, name: a.name, detail: `${c.institutionName}${a.mask ? ` ending ${a.mask}` : ''}${currencyNote(a)}`, shared: a.isShared, inherited: c.isShared })),
   );
   const listed = new Set(connections.flatMap((c) => c.accounts.map((a) => a.id)));
   const byHand = debts
     .filter((d) => !listed.has(d.accountId))
-    .map((d) => ({ id: d.accountId, name: d.name, detail: 'Added by hand', shared: d.isShared, inherited: d.connectionShared }));
+    .map((d) => ({ id: d.accountId, name: d.name, detail: `Added by hand${currencyNote(d)}`, shared: d.isShared, inherited: d.connectionShared }));
   return [...accounts, ...byHand];
 }
 
@@ -72,7 +76,7 @@ export function ShareAccounts({ api, meId, onChanged, onClose, onUnauthorized }:
     <Dialog label="Choose what to share" onClose={onClose}>
       <div className="terms-form">
         <h4 className="dialog-title">Choose what to share</h4>
-        <p className="muted">The plan counts only shared accounts. Everyone in the household can see a shared account's balance and transactions.</p>
+        <p className="muted">The plan counts only shared accounts in US dollars. Everyone in the household can see a shared account's balance and transactions.</p>
         {error && <p className="notice notice-bad" role="alert">{error}</p>}
         {!choices && !error && <p className="muted" role="status">Loading your accounts…</p>}
         {choices?.length === 0 && <p>No accounts yet. Open this site on a computer and choose Connect a bank, then come back here.</p>}

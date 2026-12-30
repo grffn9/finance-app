@@ -256,6 +256,7 @@ describe('SyncService', () => {
 
   it('reports a failed sync, rather than throwing, when the connection is removed while it runs', async () => {
     const p = new FakeProvider();
+    p.script = [delta([], [], 'c1')]; // transactions are asked for before accounts
     const { conn, sync } = await setup(p);
     // Removing the bank mid-sync revokes the token, so the provider call fails.
     p.fetchAccounts = async () => {
@@ -359,6 +360,79 @@ describe('SyncService', () => {
     expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 2, removed: 2, linked: 2, billsPaid: 2 });
     // The debt still owes $20: the old payments went back on before the new ones came off.
     expect(await state()).toEqual({ stored: ['oct2', 'sep2'], owed: 2_000, bill: { lastPaidDate: '2026-10-15', nextDueDate: '2026-11-15' } });
+  });
+
+  it('keeps a transaction whose account is missing from one sync, and fills the account in once it is listed', async () => {
+    const p = new FakeProvider();
+    const { user, conn, sync } = await setup(p);
+    const onB = (id: string, date: string, amountCents: number) => ({ ...txn(id, date, amountCents), accountExternalId: 'acc_b' });
+    const accountB = () => db.account.findFirstOrThrow({ where: { connectionId: conn.id, externalId: 'acc_b' }, include: { transactions: { orderBy: { externalId: 'asc' } } } });
+    p.script = [delta([txn('a1', '2026-10-01'), onB('b1', '2026-10-01', 7_500)], [], 'c1'), delta([onB('b2', '2026-10-02', 500)], [], 'c2'), delta([], [], 'c3')];
+
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, accounts: 1, upserted: 2 });
+    const held = await accountB();
+    expect(held).toMatchObject({ isClosed: true, currentBalanceCents: null, userId: user.id, transactions: [{ externalId: 'b1', amountCents: 7_500, userId: user.id }] });
+
+    p.accounts = [card(), card({ externalId: 'acc_b', name: 'Second card' })];
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 1 });
+    expect(await accountB()).toMatchObject({
+      id: held.id, name: 'Second card', type: 'credit', isClosed: false, currentBalanceCents: 120_000,
+      transactions: [{ externalId: 'b1', amountCents: 7_500 }, { externalId: 'b2', amountCents: 500 }],
+    });
+    await sync.syncConnection(conn.id);
+    expect(await txIds(conn.id)).toEqual(['a1', 'b1', 'b2']);
+    expect(p.seenCursors).toEqual([null, 'c1', 'c2']);
+  });
+
+  it('keeps syncing the rest of the bank when an account never comes back, logging only how many transactions it had', async () => {
+    const p = new FakeProvider();
+    const { conn } = await setup(p);
+    const warnings: unknown[][] = [];
+    const providers = { get: () => p } as unknown as Providers;
+    const sync = new SyncService(db, providers, cipher, { ...silent, warn: (...args) => void warnings.push(args) });
+    const lost = (id: string) => ({ ...txn(id, '2026-10-01', 7_500), accountExternalId: 'acc_lost' });
+    p.script = [
+      delta([lost('x1'), lost('x2'), txn('a1', '2026-10-01')], [], 'c1'),
+      delta([txn('a2', '2026-10-02')], [], 'c2'),
+      delta([lost('x3'), txn('a3', '2026-10-03')], ['x1'], 'c3'),
+    ];
+    for (let i = 0; i < 3; i++) expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, status: 'active' });
+
+    expect(p.seenCursors).toEqual([null, 'c1', 'c2']);
+    expect(await txIds(conn.id)).toEqual(['a1', 'a2', 'a3', 'x2', 'x3']);
+    expect(await db.account.count({ where: { connectionId: conn.id } })).toBe(2);
+    const message = 'saved transactions on accounts the bank did not list';
+    expect(warnings).toEqual([[{ connectionId: conn.id, transactions: 2 }, message], [{ connectionId: conn.id, transactions: 1 }, message]]);
+  });
+
+  it('saves new, changed and posted transactions on a known account the sync does not list', async () => {
+    const p = new FakeProvider();
+    const { conn, sync } = await setup(p);
+    p.script = [
+      delta([txn('changed', '2026-10-01', 1_000), txn('hold', '2026-10-02', 2_000, true)], [], 'c1'),
+      delta([txn('changed', '2026-10-01', 1_250), { ...txn('posted', '2026-10-03', 2_100), pendingExternalId: 'hold' }, txn('new', '2026-10-04')], ['hold'], 'c2'),
+    ];
+    await sync.syncConnection(conn.id);
+    const hold = await db.transaction.findFirstOrThrow({ where: { externalId: 'hold' } });
+
+    p.accounts = [];
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, upserted: 3, removed: 0 });
+    expect(await txIds(conn.id)).toEqual(['changed', 'new', 'posted']);
+    expect(await db.transaction.findFirstOrThrow({ where: { externalId: 'changed' } })).toMatchObject({ amountCents: 1_250 });
+    // The same row under its new id, so what the owner did to it stays.
+    expect(await db.transaction.findFirstOrThrow({ where: { externalId: 'posted' } })).toMatchObject({ id: hold.id, amountCents: 2_100, pending: false });
+    expect(await db.account.findFirstOrThrow({ where: { connectionId: conn.id } })).toMatchObject({ name: 'Venture', isClosed: true, currentBalanceCents: 120_000 });
+  });
+
+  it('lists an account opened while the sync runs', async () => {
+    const p = new FakeProvider();
+    const { conn, sync } = await setup(p);
+    p.syncTransactions = async () => {
+      p.accounts = [card(), card({ externalId: 'acc_new', name: 'New card' })];
+      return delta([{ ...txn('n1', '2026-10-01'), accountExternalId: 'acc_new' }], [], 'c1');
+    };
+    expect(await sync.syncConnection(conn.id)).toMatchObject({ ok: true, accounts: 2, upserted: 1 });
+    expect(await db.account.findFirstOrThrow({ where: { connectionId: conn.id, externalId: 'acc_new' } })).toMatchObject({ name: 'New card', isClosed: false });
   });
 
   it('ignores removals for transactions it never stored', async () => {

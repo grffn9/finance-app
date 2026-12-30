@@ -146,6 +146,42 @@ describe('summarizePath', () => {
     const months = path.months.length;
     expect(summarizePath(path, inputs).netWorthEndCents).toBe(Math.round(path.months.at(-1)!.netWorthCents / 1.1 ** (months / 12)));
   });
+
+  it('leaves severance out of the month required payments fall under 36% of take-home pay', () => {
+    // $60,000 a year with 26 weeks of severance, and $2,500 of payments a month until the small loan is gone.
+    const alex = earner({ grossSalaryCents: 6_000_000, severanceWeeks: 26, jobLossMonths: 6 });
+    const inputs = makeInputs({
+      earners: [alex],
+      debts: [
+        loan({ accountId: 'small', balanceCents: 1_800_000, aprBps: 0, minimumPaymentCents: 150_000 }),
+        loan({ accountId: 'big', balanceCents: 6_000_000, aprBps: 0, minimumPaymentCents: 100_000 }),
+      ],
+      spending: { essentialMonthlyCents: 200_000 },
+    });
+    const results = simulate(inputs, { deterministic: true, sensitivity: true });
+    const flexible = (strategies: Array<{ id: string; metrics: Record<MetricId, Stat | null> }>) =>
+      strategies.find((s) => s.id === 'minimums-only')!.metrics.flexibleMonth!.p50;
+    expect(flexible(results.sensitivity!.base)).toBe(13);
+    const outOfWork = results.sensitivity!.variants.find((v) => v.id === 'jobLossOn')!;
+    expect(flexible(outOfWork.strategies)).toBeGreaterThanOrEqual(13);
+
+    // The job ends before the first month: its $21,105 of severance is all the pay there is until July.
+    const endsNow = { month: '2026-12', extensionChanceBps: 0 };
+    const laidOff = { ...inputs, earners: [{ ...alex, jobEnd: endsNow }] };
+    const path = runPath(laidOff, 'minimums-only');
+    expect(path.months[0]).toMatchObject({ netPayCents: 2_110_500, severanceNetCents: 2_110_500, obligationsCents: 250_000 });
+    expect(path.months.slice(1, 6).map((m) => m.netPayCents)).toEqual([0, 0, 0, 0, 0]);
+    expect(path.months.slice(1).every((m) => m.severanceNetCents === 0)).toBe(true);
+    expect(summarizePath(path, laidOff).flexibleMonth).toBeGreaterThan(6);
+
+    // A partner's pay in the same month still counts by itself.
+    const partner = (grossSalaryCents: number) => {
+      const both = { ...laidOff, earners: [...laidOff.earners, earner({ userId: 'u_sam', name: 'Sam', grossSalaryCents })] };
+      return summarizePath(runPath(both, 'minimums-only'), both).flexibleMonth;
+    };
+    expect(partner(12_000_000)).toBe(1);
+    expect(partner(6_000_000)).toBeGreaterThan(1);
+  });
 });
 
 describe('scorecard', () => {

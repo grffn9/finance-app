@@ -80,8 +80,10 @@ export interface PlanBonusView {
 }
 
 export interface SafeToSpend {
-  /** Never below 0; null until there is an income and a shared checking account. */
+  /** Never below 0; null until there is an income and a shared checking account with a known balance. */
   amountCents: number | null;
+  /** Whether a US dollar checking account is shared, even one whose bank sent no balance. */
+  checkingShared: boolean;
   /** How far below 0 the figure would be. */
   shortCents: number;
   /** Last day it has to last (the day before the next payday). */
@@ -137,7 +139,7 @@ export interface HouseholdPlanView {
   funds: PlanFundView[];
   bonuses: PlanBonusView[];
   warnings: PlanWarning[];
-  /** The viewer's own accounts the plan can't see because they aren't shared. */
+  /** The viewer's own US dollar accounts the plan can't see because they aren't shared. */
   yourUnsharedAccounts: number;
 }
 

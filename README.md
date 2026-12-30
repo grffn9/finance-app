@@ -153,6 +153,7 @@ takes `APP_API_KEY`. The Android and iOS builds are covered in [mobile/README.md
 | **Integer cents. Calendar dates stored as `YYYY-MM-DD` strings.** | No float drift. Due dates don't shift with time zones. |
 | **Access tokens encrypted with AES-256-GCM, bound to their connection (AAD).** | A database leak doesn't expose bank access. A ciphertext copied to another row won't decrypt. |
 | **The `/transactions/sync` cursor moves forward in the same DB transaction as the data.** | If a sync crashes, the next run replays the same delta, so nothing is lost or duplicated. |
+| **A transaction is saved even when the bank leaves its account out of that sync.** | The cursor moves past it, so the bank won't send it again. An account never seen before shows as closed, named "Account not listed by the bank", until a sync lists it. |
 | **A pending purchase that posts under a new id keeps its row.** | Its category, sharing, splits and debt link stay, and a debt added by hand is lowered by the posted amount. |
 | **When the bank changes an amount, what depends on it follows in the same DB transaction.** | A linked payment's debt added by hand moves by the difference, unless a balance typed in since already reflects the payment. Split lines are scaled in proportion and still add up to the cent; a split that can't be scaled (the sign flipped, or a line would reach $0.00) is cleared. |
 | **Webhooks only trigger the same idempotent sync.** | Duplicate, out-of-order or missed webhooks do no harm. The scheduled sync remains the source of truth. |

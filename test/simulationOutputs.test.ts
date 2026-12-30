@@ -163,15 +163,15 @@ describe('interest after tax', () => {
   });
 
   it('counts the Traditional deferrals a strategy adds toward income for the phase-out', () => {
-    // $102,000 is past the single phase-out; raising deferrals to the 6% match brings it back inside.
+    // $107,000 is past the single phase-out; raising deferrals to the 6% match brings it back inside.
     const inputs = makeInputs({
-      earners: [earner({ grossSalaryCents: 10_200_000, contributionBps: 0, matchBps: 10_000, matchCapBps: 600 })],
+      earners: [earner({ grossSalaryCents: 10_700_000, contributionBps: 0, matchBps: 10_000, matchCapBps: 600 })],
       debts: [student()],
     });
     expect(saved2027(runPath(inputs, 'minimums-only'))).toBe(0);
     const matched = saved2027(runPath(inputs, 'match-first'));
     expect(matched).toBeGreaterThan(0);
-    expect(matched).toBeLessThan(Math.round((250_000 * marginal(9_588_000, 'single', 0)) / 10_000));
+    expect(matched).toBeLessThan(Math.round((250_000 * marginal(10_058_000, 'single', 0)) / 10_000));
   });
 
   it('gives each earner their own return when not filing jointly, with the loan on its owner’s', () => {

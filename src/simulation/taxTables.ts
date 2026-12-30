@@ -90,6 +90,31 @@ export const TAX_TABLES: TaxTable[] = [
     },
     retirement: { deferralLimitCents: 2_450_000, catchUp50Cents: 800_000, catchUp60to63Cents: 1_125_000, earlyWithdrawalPenaltyBps: 1000 },
   },
+  {
+    year: 2027,
+    source:
+      'IRS Rev. Proc. 2026-35 (brackets, standard deduction, student-loan interest phase-out); SSA 2027 wage base; IRS Notice 2026-66 (plan limits); IRS Pub. 15 for 2027 (payroll and supplemental rates). Verify before relying on them.',
+    standardDeduction: { single: 1_660_000, married_joint: 3_320_000, married_separate: 1_660_000, head_of_household: 2_492_500 },
+    brackets: {
+      single: b([1_280_000, 1000], [5_202_500, 1200], [10_912_500, 2200], [20_832_500, 2400], [26_455_000, 3200], [66_137_500, 3500], [null, 3700]),
+      married_joint: b([2_560_000, 1000], [10_405_000, 1200], [21_825_000, 2200], [41_665_000, 2400], [52_910_000, 3200], [79_365_000, 3500], [null, 3700]),
+      married_separate: b([1_280_000, 1000], [5_202_500, 1200], [10_912_500, 2200], [20_832_500, 2400], [26_455_000, 3200], [39_682_500, 3500], [null, 3700]),
+      head_of_household: b([1_825_000, 1000], [6_965_000, 1200], [10_910_000, 2200], [20_830_000, 2400], [26_455_000, 3200], [66_135_000, 3500], [null, 3700]),
+    },
+    socialSecurity: { rateBps: 620, wageBaseCents: 19_230_000 },
+    medicare: { rateBps: 145, surtaxRateBps: 90, surtaxThresholdCents: 20_000_000 },
+    supplementalRateBps: 2200,
+    studentLoanInterest: {
+      maxDeductionCents: 250_000,
+      phaseOut: {
+        single: { fromCents: 9_000_000, toCents: 10_500_000 },
+        married_joint: { fromCents: 18_000_000, toCents: 21_000_000 },
+        married_separate: null,
+        head_of_household: { fromCents: 9_000_000, toCents: 10_500_000 },
+      },
+    },
+    retirement: { deferralLimitCents: 2_550_000, catchUp50Cents: 850_000, catchUp60to63Cents: 1_175_000, earlyWithdrawalPenaltyBps: 1000 },
+  },
 ];
 
 export interface StateTaxRate {
@@ -99,61 +124,72 @@ export interface StateTaxRate {
   rateBps: number;
 }
 
+/** The tax year of `STATE_TAX_RATES`, and where the numbers come from, so the next person can check them. */
+export const STATE_TAX_RATES_INFO = {
+  year: 2026,
+  source:
+    'Tax Foundation, State Individual Income Tax Rates and Brackets, 2026 (as of January 1); later cuts for 2026: Arkansas HB 1001, Georgia HB 463, South Carolina H. 4216, Utah SB 60, West Virginia SB 392',
+};
+
 /**
  * Built-in editable static state income tax rate table (all 50 states + DC), in basis points.
  * Used as the default state tax estimate for a member's tax location unless they set an override.
  * Verify or adjust rates before relying on them.
+ *
+ * `STATE_TAX_RATES_INFO` names the year and source. States with one rate use that rate. For states
+ * with brackets no single rule is settled yet: some have the top rate, others a middle one, and
+ * Minnesota's 7.05% is not one of its 2026 rates.
  */
 export const STATE_TAX_RATES: StateTaxRate[] = [
   { code: 'AL', name: 'Alabama', rateBps: 500 },
   { code: 'AK', name: 'Alaska', rateBps: 0 },
   { code: 'AZ', name: 'Arizona', rateBps: 250 },
-  { code: 'AR', name: 'Arkansas', rateBps: 390 },
+  { code: 'AR', name: 'Arkansas', rateBps: 370 },
   { code: 'CA', name: 'California', rateBps: 930 },
   { code: 'CO', name: 'Colorado', rateBps: 440 },
   { code: 'CT', name: 'Connecticut', rateBps: 550 },
   { code: 'DE', name: 'Delaware', rateBps: 660 },
   { code: 'DC', name: 'District of Columbia', rateBps: 850 },
   { code: 'FL', name: 'Florida', rateBps: 0 },
-  { code: 'GA', name: 'Georgia', rateBps: 539 },
+  { code: 'GA', name: 'Georgia', rateBps: 499 },
   { code: 'HI', name: 'Hawaii', rateBps: 825 },
-  { code: 'ID', name: 'Idaho', rateBps: 570 },
+  { code: 'ID', name: 'Idaho', rateBps: 530 },
   { code: 'IL', name: 'Illinois', rateBps: 495 },
-  { code: 'IN', name: 'Indiana', rateBps: 300 },
+  { code: 'IN', name: 'Indiana', rateBps: 295 },
   { code: 'IA', name: 'Iowa', rateBps: 380 },
-  { code: 'KS', name: 'Kansas', rateBps: 570 },
-  { code: 'KY', name: 'Kentucky', rateBps: 400 },
+  { code: 'KS', name: 'Kansas', rateBps: 558 },
+  { code: 'KY', name: 'Kentucky', rateBps: 350 },
   { code: 'LA', name: 'Louisiana', rateBps: 300 },
   { code: 'ME', name: 'Maine', rateBps: 715 },
   { code: 'MD', name: 'Maryland', rateBps: 475 },
   { code: 'MA', name: 'Massachusetts', rateBps: 500 },
   { code: 'MI', name: 'Michigan', rateBps: 425 },
   { code: 'MN', name: 'Minnesota', rateBps: 705 },
-  { code: 'MS', name: 'Mississippi', rateBps: 440 },
+  { code: 'MS', name: 'Mississippi', rateBps: 400 },
   { code: 'MO', name: 'Missouri', rateBps: 470 },
-  { code: 'MT', name: 'Montana', rateBps: 590 },
-  { code: 'NE', name: 'Nebraska', rateBps: 520 },
+  { code: 'MT', name: 'Montana', rateBps: 565 },
+  { code: 'NE', name: 'Nebraska', rateBps: 455 },
   { code: 'NV', name: 'Nevada', rateBps: 0 },
   { code: 'NH', name: 'New Hampshire', rateBps: 0 },
   { code: 'NJ', name: 'New Jersey', rateBps: 637 },
   { code: 'NM', name: 'New Mexico', rateBps: 490 },
   { code: 'NY', name: 'New York', rateBps: 685 },
-  { code: 'NC', name: 'North Carolina', rateBps: 425 },
+  { code: 'NC', name: 'North Carolina', rateBps: 399 },
   { code: 'ND', name: 'North Dakota', rateBps: 250 },
-  { code: 'OH', name: 'Ohio', rateBps: 350 },
-  { code: 'OK', name: 'Oklahoma', rateBps: 475 },
+  { code: 'OH', name: 'Ohio', rateBps: 275 },
+  { code: 'OK', name: 'Oklahoma', rateBps: 450 },
   { code: 'OR', name: 'Oregon', rateBps: 990 },
   { code: 'PA', name: 'Pennsylvania', rateBps: 307 },
   { code: 'RI', name: 'Rhode Island', rateBps: 599 },
-  { code: 'SC', name: 'South Carolina', rateBps: 620 },
+  { code: 'SC', name: 'South Carolina', rateBps: 521 },
   { code: 'SD', name: 'South Dakota', rateBps: 0 },
   { code: 'TN', name: 'Tennessee', rateBps: 0 },
   { code: 'TX', name: 'Texas', rateBps: 0 },
-  { code: 'UT', name: 'Utah', rateBps: 455 },
+  { code: 'UT', name: 'Utah', rateBps: 445 },
   { code: 'VT', name: 'Vermont', rateBps: 660 },
   { code: 'VA', name: 'Virginia', rateBps: 575 },
   { code: 'WA', name: 'Washington', rateBps: 0 },
-  { code: 'WV', name: 'West Virginia', rateBps: 482 },
+  { code: 'WV', name: 'West Virginia', rateBps: 458 },
   { code: 'WI', name: 'Wisconsin', rateBps: 530 },
   { code: 'WY', name: 'Wyoming', rateBps: 0 },
 ];

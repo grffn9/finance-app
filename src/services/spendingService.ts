@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CategoryTarget } from '@prisma/client';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { spendingExclusion } from '../domain/categorization.js';
+import { matchesTargetName, spendingExclusion } from '../domain/categorization.js';
 import { usdOnly } from '../domain/currency.js';
 import { hasStarted } from '../domain/householdPlan.js';
 import type { PlanPayFrequency } from '../domain/householdPlanTypes.js';
@@ -35,8 +35,6 @@ import { countsInTotals, type DebtService } from './debtService.js';
 import type { TransactionView } from './recordsService.js';
 
 const MAX_STORED_CENTS = 2_147_483_647;
-/** Provider categories a purchase is never matched to a target by name for (transfers and debt payments never count at all). */
-const NOT_SPENDING = new Set(['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS', 'INCOME']);
 /** Prisma's error code: P2002 = unique index violated (a second active target with that name); P2025 = no row matched. */
 const prismaCode = (err: unknown) => (err as { code?: string } | null)?.code;
 /** Attempts at a conditional update before giving up on a target that keeps changing underneath. */
@@ -369,10 +367,7 @@ export class SpendingService {
           for (const line of tx.splits) if (line.categoryTargetId === view.id) rawSpent += line.amountCents;
           continue;
         }
-        // Matching by name only for purchases nobody categorized (a cleared category stays cleared).
-        const matchesName =
-          tx.categoryTargetId === null && tx.categorySource === null && ownsName && tx.category !== null && !NOT_SPENDING.has(tx.category) &&
-          tx.ownerId === view.userId && targetNameKey(tx.category) === targetNameKey(view.name);
+        const matchesName = ownsName && tx.ownerId === view.userId && matchesTargetName(tx, view.name);
         if (tx.categoryTargetId === view.id || matchesName) rawSpent += tx.amountCents;
       }
       return { ...view, ...targetPeriod(bounds, view.cadence, view.amountCents, rawSpent) };

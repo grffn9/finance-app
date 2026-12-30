@@ -99,7 +99,7 @@ export class CreditScore {
     this.lates = [...start.lateMonths];
   }
 
-  /** A minimum went unpaid in month `m`. Each debt missed counts once. */
+  /** A minimum on a debt the credit bureaus see went unpaid in month `m`. Each debt missed counts once. */
   latePayment(m: number) {
     this.lates.push(m);
   }

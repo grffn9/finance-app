@@ -137,6 +137,8 @@ export interface PlanInput {
   incomes: readonly IncomeInput[];
   /** Shared checking money; null without a shared checking account. */
   checkingCents: number | null;
+  /** Whether a checking account is shared, with or without a known balance. */
+  checkingShared: boolean;
   savingsCents: number;
   /** Funds in use (not archived). */
   funds: readonly FundInput[];
@@ -485,6 +487,7 @@ function unsettledCents(input: PlanInput, period: PlanPeriod, items: readonly Pa
 export function safeToSpend(input: PlanInput, plan: Schedules | null, items: readonly PaydayItem[]): SafeToSpend {
   const { today } = input;
   const base = {
+    checkingShared: input.checkingShared,
     checkingCents: input.checkingCents ?? 0,
     cushionCents: input.cushionCents,
     fundsHeldInCheckingCents: Math.max(0, sum(input.funds, (f) => Math.max(0, f.settledSavedCents)) - Math.max(0, input.savingsCents)),

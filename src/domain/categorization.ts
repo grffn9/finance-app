@@ -1,6 +1,8 @@
 // Deterministic transaction categorization: which purchases count toward category spending, and
 // which saved merchant/description rule files a synced purchase. Plain text matching only (no AI).
 
+import { targetNameKey } from './spending.js';
+
 /** Provider categories for money moving between the household's own accounts. */
 export const TRANSFER_CATEGORIES: ReadonlySet<string> = new Set(['TRANSFER_IN', 'TRANSFER_OUT']);
 /** Provider category for payments on a loan or card. */
@@ -15,6 +17,21 @@ export type RuleField = (typeof RULE_FIELDS)[number];
 
 /** Who decided a transaction's category: the user by hand, or a saved rule during sync. */
 export type CategorySource = 'user' | 'rule';
+
+/** Provider categories a purchase is never matched to a target by name for (transfers and debt payments never count at all). */
+const NEVER_MATCHED_BY_NAME: ReadonlySet<string> = new Set([...TRANSFER_CATEGORIES, DEBT_PAYMENT_CATEGORY, 'INCOME']);
+
+/**
+ * True when a purchase nobody has categorized counts toward its owner's target named `targetName`
+ * because the bank's category has that name. A category cleared by hand stays cleared. Of several
+ * targets with the name, only one counts it: the active one, else the oldest archived one.
+ */
+export const matchesTargetName = (
+  tx: { category: string | null; categoryTargetId: string | null; categorySource: string | null },
+  targetName: string,
+): boolean =>
+  tx.categoryTargetId === null && tx.categorySource === null && tx.category !== null && !NEVER_MATCHED_BY_NAME.has(tx.category) &&
+  targetNameKey(tx.category) === targetNameKey(targetName);
 
 interface TextFields {
   description: string;

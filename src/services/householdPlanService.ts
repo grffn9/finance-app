@@ -173,7 +173,7 @@ export class HouseholdPlanService {
       this.db.categoryTarget.findMany({ where: { ...byActive, isShared: true, isArchived: false }, orderBy: oldestFirst }),
       this.db.paydayCheck.findMany({ include: { user: { select: { displayName: true } } }, orderBy: oldestFirst }),
       this.db.planBonus.findMany({ orderBy: [{ expectedOn: 'asc' }, { id: 'asc' }] }),
-      this.db.account.count({ where: { AND: [ownedAccount(viewerId), { isClosed: false, type: { in: ['depository', 'credit', 'loan'] } }, { NOT: sharedAccount }] } }),
+      this.db.account.count({ where: { AND: [ownedAccount(viewerId), { ...usdOnly, isClosed: false, type: { in: ['depository', 'credit', 'loan'] } }, { NOT: sharedAccount }] } }),
     ]);
 
     const sharedIds = new Set(sharedAccounts.map((a) => a.id));
@@ -242,6 +242,7 @@ export class HouseholdPlanService {
       strategyId: plan.strategyId as PlanStrategyId,
       incomes: incomeInputs,
       checkingCents: checkingKnown.length === 0 ? null : total(checkingKnown),
+      checkingShared: checking.length > 0,
       savingsCents: total(deposits.filter(isSavings)),
       funds: funds.map((f) => {
         const sum = (entries: typeof f.entries) => entries.reduce((s, e) => s + e.amountCents, 0);

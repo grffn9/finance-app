@@ -113,7 +113,7 @@ Each input is tagged with where it comes from:
 Exact credit scores can't be computed because the formulas aren't public. Model a score band with rules of thumb instead:
 
 - **Utilization** (overall and per card) is the biggest short-term lever. Under 30% is good and under 10% is best. Classic FICO has no memory of past utilization; newer models (FICO 10T, VantageScore 4.0) look at the trend over about 24 months.
-- **Late payments** are the worst hit and last for years.
+- **Late payments** are the worst hit and last for years. A missed 401(k) loan payment isn't reported to the credit bureaus, so it doesn't count.
 - **Paying off an installment loan** can cause a small, temporary dip because the account closes.
 
 ### G. Market and simulation settings
@@ -257,7 +257,7 @@ Across Monte Carlo runs, report each metric as the median, the 10th percentile (
 | Safety | Lowest buffer in months; % of runs with a missed payment; % of runs that tap the 401(k); total shortfall borrowing |
 | Retirement | After-tax retirement balance in today's dollars; retirement readiness (savings + Social Security vs. target spending) |
 | Wealth | Net worth at years 5 and 10 and at retirement |
-| Flexibility | Month obligations drop below X% of net pay |
+| Flexibility | Month obligations drop below X% of net pay (bonuses and severance left out) |
 | Credit | Months with utilization over 30%; score band in the planned-borrowing month; total cost of the planned loan |
 | Bonus dependency | Each metric at a 0× bonus vs. the target bonus |
 | Overall | Weighted score using the goal weights |

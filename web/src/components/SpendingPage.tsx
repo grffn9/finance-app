@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { isOwnCharge, suggestRulePattern } from '../../../src/domain/categorization';
+import { isOwnCharge, matchesTargetName, suggestRulePattern } from '../../../src/domain/categorization';
 import { isUsd } from '../../../src/domain/currency';
 import { payeeOf } from '../../../src/domain/recurring';
 import { isIsoCalendarDay, isoDayToUtcDate, localIsoDay } from '../../../src/domain/spending';
@@ -177,6 +177,8 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onDebtsChan
   // Keep the purchase options available during a scope or period reload.
   const lastTargets = loaded?.summary.targets;
   const ownActiveTargets = useMemo(() => (lastTargets ?? []).filter((t) => t.userId === me.id), [lastTargets, me.id]);
+  const lastArchived = loaded?.summary.archivedTargets;
+  const ownArchivedTargets = useMemo(() => (lastArchived ?? []).filter((t) => t.userId === me.id), [lastArchived, me.id]);
   const empty = (what: string, none: string) => (loading ? `Loading ${what}…` : loadError !== null ? `${what[0]!.toUpperCase()}${what.slice(1)} are unavailable until the page loads.` : none);
 
   /** Runs a change, then reloads what is on screen; failures go to `onError`. */
@@ -246,11 +248,12 @@ export function SpendingPage({ api, me, profileData, refreshKey = 0, onDebtsChan
         <CategorizeModal
           tx={categorizing}
           targets={ownActiveTargets}
+          archivedTargets={ownArchivedTargets}
           onCancel={() => setCategorizing(null)}
           onSubmit={async ({ categorization, rule }) => {
             // The rule first: if it is refused (say, a duplicate), nothing has changed yet.
             if (rule) await api.createCategorizationRule(rule);
-            await api.categorizeTransaction(categorizing.id, categorization);
+            if (categorization) await api.categorizeTransaction(categorizing.id, categorization);
             setCategorizing(null);
             await reload();
           }}
@@ -724,29 +727,42 @@ function LogPurchaseModal({ targets, onSubmit, onCancel }: {
   );
 }
 
-type CategorizeValues = { categorization: CategorizationInput; rule: CategorizationRuleInput | null };
+/** `categorization` is null when the dialog didn't change it. */
+type CategorizeValues = { categorization: CategorizationInput | null; rule: CategorizationRuleInput | null };
 type SplitLine = { key: number; targetId: string; amountText: string };
 
 /**
  * Files one transaction under a category, splits it across several (amounts in dollars that must add
  * up to the purchase), and optionally saves a merchant/description rule so future synced purchases
- * like it are filed on their own.
+ * like it are filed on their own. It opens on what the purchase counts toward now, and saving that
+ * unchanged sends no category: the API refuses an archived target, and clearing or filing a purchase
+ * by hand stops it from matching a target by name.
  */
-function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
+function CategorizeModal({ tx, targets, archivedTargets, onSubmit, onCancel }: {
   tx: Transaction;
+  /** The member's own active targets, and their archived ones, oldest first. */
   targets: ReadonlyArray<{ id: string; name: string }>;
+  archivedTargets: ReadonlyArray<{ id: string; name: string }>;
   onSubmit: (values: CategorizeValues) => Promise<void>;
   onCancel: () => void;
 }) {
   const total = Math.abs(tx.amountCents);
   const sign = tx.amountCents < 0 ? -1 : 1;
-  const known = (id: string | null) => (id !== null && targets.some((t) => t.id === id) ? id : '');
+  // The targets this purchase counted toward when the dialog opened: one, the lines of its split, or none.
+  const [initial] = useState((): ReadonlyArray<{ id: string; name: string }> => {
+    const filed = [{ categoryTargetId: tx.categoryTargetId, categoryTargetName: tx.categoryTargetName }, ...tx.splits]
+      .flatMap((c) => (c.categoryTargetId === null ? [] : [{ id: c.categoryTargetId, name: c.categoryTargetName ?? 'Private category' }]));
+    if (filed.length > 0 || !isUsd(tx)) return filed;
+    const byName = [...targets, ...archivedTargets].find((t) => matchesTargetName(tx, t.name));
+    return byName ? [byName] : [];
+  });
+  const initialId = tx.splits.length > 0 ? '' : (initial[0]?.id ?? '');
   const [mode, setMode] = useState<'single' | 'split'>(tx.splits.length > 0 ? 'split' : 'single');
-  const [targetId, setTargetId] = useState(() => known(tx.categoryTargetId));
+  const [targetId, setTargetId] = useState(initialId);
   const nextKey = useRef(0);
   const line = (id: string, cents: number | null): SplitLine => ({ key: nextKey.current++, targetId: id, amountText: cents === null ? '' : centsToInput(Math.abs(cents)) });
   const [lines, setLines] = useState<SplitLine[]>(() =>
-    tx.splits.length > 0 ? tx.splits.map((l) => line(known(l.categoryTargetId), l.amountCents)) : [line(targetId, null), line('', null)],
+    tx.splits.length > 0 ? tx.splits.map((l) => line(l.categoryTargetId ?? '', l.amountCents)) : [line(targetId, null), line('', null)],
   );
   const [ruleOpen, setRuleOpen] = useState(false);
   const [pattern, setPattern] = useState(() => suggestRulePattern(tx));
@@ -773,7 +789,8 @@ function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
         if (!targetId) return 'Choose the category the rule files purchases under.';
         rule = { pattern: text, field, categoryTargetId: targetId };
       }
-      return { categorization: { categoryTargetId: targetId || null }, rule };
+      const unchanged = tx.splits.length === 0 && targetId === initialId;
+      return { categorization: unchanged ? null : { categoryTargetId: targetId || null }, rule };
     }
     if (lines.some((l) => !l.targetId)) return 'Choose a category for every line of the split.';
     if (new Set(lines.map((l) => l.targetId)).size !== lines.length) return 'Use each category only once in a split.';
@@ -782,16 +799,21 @@ function CategorizeModal({ tx, targets, onSubmit, onCancel }: {
       if (a.value === null || a.value <= 0) return 'Enter an amount greater than $0.00 on every line.';
     }
     if (assigned !== total) return `The split adds up to ${formatCents(assigned, tx.currency)}; it needs to add up to ${formatCents(total, tx.currency)}.`;
-    return {
-      categorization: { splits: lines.map((l, i) => ({ categoryTargetId: l.targetId, amountCents: sign * parsed[i]!.value! })) },
-      rule: null,
-    };
+    const splits = lines.map((l, i) => ({ categoryTargetId: l.targetId, amountCents: sign * parsed[i]!.value! }));
+    const unchanged =
+      splits.length === tx.splits.length &&
+      splits.every((s, i) => s.categoryTargetId === tx.splits[i]!.categoryTargetId && s.amountCents === tx.splits[i]!.amountCents);
+    return { categorization: unchanged ? null : { splits }, rule: null };
   };
 
   const options = (
     <>
       {targets.map((t) => (
         <option key={t.id} value={t.id}>{t.name}</option>
+      ))}
+      {/* Not on offer for other purchases, but this one counts toward it. */}
+      {initial.filter((t) => !targets.some((x) => x.id === t.id)).map((t) => (
+        <option key={t.id} value={t.id}>{t.name} (archived)</option>
       ))}
     </>
   );

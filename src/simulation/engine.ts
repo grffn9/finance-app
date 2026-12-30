@@ -77,6 +77,8 @@ export interface MonthRecord {
   unvestedMatchCents: number;
   /** Take-home pay: gross less tax and deferrals, including deferrals the match step added. */
   netPayCents: number;
+  /** The severance in `netPayCents`, after withholding: paid once, so not a month's usual pay. */
+  severanceNetCents: number;
   spendingCents: number;
   minimumsCents: number;
   /** What reached the strategy's steps, before the match step took the cost of its deferrals. */
@@ -281,6 +283,8 @@ interface Pay {
   contributionsCents: number;
   matchCents: number;
   netCents: number;
+  /** The severance in `netCents`, after withholding. */
+  severanceNetCents: number;
   /** Each earner's wages this month, in `earners` order. */
   wagesCents: number[];
   /** Federal bracket plus state and local rate on the next dollar of ordinary income. */
@@ -460,7 +464,8 @@ class Household {
       if (available < due) {
         missPayment(d);
         this.events.missedPayments.push(d.id);
-        this.credit?.latePayment(m);
+        // 401(k) loans aren't reported to the credit bureaus.
+        if (!d.internal) this.credit?.latePayment(m);
         continue;
       }
       payDebt(d, due, 'minimum', m);
@@ -549,6 +554,7 @@ class Household {
       matchCents: this.pay.matchCents,
       unvestedMatchCents: this.unvestedMatch(),
       netPayCents: pay.netCents,
+      severanceNetCents: pay.severanceNetCents,
       spendingCents: spending,
       minimumsCents: minimums,
       leftoverCents: leftover,
@@ -957,6 +963,7 @@ class Household {
     let bonusTax = 0;
     let bonusNet = 0;
     let supplemental = 0;
+    let severanceNet = 0;
     /** The income tax (not payroll tax) withheld at the supplemental rate, on severance and bonuses. */
     let supplementalIncomeTax = 0;
     /** Each earner's taxable income withheld at the supplemental rate (severance, bonuses), for AGI. */
@@ -987,6 +994,7 @@ class Household {
             const tax = incomeTax + payrollTax(severance, e.ytdWagesCents, t);
             e.ytdWagesCents += severance;
             gross += severance;
+            severanceNet += severance - tax;
             supplemental += tax;
             supplementalIncomeTax += incomeTax;
             supplementalIncome[i]! += severance;
@@ -1044,6 +1052,7 @@ class Household {
       contributionsCents: contributions,
       matchCents: match,
       netCents: gross - wageDeferrals - tax,
+      severanceNetCents: severanceNet,
       bonusGrossCents: bonusGross,
       bonusNetCents: bonusNet,
       wagesCents,
