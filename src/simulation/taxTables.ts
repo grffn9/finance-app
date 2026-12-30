@@ -90,6 +90,31 @@ export const TAX_TABLES: TaxTable[] = [
     },
     retirement: { deferralLimitCents: 2_450_000, catchUp50Cents: 800_000, catchUp60to63Cents: 1_125_000, earlyWithdrawalPenaltyBps: 1000 },
   },
+  {
+    year: 2027,
+    source:
+      'IRS Rev. Proc. 2026-35 (brackets, standard deduction, student-loan interest phase-out); SSA 2027 wage base; IRS Notice 2026-66 (plan limits); IRS Pub. 15 for 2027 (payroll and supplemental rates). Verify before relying on them.',
+    standardDeduction: { single: 1_660_000, married_joint: 3_320_000, married_separate: 1_660_000, head_of_household: 2_492_500 },
+    brackets: {
+      single: b([1_280_000, 1000], [5_202_500, 1200], [10_912_500, 2200], [20_832_500, 2400], [26_455_000, 3200], [66_137_500, 3500], [null, 3700]),
+      married_joint: b([2_560_000, 1000], [10_405_000, 1200], [21_825_000, 2200], [41_665_000, 2400], [52_910_000, 3200], [79_365_000, 3500], [null, 3700]),
+      married_separate: b([1_280_000, 1000], [5_202_500, 1200], [10_912_500, 2200], [20_832_500, 2400], [26_455_000, 3200], [39_682_500, 3500], [null, 3700]),
+      head_of_household: b([1_825_000, 1000], [6_965_000, 1200], [10_910_000, 2200], [20_830_000, 2400], [26_455_000, 3200], [66_135_000, 3500], [null, 3700]),
+    },
+    socialSecurity: { rateBps: 620, wageBaseCents: 19_230_000 },
+    medicare: { rateBps: 145, surtaxRateBps: 90, surtaxThresholdCents: 20_000_000 },
+    supplementalRateBps: 2200,
+    studentLoanInterest: {
+      maxDeductionCents: 250_000,
+      phaseOut: {
+        single: { fromCents: 9_000_000, toCents: 10_500_000 },
+        married_joint: { fromCents: 18_000_000, toCents: 21_000_000 },
+        married_separate: null,
+        head_of_household: { fromCents: 9_000_000, toCents: 10_500_000 },
+      },
+    },
+    retirement: { deferralLimitCents: 2_550_000, catchUp50Cents: 850_000, catchUp60to63Cents: 1_175_000, earlyWithdrawalPenaltyBps: 1000 },
+  },
 ];
 
 export interface StateTaxRate {
