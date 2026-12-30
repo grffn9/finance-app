@@ -12,7 +12,7 @@ import type { SimulationInputs } from './resolve.js';
 export const SENSITIVITY_RUNS = 200;
 /** Returns are moved this far either side of the mean. */
 export const RETURN_SHIFT_BPS = 200;
-/** Planned borrowing is moved this many months earlier and later. */
+/** Planned borrowing is moved this many months earlier and later, or as far as the horizon allows. */
 export const BORROWING_SHIFT_MONTHS = 12;
 
 export const VARIANT_GROUPS = ['bonus', 'returns', 'jobLoss', 'borrowing'] as const;
@@ -99,26 +99,37 @@ function jobLossVariants(inputs: SimulationInputs, tl: Timeline): Variant[] {
   return variants;
 }
 
-/** Planned loans within the horizon moved a year earlier and later, kept inside it. Loans beyond it stay put. */
+/** [4, 4] → "4 months", [1] → "1 month", [5, 12] → "5 to 12 months". */
+function monthsMoved(moves: number[]): string {
+  const least = Math.min(...moves);
+  const most = Math.max(...moves);
+  return `${least === most ? '' : `${least} to `}${most} month${most === 1 ? '' : 's'}`;
+}
+
+/**
+ * Planned loans within the horizon moved a year earlier and later, kept inside it. Loans beyond it
+ * stay put. The label gives how far they really moved (a range when that differs between loans), and
+ * a variant that would move none of them is skipped.
+ */
 function borrowingVariants(inputs: SimulationInputs, tl: Timeline): Variant[] {
-  const inHorizon = (month: string) => {
-    const m = tl.monthIndexOf(month);
-    return m >= 0 && m < tl.months;
+  const last = tl.months - 1;
+  const inHorizon = (m: number) => m >= 0 && m <= last;
+  const variant = (id: string, by: number, direction: string): Variant[] => {
+    const moves: number[] = [];
+    const plannedBorrowing = inputs.credit.plannedBorrowing.map((p) => {
+      const from = tl.monthIndexOf(p.month);
+      if (!inHorizon(from)) return p;
+      const to = Math.min(last, Math.max(0, from + by));
+      moves.push(Math.abs(to - from));
+      return { ...p, month: tl.labels[to]! };
+    });
+    if (!moves.some((n) => n > 0)) return [];
+    const label = `Planned borrowing ${monthsMoved(moves)} ${direction}`;
+    return [{ id, group: 'borrowing', label, inputs: { ...inputs, credit: { ...inputs.credit, plannedBorrowing } } }];
   };
-  if (!inputs.credit.plannedBorrowing.some((p) => inHorizon(p.month))) return [];
-  const shifted = (by: number): SimulationInputs => ({
-    ...inputs,
-    credit: {
-      ...inputs.credit,
-      plannedBorrowing: inputs.credit.plannedBorrowing.map((p) =>
-        inHorizon(p.month) ? { ...p, month: tl.labels[Math.min(tl.months - 1, Math.max(0, tl.monthIndexOf(p.month) + by))]! } : p,
-      ),
-    },
-  });
-  const n = BORROWING_SHIFT_MONTHS;
   return [
-    { id: 'borrowEarlier', group: 'borrowing', label: `Planned borrowing ${n} months earlier`, inputs: shifted(-n) },
-    { id: 'borrowLater', group: 'borrowing', label: `Planned borrowing ${n} months later`, inputs: shifted(n) },
+    ...variant('borrowEarlier', -BORROWING_SHIFT_MONTHS, 'earlier'),
+    ...variant('borrowLater', BORROWING_SHIFT_MONTHS, 'later'),
   ];
 }
 
