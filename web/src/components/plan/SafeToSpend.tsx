@@ -3,7 +3,7 @@ import type { HouseholdPlanView } from '../../types';
 import { Notes } from './parts';
 import { dayText, minus, wholeDollars, weekdayText } from './text';
 
-/** The page's one big number. Without a paycheck or a checking account it says what is missing instead. */
+/** The page's one big number. Without a paycheck or a checking balance it says what is missing instead. */
 export function SafeToSpend({ plan }: { plan: HouseholdPlanView }) {
   const safe = plan.safeToSpend;
   const notes = <Notes warnings={plan.warnings} kinds={['stale-bank', 'missing-balance', 'old-balance']} />;
@@ -11,7 +11,11 @@ export function SafeToSpend({ plan }: { plan: HouseholdPlanView }) {
     return (
       <section className="card plan-hero" aria-labelledby="plan-safe-heading">
         <h2 id="plan-safe-heading">Safe to spend</h2>
-        <p>This shows up once the plan knows about a paycheck and a shared checking account.</p>
+        <p>
+          {plan.period !== null && safe.checkingShared
+            ? 'This shows up once the bank sends a balance for the shared checking account.'
+            : 'This shows up once the plan knows about a paycheck and a shared checking account.'}
+        </p>
         {notes}
       </section>
     );

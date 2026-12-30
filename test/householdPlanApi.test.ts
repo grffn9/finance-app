@@ -225,6 +225,24 @@ describe('privacy', () => {
     expect(await status(blair, 'POST', '/what-if', { removeDebts: [{ accountId: hidden.loan, cashCostCents: 0 }] })).toBe(404);
   });
 
+  it('says whether checking is shared, and counts as unshared only accounts the plan could use', async () => {
+    const ids = await bank(blair, 'Blair', false);
+    await start();
+    const checkingShared = async () => [(await planOf(alex)).safeToSpend.checkingShared, (await planOf(blair)).safeToSpend.checkingShared];
+    const foreign = await db.account.create({
+      data: { connectionId: ids.connection, userId: blair.id, externalId: 'cad', name: 'Maple Checking', type: 'depository', subtype: 'checking', currency: 'CAD', currentBalanceCents: 5_000 },
+    });
+    // The Canadian account isn't one of them: sharing it would add nothing.
+    expect((await planOf(blair)).yourUnsharedAccounts).toBe(3);
+    // A private checking account doesn't show, not even to its owner's plan; one in another currency doesn't help.
+    expect(await checkingShared()).toEqual([false, false]);
+    await db.account.update({ where: { id: foreign.id }, data: { isShared: true } });
+    expect(await checkingShared()).toEqual([false, false]);
+    await db.account.update({ where: { id: ids.checking }, data: { isShared: true, currentBalanceCents: null } });
+    expect(await checkingShared()).toEqual([true, true]);
+    expect((await planOf(blair)).yourUnsharedAccounts).toBe(2);
+  });
+
   it('counts only active members: not a pending one, nor one who left', async () => {
     await bank(alex, 'Alex', true);
     await bank(blair, 'Blair', true, 2);
@@ -307,7 +325,7 @@ describe('the figures', () => {
 
     // Nothing to work from once no checking balance is known: no figure rather than one that starts at $0.
     await db.account.deleteMany({ where: { id: ids.checking } });
-    expect((await planOf(alex)).safeToSpend.amountCents).toBeNull();
+    expect((await planOf(alex)).safeToSpend).toMatchObject({ amountCents: null, checkingShared: true });
     // What is available is a figure too.
     await db.account.update({ where: { id: extra.id }, data: { availableBalanceCents: 70_000, balanceAsOf: read } });
     expect((await planOf(alex)).safeToSpend.checkingCents).toBe(70_000);
