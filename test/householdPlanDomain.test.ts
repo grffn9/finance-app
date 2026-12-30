@@ -45,7 +45,7 @@ const tx = (over: Partial<BankTransaction> = {}): BankTransaction => ({
   accountId: 'card', onCard: true, amountCents: 5_000, date: '2026-12-20', description: 'SHOP', merchantName: null, category: null, linkedDebtAccountId: null, pending: false, ...over,
 });
 const input = (over: Partial<PlanInput> = {}): PlanInput => ({
-  today: TODAY, startDate: '2026-12-01', cushionCents: 0, extraDebtMonthlyCents: 0, strategyId: 'avalanche', incomes: [income()], checkingCents: 100_000, savingsCents: 0,
+  today: TODAY, startDate: '2026-12-01', cushionCents: 0, extraDebtMonthlyCents: 0, strategyId: 'avalanche', incomes: [income()], checkingCents: 100_000, checkingShared: true, savingsCents: 0,
   funds: [], bills: [], debts: [], targets: [], checks: [], cards: [], transactions: [], dataSince: null, staleBanks: [], missingBalances: [], oldBalances: [], ...over,
 });
 const build = (over: Partial<PlanInput> = {}) => buildHouseholdPlan(input(over), { members: [], bonuses: [], yourUnsharedAccounts: 0 });

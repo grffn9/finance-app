@@ -104,8 +104,8 @@ function ActivePlan({ api, meId, plan, controller, onUnauthorized, onAccountsCha
 /** What the plan still needs before its figures are complete. Gone once nothing is missing. */
 function NextSteps({ plan, onAddIncome, onShare }: { plan: HouseholdPlanView; onAddIncome: () => void; onShare: () => void }) {
   const noPaycheck = plan.period === null;
-  /** The figure needs a paycheck and a checking account, so with a paycheck in place only checking can be missing. */
-  const noChecking = !noPaycheck && plan.safeToSpend.amountCents === null;
+  /** The figure also stays empty while the bank sends no balance for a checking account that is already shared. */
+  const noChecking = !noPaycheck && plan.safeToSpend.amountCents === null && !plan.safeToSpend.checkingShared;
   const unshared = plan.yourUnsharedAccounts;
   if (!noPaycheck && !noChecking && unshared === 0) return null;
   return (

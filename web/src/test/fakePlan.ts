@@ -31,7 +31,7 @@ export const planView = (over: Partial<HouseholdPlanView> = {}): HouseholdPlanVi
   members: [{ userId: 'u_alex', displayName: 'Alex', status: 'active' }],
   incomes: [planIncome()],
   safeToSpend: {
-    amountCents: 64000, shortCents: 0, through: '2026-11-12', checkingCents: 250000, cushionCents: 50000,
+    amountCents: 64000, checkingShared: true, shortCents: 0, through: '2026-11-12', checkingCents: 250000, cushionCents: 50000,
     fundsHeldInCheckingCents: 0, newCardPurchasesCents: 6000, tightestDay: '2026-11-12',
   },
   period: { start: '2026-10-30', end: '2026-11-12', nextPayday: '2026-11-13' },
@@ -53,7 +53,7 @@ export const planView = (over: Partial<HouseholdPlanView> = {}): HouseholdPlanVi
 export const emptyPlanView = (over: Partial<HouseholdPlanView> = {}): HouseholdPlanView =>
   planView({
     cushionCents: 0, extraDebtMonthlyCents: 0, incomes: [], period: null, payday: [], cards: [], funds: [],
-    safeToSpend: { amountCents: null, shortCents: 0, through: null, checkingCents: 0, cushionCents: 0, fundsHeldInCheckingCents: 0, newCardPurchasesCents: 0, tightestDay: null },
+    safeToSpend: { amountCents: null, checkingShared: false, shortCents: 0, through: null, checkingCents: 0, cushionCents: 0, fundsHeldInCheckingCents: 0, newCardPurchasesCents: 0, tightestDay: null },
     monthly: { incomeCents: 0, debtMinimumsCents: 0, billsCents: 0, everydayTargetsCents: 0, fundsCents: 0, extraDebtCents: 0, leftCents: 0, actual: null },
     debt: { totalOwedCents: 0, cosignedCents: 0, debtFreeMonth: null, totalInterestCents: null, target: null },
     ...over,

@@ -72,7 +72,7 @@ describe('next steps in a new plan', () => {
   });
 
   it('asks for a shared checking account and lets someone share one from the phone', async () => {
-    const safeToSpend = { ...planView().safeToSpend, amountCents: null, through: null, tightestDay: null };
+    const safeToSpend = { ...planView().safeToSpend, amountCents: null, checkingShared: false, through: null, tightestDay: null };
     const server = await open(planView({ safeToSpend, yourUnsharedAccounts: 2 }), {
       phone: true,
       routes: {
@@ -95,7 +95,7 @@ describe('next steps in a new plan', () => {
   it('loads the view picked on Accounts when a share finishes after its dialog was closed', async () => {
     const share = deferred<unknown>();
     const samDebts = deferred<unknown>();
-    const safeToSpend = { ...planView().safeToSpend, amountCents: null, through: null, tightestDay: null };
+    const safeToSpend = { ...planView().safeToSpend, amountCents: null, checkingShared: false, through: null, tightestDay: null };
     const server = await open(planView({ safeToSpend, yourUnsharedAccounts: 1 }), {
       routes: {
         'GET /api/users': [{ id: 'u_alex', displayName: 'Alex' }, { id: 'u_sam', displayName: 'Sam' }],
@@ -115,6 +115,32 @@ describe('next steps in a new plan', () => {
     await waitFor(() => expect(debtLoads()).toBeGreaterThan(before)); // the refresh after the share has started
     await act(async () => samDebts.resolve(debtsResponse([debt({ name: 'Sam card' })])));
     expect(await screen.findByText('Sam card')).toBeInTheDocument();
+  });
+
+  it("doesn't ask to share checking that is shared but has no balance yet", async () => {
+    const safeToSpend = { ...planView().safeToSpend, amountCents: null, checkingShared: true, checkingCents: 0, tightestDay: null };
+    const message = 'The bank sent no balance for Joint Checking.';
+    await open(planView({ safeToSpend, warnings: [{ kind: 'missing-balance', message }] }));
+    const safe = await section('Safe to spend');
+    expect(safe).toHaveTextContent('once the bank sends a balance for the shared checking account');
+    expect(safe).toHaveTextContent(message);
+    expect(screen.queryByRole('region', { name: 'Next steps' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Share a checking account' })).not.toBeInTheDocument();
+  });
+
+  it('says in the sharing list that accounts in another currency are not in the plan', async () => {
+    await open(planView({ yourUnsharedAccounts: 1 }), {
+      routes: {
+        'GET /api/users/u_alex/connections': [connection({ accounts: [account({ name: 'Family Checking' }), account({ id: 'cad', name: 'Maple Checking', currency: 'CAD' })] })],
+        'GET /api/users/u_alex/debts': debtsResponse([debt({ accountId: 'eur', name: 'Paris loan', isManual: true, currency: 'EUR' })]),
+      },
+    });
+    await userEvent.click(within(await section('Next steps')).getByRole('button', { name: 'Choose what to share' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Choose what to share' }));
+    const row = async (name: string) => (await dialog.findByText(name)).closest('li');
+    expect(await row('Family Checking')).not.toHaveTextContent('not in the plan');
+    expect(await row('Maple Checking')).toHaveTextContent('CAD, not in the plan');
+    expect(await row('Paris loan')).toHaveTextContent('EUR, not in the plan');
   });
 
   it('mentions accounts the plan leaves out', async () => {
