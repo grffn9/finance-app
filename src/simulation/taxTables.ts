@@ -99,61 +99,72 @@ export interface StateTaxRate {
   rateBps: number;
 }
 
+/** The tax year of `STATE_TAX_RATES`, and where the numbers come from, so the next person can check them. */
+export const STATE_TAX_RATES_INFO = {
+  year: 2026,
+  source:
+    'Tax Foundation, State Individual Income Tax Rates and Brackets, 2026 (as of January 1); later cuts for 2026: Arkansas HB 1001, Georgia HB 463, South Carolina H. 4216, Utah SB 60, West Virginia SB 392',
+};
+
 /**
  * Built-in editable static state income tax rate table (all 50 states + DC), in basis points.
  * Used as the default state tax estimate for a member's tax location unless they set an override.
  * Verify or adjust rates before relying on them.
+ *
+ * `STATE_TAX_RATES_INFO` names the year and source. States with one rate use that rate. For states
+ * with brackets no single rule is settled yet: some have the top rate, others a middle one, and
+ * Minnesota's 7.05% is not one of its 2026 rates.
  */
 export const STATE_TAX_RATES: StateTaxRate[] = [
   { code: 'AL', name: 'Alabama', rateBps: 500 },
   { code: 'AK', name: 'Alaska', rateBps: 0 },
   { code: 'AZ', name: 'Arizona', rateBps: 250 },
-  { code: 'AR', name: 'Arkansas', rateBps: 390 },
+  { code: 'AR', name: 'Arkansas', rateBps: 370 },
   { code: 'CA', name: 'California', rateBps: 930 },
   { code: 'CO', name: 'Colorado', rateBps: 440 },
   { code: 'CT', name: 'Connecticut', rateBps: 550 },
   { code: 'DE', name: 'Delaware', rateBps: 660 },
   { code: 'DC', name: 'District of Columbia', rateBps: 850 },
   { code: 'FL', name: 'Florida', rateBps: 0 },
-  { code: 'GA', name: 'Georgia', rateBps: 539 },
+  { code: 'GA', name: 'Georgia', rateBps: 499 },
   { code: 'HI', name: 'Hawaii', rateBps: 825 },
-  { code: 'ID', name: 'Idaho', rateBps: 570 },
+  { code: 'ID', name: 'Idaho', rateBps: 530 },
   { code: 'IL', name: 'Illinois', rateBps: 495 },
-  { code: 'IN', name: 'Indiana', rateBps: 300 },
+  { code: 'IN', name: 'Indiana', rateBps: 295 },
   { code: 'IA', name: 'Iowa', rateBps: 380 },
-  { code: 'KS', name: 'Kansas', rateBps: 570 },
-  { code: 'KY', name: 'Kentucky', rateBps: 400 },
+  { code: 'KS', name: 'Kansas', rateBps: 558 },
+  { code: 'KY', name: 'Kentucky', rateBps: 350 },
   { code: 'LA', name: 'Louisiana', rateBps: 300 },
   { code: 'ME', name: 'Maine', rateBps: 715 },
   { code: 'MD', name: 'Maryland', rateBps: 475 },
   { code: 'MA', name: 'Massachusetts', rateBps: 500 },
   { code: 'MI', name: 'Michigan', rateBps: 425 },
   { code: 'MN', name: 'Minnesota', rateBps: 705 },
-  { code: 'MS', name: 'Mississippi', rateBps: 440 },
+  { code: 'MS', name: 'Mississippi', rateBps: 400 },
   { code: 'MO', name: 'Missouri', rateBps: 470 },
-  { code: 'MT', name: 'Montana', rateBps: 590 },
-  { code: 'NE', name: 'Nebraska', rateBps: 520 },
+  { code: 'MT', name: 'Montana', rateBps: 565 },
+  { code: 'NE', name: 'Nebraska', rateBps: 455 },
   { code: 'NV', name: 'Nevada', rateBps: 0 },
   { code: 'NH', name: 'New Hampshire', rateBps: 0 },
   { code: 'NJ', name: 'New Jersey', rateBps: 637 },
   { code: 'NM', name: 'New Mexico', rateBps: 490 },
   { code: 'NY', name: 'New York', rateBps: 685 },
-  { code: 'NC', name: 'North Carolina', rateBps: 425 },
+  { code: 'NC', name: 'North Carolina', rateBps: 399 },
   { code: 'ND', name: 'North Dakota', rateBps: 250 },
-  { code: 'OH', name: 'Ohio', rateBps: 350 },
-  { code: 'OK', name: 'Oklahoma', rateBps: 475 },
+  { code: 'OH', name: 'Ohio', rateBps: 275 },
+  { code: 'OK', name: 'Oklahoma', rateBps: 450 },
   { code: 'OR', name: 'Oregon', rateBps: 990 },
   { code: 'PA', name: 'Pennsylvania', rateBps: 307 },
   { code: 'RI', name: 'Rhode Island', rateBps: 599 },
-  { code: 'SC', name: 'South Carolina', rateBps: 620 },
+  { code: 'SC', name: 'South Carolina', rateBps: 521 },
   { code: 'SD', name: 'South Dakota', rateBps: 0 },
   { code: 'TN', name: 'Tennessee', rateBps: 0 },
   { code: 'TX', name: 'Texas', rateBps: 0 },
-  { code: 'UT', name: 'Utah', rateBps: 455 },
+  { code: 'UT', name: 'Utah', rateBps: 445 },
   { code: 'VT', name: 'Vermont', rateBps: 660 },
   { code: 'VA', name: 'Virginia', rateBps: 575 },
   { code: 'WA', name: 'Washington', rateBps: 0 },
-  { code: 'WV', name: 'West Virginia', rateBps: 482 },
+  { code: 'WV', name: 'West Virginia', rateBps: 458 },
   { code: 'WI', name: 'Wisconsin', rateBps: 530 },
   { code: 'WY', name: 'Wyoming', rateBps: 0 },
 ];

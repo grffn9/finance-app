@@ -664,7 +664,7 @@ describe('Simulation results', () => {
     const rate = screen.getByLabelText(/state income tax/i);
     expect(rate).toHaveAttribute('placeholder', 'Default: 5%');
     await userEvent.type(state, 'oh');
-    expect(rate).toHaveAttribute('placeholder', 'Default: 3.5%');
+    expect(rate).toHaveAttribute('placeholder', 'Default: 2.75%');
     await userEvent.clear(state);
     await userEvent.type(state, 'tx');
     expect(rate).toHaveAttribute('placeholder', 'Default: 0%');

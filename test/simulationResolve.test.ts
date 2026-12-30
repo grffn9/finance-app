@@ -397,7 +397,7 @@ describe('resolveInputs', () => {
   });
 
   it.each([
-    { state: 'OH', typed: null, used: 350, why: "the state's built-in rate" },
+    { state: 'OH', typed: null, used: 275, why: "the state's built-in rate" },
     { state: 'TX', typed: null, used: 0, why: 'no tax in a state without one' },
     { state: 'TX', typed: 715, used: 715, why: 'a typed rate first' },
     { state: 'OH', typed: 0, used: 0, why: 'a typed 0%' },
