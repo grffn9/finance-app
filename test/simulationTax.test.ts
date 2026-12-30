@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { deferralLimitCents, estimateMonthlyAfterTaxCents, federalTax, payrollTax, saltCapCents, taxYear } from '../src/simulation/tax.js';
-import { effectiveStateTaxBps, findStateTaxRate, STATE_TAX_RATES, stateTaxRateBps, TAX_TABLES } from '../src/simulation/taxTables.js';
+import { effectiveStateTaxBps, findStateTaxRate, STATE_TAX_RATES, STATE_TAX_RATES_INFO, stateTaxRateBps, TAX_TABLES } from '../src/simulation/taxTables.js';
 
 const t2026 = taxYear(2026, 0);
 
@@ -87,6 +87,21 @@ describe('state tax rate tables', () => {
     expect(effectiveStateTaxBps('OR', 525)).toBe(525);
     expect(effectiveStateTaxBps('TX', 300)).toBe(300);
     expect(effectiveStateTaxBps('OR', 0)).toBe(0);
+  });
+
+  it('names the year and source of the state rates', () => {
+    expect(STATE_TAX_RATES_INFO.year).toBe(2026);
+    expect(STATE_TAX_RATES_INFO.source).toContain('2026');
+  });
+
+  it('has the 2026 rate of every state with one flat rate', () => {
+    const flat = { AZ: 250, CO: 440, GA: 499, IA: 380, ID: 530, IL: 495, IN: 295, KY: 350, LA: 300, MI: 425, MS: 400, NC: 399, OH: 275, PA: 307, UT: 445 };
+    expect(Object.fromEntries(Object.keys(flat).map((code) => [code, stateTaxRateBps(code)]))).toEqual(flat);
+  });
+
+  it('has the 2026 top rate of the bracketed states whose top rate was cut', () => {
+    const top = { AR: 370, KS: 558, MT: 565, NE: 455, OK: 450, SC: 521, WV: 458 };
+    expect(Object.fromEntries(Object.keys(top).map((code) => [code, stateTaxRateBps(code)]))).toEqual(top);
   });
 });
 
