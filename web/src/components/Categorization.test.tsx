@@ -148,4 +148,102 @@ describe('Categorizing transactions on Spending', () => {
     expect(spentOn('Groceries')).toBe('$10.00');
     expect(within(rowOf('SAM HARDWARE')).queryByRole('button', { name: /categorize/i })).not.toBeInTheDocument();
   });
+
+  describe('a category the dialog must not lose', () => {
+    const optionShown = (dialog: HTMLElement) => within(dialog).getByLabelText<HTMLSelectElement>(/^category$/i).selectedOptions[0]!.textContent;
+    const sent = (server: ReturnType<typeof fakeServer>) => server.mutations().filter((r) => r.path.endsWith('/categorization'));
+    async function save(dialog: HTMLElement) {
+      await user.click(within(dialog).getByRole('button', { name: /^save$/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    }
+    /** A $300 hotel: filed under Travel by hand, or only matching it by the bank's category. */
+    function serverWithHotel({ filed, isArchived }: { filed: boolean; isArchived: boolean }) {
+      const server = serverWithPurchases();
+      server.targets.push(target({ id: 'ct_travel', name: 'Travel', isArchived }));
+      server.transactions.push(
+        bankTxn('tx_hotel', 'SEASIDE HOTEL', 30_000, {
+          category: 'TRAVEL', ...(filed && { categoryTargetId: 'ct_travel', categoryTargetName: 'Travel', categorySource: 'user' as const }),
+        }),
+      );
+      return server;
+    }
+
+    it.each([
+      { how: 'filed under an archived target', filed: true, isArchived: true, shown: 'Travel (archived)' },
+      { how: 'matched to a target by name', filed: false, isArchived: false, shown: 'Travel' },
+      { how: 'matched to an archived target by name', filed: false, isArchived: true, shown: 'Travel (archived)' },
+    ])('shows and keeps it on a purchase $how, and still clears it', async ({ filed, isArchived, shown }) => {
+      const server = serverWithHotel({ filed, isArchived });
+      await openSpending(user, 'Groceries');
+
+      const unchanged = await openCategorize('SEASIDE HOTEL');
+      expect(optionShown(unchanged)).toBe(shown);
+      await save(unchanged);
+      expect(sent(server)).toEqual([]);
+      if (isArchived) {
+        await user.click(screen.getByRole('button', { name: /show archived/i }));
+        await user.click(screen.getByRole('button', { name: /^restore$/i }));
+        await screen.findByRole('listitem', { name: 'Travel' });
+      }
+      expect(spentOn('Travel')).toBe('$300.00');
+
+      const clearing = await openCategorize('SEASIDE HOTEL');
+      await user.selectOptions(within(clearing).getByLabelText(/^category$/i), 'Uncategorized');
+      await save(clearing);
+      expect(sent(server).map((r) => r.body)).toEqual([{ categoryTargetId: null }]);
+      await waitFor(() => expect(spentOn('Travel')).toBe('$0.00'));
+    });
+
+    it('clears an archived category without restoring it', async () => {
+      const server = serverWithHotel({ filed: true, isArchived: true });
+      await openSpending(user, 'Groceries');
+
+      const dialog = await openCategorize('SEASIDE HOTEL');
+      await user.selectOptions(within(dialog).getByLabelText(/^category$/i), 'Uncategorized');
+      await save(dialog);
+      expect(server.transactions.find((t) => t.id === 'tx_hotel')).toMatchObject({ categoryTargetId: null, categorySource: 'user' });
+    });
+
+    it('keeps a split that uses an archived target', async () => {
+      const server = serverWithHotel({ filed: false, isArchived: true });
+      const splits = [
+        { categoryTargetId: 'ct_travel', categoryTargetName: 'Travel', amountCents: 20_000 },
+        { categoryTargetId: 'ct_groc', categoryTargetName: 'Groceries', amountCents: 10_000 },
+      ];
+      Object.assign(server.transactions.find((t) => t.id === 'tx_hotel')!, { splits, categorySource: 'user' });
+      await openSpending(user, 'Groceries');
+
+      const dialog = await openCategorize('SEASIDE HOTEL');
+      expect(within(dialog).getByLabelText('Category 1')).toHaveValue('ct_travel');
+      await save(dialog);
+      expect(sent(server)).toEqual([]);
+      expect(server.transactions.find((t) => t.id === 'tx_hotel')).toMatchObject({ splits });
+    });
+
+    it('saves a rule without filing a purchase whose category is unchanged', async () => {
+      const server = serverWithHotel({ filed: false, isArchived: false });
+      await openSpending(user, 'Travel');
+
+      const dialog = await openCategorize('SEASIDE HOTEL');
+      await user.click(within(dialog).getByRole('button', { name: /rule for future purchases/i }));
+      await save(dialog);
+      expect(server.rules).toEqual([expect.objectContaining({ pattern: 'SEASIDE HOTEL', categoryTargetId: 'ct_travel' })]);
+      expect(sent(server)).toEqual([]);
+    });
+
+    it('shows Uncategorized when the matching name does not count: cleared by hand, or not in US dollars', async () => {
+      const server = serverWithHotel({ filed: false, isArchived: false });
+      server.transactions.push(
+        bankTxn('tx_cleared', 'CLEARED HOTEL', 1_000, { category: 'TRAVEL', categorySource: 'user' }),
+        bankTxn('tx_cad', 'TORONTO HOTEL', 2_000, { category: 'TRAVEL', currency: 'CAD' }),
+      );
+      await openSpending(user, 'Travel');
+
+      for (const description of ['CLEARED HOTEL', 'TORONTO HOTEL']) {
+        const dialog = await openCategorize(description);
+        expect(optionShown(dialog)).toBe('Uncategorized');
+        await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
+      }
+    });
+  });
 });

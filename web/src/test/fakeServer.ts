@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { buildPayoffPlan, isPayoffStrategyId, reservedMinimumCents } from '../../../src/domain/payoff';
-import { matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
+import { matchesTargetName, matchKey, RULE_FIELDS, type RuleField, spendingExclusion, splitError } from '../../../src/domain/categorization';
 import { isUsd } from '../../../src/domain/currency';
 import { cycleStatus, linkedPayments, paymentCents } from '../../../src/domain/debtPayments';
 import {
@@ -384,7 +384,7 @@ function spendingRoutes(
           .filter((tx) => !tx.pending && sees(tx, scope) && tx.date >= periodStart && tx.date <= asOf && spendingExclusion(tx) === null)
           .reduce((s, tx) => {
             if (tx.splits.length > 0) return s + tx.splits.reduce((sum, line) => sum + (line.categoryTargetId === t.id ? line.amountCents : 0), 0);
-            const byName = tx.categoryTargetId === null && tx.categorySource === null && tx.userId === t.userId && tx.category !== null && targetNameKey(tx.category) === targetNameKey(t.name);
+            const byName = tx.userId === t.userId && matchesTargetName(tx, t.name);
             return tx.categoryTargetId === t.id || byName ? s + tx.amountCents : s;
           }, 0);
         return { ...t, ...targetPeriod(bounds, t.cadence, t.amountCents, spent) };
