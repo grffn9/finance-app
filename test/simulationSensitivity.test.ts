@@ -134,25 +134,55 @@ describe('sensitivity runs', () => {
     expect(quiet.outOfWork[1]!.some(Boolean)).toBe(true);
   });
 
+  /** Planned car loans in these months; the horizon runs Jan 2027 – Dec 2029. */
+  const plans = (months: string[]) =>
+    makeInputs({
+      earners: [earner({ age: 40, retirementAge: 43 })],
+      credit: {
+        scores: [{ userId: null, model: 'FICO 8', score: 700 }],
+        rateTable: [{ loanType: 'auto', band: 'good', aprBps: 700 }],
+        plannedBorrowing: months.map((month) => ({ type: 'auto' as const, amountCents: 2_000_000, month, termMonths: 48 })),
+      },
+    });
+
   it('moves planned borrowing a year earlier and later within the horizon, and skips it without any', () => {
-    const plans = (months: string[]) =>
-      makeInputs({
-        earners: [earner({ age: 40, retirementAge: 43 })],
-        credit: {
-          scores: [{ userId: null, model: 'FICO 8', score: 700 }],
-          rateTable: [{ loanType: 'auto', band: 'good', aprBps: 700 }],
-          plannedBorrowing: months.map((month) => ({ type: 'auto' as const, amountCents: 2_000_000, month, termMonths: 48 })),
-        },
-      });
-    // The horizon runs Jan 2027 – Dec 2029; a loan in 2031 is beyond it and stays put.
+    // A loan in 2031 is beyond the horizon and stays put.
     const inputs = plans(['2027-06', '2028-03', '2031-01']);
     const moved = (id: string) => variantOf(inputs, id)!.inputs.credit.plannedBorrowing.map((p) => p.month);
     expect(moved('borrowEarlier')).toEqual(['2027-01', '2027-03', '2031-01']);
     expect(moved('borrowLater')).toEqual(['2028-06', '2029-03', '2031-01']);
-    expect(variantOf(inputs, 'borrowEarlier')!.label).toBe('Planned borrowing 12 months earlier');
-    expect(variantOf(plans(['2029-06']), 'borrowLater')!.inputs.credit.plannedBorrowing[0]!.month).toBe('2029-12');
     expect(variantOf(plans([]), 'borrowEarlier')).toBeUndefined();
     expect(variantOf(plans(['2031-01']), 'borrowEarlier')).toBeUndefined();
+  });
+
+  it('labels moved borrowing with the months it really moved, and skips a run that would move nothing', () => {
+    const run = (months: string[], id: string) => {
+      const v = variantOf(plans(months), id);
+      return v && { label: v.label, months: v.inputs.credit.plannedBorrowing.map((p) => p.month) };
+    };
+    // Room for the whole year both ways.
+    expect(run(['2028-06'], 'borrowEarlier')).toEqual({ label: 'Planned borrowing 12 months earlier', months: ['2027-06'] });
+    expect(run(['2028-06'], 'borrowLater')).toEqual({ label: 'Planned borrowing 12 months later', months: ['2029-06'] });
+    // Near the start: the 5th month moves 4, the 2nd moves 1, the first can't move.
+    expect(run(['2027-05'], 'borrowEarlier')).toEqual({ label: 'Planned borrowing 4 months earlier', months: ['2027-01'] });
+    expect(run(['2027-02'], 'borrowEarlier')).toEqual({ label: 'Planned borrowing 1 month earlier', months: ['2027-01'] });
+    expect(run(['2027-01'], 'borrowEarlier')).toBeUndefined();
+    expect(run(['2027-01'], 'borrowLater')!.label).toBe('Planned borrowing 12 months later');
+    // Near the end: June 2029 moves 6, the last month can't move.
+    expect(run(['2029-06'], 'borrowLater')).toEqual({ label: 'Planned borrowing 6 months later', months: ['2029-12'] });
+    expect(run(['2029-12'], 'borrowLater')).toBeUndefined();
+    expect(run(['2029-12'], 'borrowEarlier')!.label).toBe('Planned borrowing 12 months earlier');
+  });
+
+  it('gives the range when planned loans move by different amounts', () => {
+    const label = (months: string[], id: string) => variantOf(plans(months), id)?.label;
+    expect(label(['2028-03', '2027-06'], 'borrowEarlier')).toBe('Planned borrowing 5 to 12 months earlier');
+    expect(label(['2028-03', '2029-06'], 'borrowLater')).toBe('Planned borrowing 6 to 12 months later');
+    // One loan that can't move doesn't hide the other's move.
+    expect(label(['2027-01', '2027-05'], 'borrowEarlier')).toBe('Planned borrowing 0 to 4 months earlier');
+    // Several moving alike, and a loan beyond the horizon, which isn't simulated, leave one figure.
+    expect(label(['2027-05', '2027-05', '2031-01'], 'borrowEarlier')).toBe('Planned borrowing 4 months earlier');
+    expect(label(['2027-01', '2027-01', '2031-01'], 'borrowEarlier')).toBeUndefined();
   });
 
   it('keeps median total debt over time for each bonus outcome, for the bonus charts', () => {
