@@ -257,7 +257,7 @@ Across Monte Carlo runs, report each metric as the median, the 10th percentile (
 | Safety | Lowest buffer in months; % of runs with a missed payment; % of runs that tap the 401(k); total shortfall borrowing |
 | Retirement | After-tax retirement balance in today's dollars; retirement readiness (savings + Social Security vs. target spending) |
 | Wealth | Net worth at years 5 and 10 and at retirement |
-| Flexibility | Month obligations drop below X% of net pay |
+| Flexibility | Month obligations drop below X% of net pay (bonuses and severance left out) |
 | Credit | Months with utilization over 30%; score band in the planned-borrowing month; total cost of the planned loan |
 | Bonus dependency | Each metric at a 0× bonus vs. the target bonus |
 | Overall | Weighted score using the goal weights |
