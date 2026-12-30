@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { bandOf, CreditScore } from '../src/simulation/credit.js';
+import { type MonthRecord, runPath } from '../src/simulation/engine.js';
+import { summarizePath } from '../src/simulation/scorecard.js';
+import { earner, makeInputs } from './simulationFixtures.js';
 
 const start = (over: Partial<ConstructorParameters<typeof CreditScore>[0]> = {}) =>
   new CreditScore({ score: 700, utilizationBps: 2000, lateMonths: [], inquiries: 0, ...over });
@@ -80,5 +83,28 @@ describe('credit score', () => {
     const low = start({ score: 320 });
     low.latePayment(0);
     expect(low.scoreAt(0, 2000)).toBe(300);
+  });
+});
+
+describe('a missed 401(k) loan payment', () => {
+  // No income: the first repair takes a 401(k) loan, and the second leaves $1 for its $2.06 payment.
+  const inputs = makeInputs({
+    earners: [earner({ grossSalaryCents: 0, planOffersLoans: true })],
+    assets: { traditionalCents: 20_000 },
+    spending: {
+      plannedExpenses: [
+        { label: 'Repair', month: '2027-01', amountCents: 10_000 },
+        { label: 'Repair', month: '2027-02', amountCents: 7_900 },
+      ],
+    },
+    credit: { scores: [{ userId: null, model: 'FICO 8', score: 760 }] },
+  });
+
+  it('leaves the score alone but still counts as a missed payment', () => {
+    const path = runPath(inputs, 'minimums-only');
+    const [m0, m1] = path.months as [MonthRecord, MonthRecord];
+    expect(m0).toMatchObject({ creditScore: 760, events: { missedPayments: [] } });
+    expect(m1).toMatchObject({ creditScore: 760, events: { missedPayments: ['401k-loan'] } });
+    expect(summarizePath(path, inputs).missedPayment).toBe(true);
   });
 });

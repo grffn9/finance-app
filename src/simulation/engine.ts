@@ -460,7 +460,8 @@ class Household {
       if (available < due) {
         missPayment(d);
         this.events.missedPayments.push(d.id);
-        this.credit?.latePayment(m);
+        // 401(k) loans aren't reported to the credit bureaus.
+        if (!d.internal) this.credit?.latePayment(m);
         continue;
       }
       payDebt(d, due, 'minimum', m);
