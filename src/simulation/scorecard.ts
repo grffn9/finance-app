@@ -54,7 +54,7 @@ export type MetricId = (typeof METRICS)[number]['id'];
 
 /**
  * Flexibility (spec section 4): the month required payments first fall to this share of take-home
- * pay. An assumption, not on the form: 36% echoes the usual debt-to-income guideline.
+ * pay (bonuses and severance left out). An assumption, not on the form: 36% echoes the usual debt-to-income guideline.
  */
 export const FLEXIBLE_OBLIGATIONS_BPS = 3600;
 
@@ -168,7 +168,7 @@ export interface PathSummary {
   netWorth10yCents: number | null;
   netWorthEndCents: number;
   monthsOver30Utilization: number;
-  /** Month number obligations first fall to FLEXIBLE_OBLIGATIONS_BPS of take-home pay; null if never. */
+  /** Month number obligations first fall to FLEXIBLE_OBLIGATIONS_BPS of take-home pay, severance left out; null if never. */
   flexibleMonth: number | null;
   /** The score in the month the first planned loan is taken out; null without one. */
   plannedLoanScore: number | null;
@@ -201,7 +201,9 @@ export function summarizePath(path: PathResult, inputs: SimulationInputs): PathS
     shortfall += rec.events.shortfallBorrowingCents / deflator(m);
     if (debtFreeMonth === null && rec.totalDebtCents - rec.mortgageDebtCents === 0) debtFreeMonth = m + 1;
     if (debtFreeAllMonth === null && rec.totalDebtCents === 0) debtFreeAllMonth = m + 1;
-    if (flexibleMonth === null && rec.netPayCents > 0 && rec.obligationsCents * 10_000 <= FLEXIBLE_OBLIGATIONS_BPS * rec.netPayCents) flexibleMonth = m + 1;
+    // Severance is paid once and no pay follows it, so it doesn't make payments easier to carry.
+    const usualPay = rec.netPayCents - rec.severanceNetCents;
+    if (flexibleMonth === null && usualPay > 0 && rec.obligationsCents * 10_000 <= FLEXIBLE_OBLIGATIONS_BPS * usualPay) flexibleMonth = m + 1;
     if (rec.bufferMonths !== null) lowestBuffer = lowestBuffer === null ? rec.bufferMonths : Math.min(lowestBuffer, rec.bufferMonths);
     if (rec.utilizationBps !== null && rec.utilizationBps > 3000) over30 += 1;
     if (loanMonth < 0 && rec.events.newLoans.length) loanMonth = m;
